@@ -1,4 +1,5 @@
 using System;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LoRA.Adapters;
 using AiDotNet.NeuralNetworks.Layers;
@@ -22,7 +23,8 @@ namespace AiDotNet.LoRA;
 /// - Recurrent layers (LSTM, GRU, ConvLSTM, Bidirectional)
 /// - Attention layers (Attention, MultiHeadAttention, SelfAttention)
 /// - Transformer layers (Encoder, Decoder)
-/// - Embedding layers (Embedding, PatchEmbedding)
+/// - Decoder blocks (PreLNTransformerBlock, GroupedQueryAttention): one adapter per projection, see <see cref="TargetModules"/>
+/// - Patch embeddings. Token embeddings are never adapted: they look ids up rather than multiply by a matrix.
 /// - Specialized layers (Highway, GatedLinearUnit, SqueezeAndExcitation, Capsule, CRF, etc.)
 /// </para>
 /// <para>
@@ -60,8 +62,9 @@ namespace AiDotNet.LoRA;
 /// - LoRETTAAdapter: Tensor-train decomposition
 /// - NOLAAdapter: Random basis (20x compression)
 ///
-/// To use a specific variant, pass a factory function to the constructor.
-/// Example: new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, adapterFactory: (layer, r, a, f) =&gt; new QLoRAAdapter&lt;double&gt;(layer, r, a, f))
+/// To use one of the common variants, set <see cref="AdapterKind"/>.
+/// Example: new DefaultLoRAConfiguration&lt;double&gt;(rank: 8) { AdapterKind = LoRAAdapterKind.QLoRA }
+/// For any other, pass an adapter of that type to the constructor; each target layer gets a new one like it.
 /// </para>
 /// <para><b>For Beginners:</b> This is a ready-to-use LoRA configuration for most common scenarios.
 ///
@@ -96,6 +99,70 @@ namespace AiDotNet.LoRA;
 public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
 {
     private readonly Type _adapterType;
+    private readonly ILoRAAdapter<T>? _template;
+    private string[]? _targetModules;
+    private double _learningRateRatio = 16.0;
+
+    /// <summary>
+    /// Which projections of a decoder block get an adapter, by their PEFT names: <c>q_proj</c>, <c>k_proj</c>,
+    /// <c>v_proj</c>, <c>o_proj</c>, <c>gate_proj</c>, <c>up_proj</c>, <c>down_proj</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Null (the default) adapts all of them, along with every other layer type this configuration supports. When set,
+    /// only the named projections are adapted, and with <see cref="FreezeBaseLayer"/> every other layer is frozen, as
+    /// PEFT's <c>target_modules</c> does.
+    /// </para>
+    /// <para><b>For Beginners:</b> adapting fewer parts trains faster and makes a smaller add-on.
+    /// <c>q_proj</c> and <c>v_proj</c> are a common starting point for language models.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">The list is empty or names an unknown projection.</exception>
+    public IReadOnlyList<string>? TargetModules
+    {
+        get => _targetModules;
+        set
+        {
+            if (value is null)
+            {
+                _targetModules = null;
+                return;
+            }
+
+            if (value.Count == 0)
+                throw new ArgumentException("Name at least one projection, or set null to adapt all of them.", nameof(value));
+            foreach (string module in value)
+            {
+                if (!LoRAAdapterSlots.AttentionModules.Contains(module) && !LoRAAdapterSlots.FeedForwardModules.Contains(module))
+                    throw new ArgumentException(
+                        $"Unknown target module '{module}'. Use {string.Join(", ", LoRAAdapterSlots.AttentionModules.Concat(LoRAAdapterSlots.FeedForwardModules))}.",
+                        nameof(value));
+            }
+
+            _targetModules = value.Distinct().ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The kind of adapter to create, with that kind's default settings. Null (the default) creates the type of the adapter
+    /// passed to the constructor, or standard LoRA.
+    /// </summary>
+    public LoRAAdapterKind? AdapterKind { get; set; }
+
+    /// <summary>
+    /// How many times faster LoRA+ trains its B factor than its A factor (the paper's and PEFT's default is 16). Other
+    /// kinds ignore it.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or not finite.</exception>
+    public double LearningRateRatio
+    {
+        get => _learningRateRatio;
+        set
+        {
+            if (!(value >= 1.0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The ratio must be a finite value of at least 1.");
+            _learningRateRatio = value;
+        }
+    }
 
     /// <summary>
     /// Gets the rank of the low-rank decomposition to use for adapted layers.
@@ -162,16 +229,10 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// var standard = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8);
     ///
     /// // QLoRA for 4-bit quantization (75% memory reduction)
-    /// var qloraAdapter = new QLoRAAdapter&lt;double&gt;(null, 8, 8, true);
-    /// var qlora = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8, loraAdapter: qloraAdapter);
+    /// var qlora = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8) { AdapterKind = LoRAAdapterKind.QLoRA };
     ///
-    /// // DoRA for improved weight decomposition (+3.7% accuracy on LLaMA-7B)
-    /// var doraAdapter = new DoRAAdapter&lt;double&gt;(null, 8, 8, true);
-    /// var dora = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8, loraAdapter: doraAdapter);
-    ///
-    /// // VeRA for extreme parameter efficiency (10x fewer parameters)
-    /// var veraAdapter = new VeRAAdapter&lt;double&gt;(null, 8, 8, true);
-    /// var vera = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8, loraAdapter: veraAdapter);
+    /// // LoRA on two projections of each block of a language model
+    /// var decoder = new DefaultLoRAConfiguration&lt;float&gt;(rank: 8) { TargetModules = new[] { "q_proj", "v_proj" } };
     /// ```
     /// </para>
     /// </remarks>
@@ -190,6 +251,8 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
         Alpha = alpha;
         FreezeBaseLayer = freezeBaseLayer;
         _adapterType = loraAdapter?.GetType() ?? typeof(StandardLoRAAdapter<T>);
+        _template = loraAdapter;
+        if (loraAdapter is LoRAPlusAdapter<T> plus) _learningRateRatio = plus.LearningRateRatio;
     }
 
     /// <summary>
@@ -212,11 +275,13 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// - <b>Recurrent:</b> LSTMLayer, GRULayer, RecurrentLayer, ConvLSTMLayer, BidirectionalLayer
     /// - <b>Attention:</b> AttentionLayer, MultiHeadAttentionLayer, SelfAttentionLayer
     /// - <b>Transformer:</b> TransformerEncoderLayer, TransformerDecoderLayer
-    /// - <b>Embedding:</b> EmbeddingLayer, PatchEmbeddingLayer
+    /// - <b>Decoder blocks:</b> PreLNTransformerBlock, GroupedQueryAttentionLayer (each projection)
+    /// - <b>Embedding:</b> PatchEmbeddingLayer
     /// - <b>Specialized:</b> LocallyConnectedLayer, HighwayLayer, GatedLinearUnitLayer, SqueezeAndExcitationLayer
     /// - <b>Advanced:</b> CapsuleLayer, PrimaryCapsuleLayer, DigitCapsuleLayer, ConditionalRandomFieldLayer
     ///
     /// <b>Excluded Layer Types:</b>
+    /// - EmbeddingLayer (looks ids up instead of multiplying by a matrix; frozen with <see cref="FreezeBaseLayer"/>)
     /// - Activation, Pooling, Dropout, Flatten, Reshape, Normalization (no trainable weights)
     /// - GraphConvolutionalLayer (requires specialized adapter that implements IGraphConvolutionLayer)
     /// </para>
@@ -258,6 +323,25 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
         if (layer == null)
         {
             throw new ArgumentNullException(nameof(layer));
+        }
+
+        if (layer is PreLNTransformerBlock<T> or GroupedQueryAttentionLayer<T>)
+        {
+            AdaptProjections((LayerBase<T>)layer);
+            return layer;
+        }
+
+        if (_targetModules is not null)
+        {
+            if (FreezeBaseLayer) (layer as LayerBase<T>)?.SetAllParametersFrozen(true);
+            return layer;
+        }
+
+        // A token embedding looks rows up by id; an adapter would multiply the ids themselves by its A factor.
+        if (layer is EmbeddingLayer<T> embedding)
+        {
+            if (FreezeBaseLayer) embedding.SetAllParametersFrozen(true);
+            return layer;
         }
 
         // Composite transformer blocks (the default encoder/decoder layout since
@@ -347,6 +431,30 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     }
 
     /// <summary>
+    /// Puts an adapter on each targeted projection of a decoder block or a grouped-query attention, and freezes the rest
+    /// of it. A projection that already has an adapter keeps it.
+    /// </summary>
+    private void AdaptProjections(LayerBase<T> layer)
+    {
+        // Before the adapters go in, so their own factors stay trainable.
+        if (FreezeBaseLayer)
+        {
+            if (!LoRAAdapterSlots.HasAdapters(layer)) layer.SetAllParametersFrozen(true);
+        }
+
+        // Attention of another kind inside the block is adapted as a whole, as it is outside one.
+        if (_targetModules is null && layer is PreLNTransformerBlock<T> block && block.AttentionLayer is not GroupedQueryAttentionLayer<T>)
+            AdaptBlockSublayer(block.AttentionLayer, block.ReplaceAttention);
+
+        foreach (var slot in LoRAAdapterSlots.In(layer))
+        {
+            if (_targetModules is not null && !_targetModules.Contains(slot.Module)) continue;
+            var projection = slot.Get();
+            if (projection is not ILoRAAdapter<T>) slot.Replace((LayerBase<T>)CreateAdapter(projection));
+        }
+    }
+
+    /// <summary>
     /// Exception-safe wrapper over the <see cref="LayerBase{T}.TryDeclareShape"/> shape
     /// oracle (same policy as AiModelBuilder's pre-scan): a throwing oracle means
     /// "needs warmup" — treat the layer as not wrappable rather than failing the
@@ -414,6 +522,8 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     public bool IsLoRATarget(ILayer<T> layer)
     {
         if (layer is null) return false;
+        if (layer is PreLNTransformerBlock<T> or GroupedQueryAttentionLayer<T>) return true;
+        if (_targetModules is not null) return false;
         // Composite transformer blocks count as targets: ApplyLoRA recurses into
         // their attention/FFN sublayers, so the warmup-skip pre-scan must treat
         // the block as "participates in the LoRA pass" — otherwise a lazy block
@@ -455,8 +565,8 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
         if (layer is TransformerEncoderLayer<T> || layer is TransformerDecoderLayer<T>)
             return true;
 
-        // Embedding layers
-        if (layer is EmbeddingLayer<T> || layer is PatchEmbeddingLayer<T>)
+        // Patch embeddings project patches with a matrix; token embeddings are lookups and take no adapter.
+        if (layer is PatchEmbeddingLayer<T>)
             return true;
 
         // Specialized layers with trainable weights
@@ -490,7 +600,7 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// <item><description><see cref="LayerCategory.Convolution"/>: All convolutional variants</description></item>
     /// <item><description><see cref="LayerCategory.Attention"/>: Attention and transformer layers</description></item>
     /// <item><description><see cref="LayerCategory.Recurrent"/>: LSTM, GRU, and other RNN layers</description></item>
-    /// <item><description><see cref="LayerCategory.Embedding"/>: Token and patch embedding layers</description></item>
+    /// <item><description><see cref="LayerCategory.Embedding"/>: Patch embedding layers (a token embedding in this category is returned without an adapter)</description></item>
     /// <item><description><see cref="LayerCategory.FeedForward"/>: MLP blocks and mixture-of-experts</description></item>
     /// <item><description><see cref="LayerCategory.Graph"/>: Graph neural network layers</description></item>
     /// <item><description><see cref="LayerCategory.Residual"/>: Residual blocks with trainable weights</description></item>
@@ -572,19 +682,38 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// <exception cref="InvalidOperationException">Thrown when no compatible constructor is found.</exception>
     /// <remarks>
     /// <para>
-    /// This method attempts to create an adapter using a constructor with signature
+    /// LoRA+ and QLoRA take settings of their own, which come from <see cref="LearningRateRatio"/> and from the adapter
+    /// passed to the constructor. Every other type is created through a constructor with the signature
     /// (ILayer&lt;T&gt;, int, double, bool) for (layer, rank, alpha, freezeBaseLayer).
     /// </para>
-    /// <para>
-    /// If the adapter type does not have this exact constructor signature (e.g., QLoRAAdapter
-    /// which has additional quantization parameters), this method will throw with a helpful
-    /// error message explaining how to properly instantiate that adapter type.
-    /// </para>
     /// </remarks>
-    private ILayer<T> CreateAdapter(ILayer<T> layer)
+    internal ILayer<T> CreateAdapter(ILayer<T> layer)
     {
+        Type adapterType = AdapterKind switch
+        {
+            null => _adapterType,
+            LoRAAdapterKind.LoRA => typeof(StandardLoRAAdapter<T>),
+            LoRAAdapterKind.LoRAPlus => typeof(LoRAPlusAdapter<T>),
+            LoRAAdapterKind.DoRA => typeof(DoRAAdapter<T>),
+            LoRAAdapterKind.AdaLoRA => typeof(AdaLoRAAdapter<T>),
+            LoRAAdapterKind.VeRA => typeof(VeRAAdapter<T>),
+            LoRAAdapterKind.LoHa => typeof(LoHaAdapter<T>),
+            LoRAAdapterKind.LoKr => typeof(LoKrAdapter<T>),
+            LoRAAdapterKind.QLoRA => typeof(QLoRAAdapter<T>),
+            _ => throw new InvalidOperationException($"Unknown adapter kind '{AdapterKind}'.")
+        };
+
+        if (adapterType == typeof(LoRAPlusAdapter<T>))
+            return new LoRAPlusAdapter<T>(layer, Rank, Alpha, LearningRateRatio, FreezeBaseLayer);
+        if (adapterType == typeof(QLoRAAdapter<T>))
+        {
+            return _template is QLoRAAdapter<T> quantized
+                ? new QLoRAAdapter<T>(layer, Rank, Alpha, quantized.Quantization, quantized.UsesDoubleQuantization, quantized.BlockSize, FreezeBaseLayer)
+                : new QLoRAAdapter<T>(layer, Rank, Alpha, freezeBaseLayer: FreezeBaseLayer);
+        }
+
         // Try to find a constructor matching (ILayer<T>, int, double, bool)
-        var constructors = _adapterType.GetConstructors();
+        var constructors = adapterType.GetConstructors();
 
         foreach (var ctor in constructors)
         {
@@ -633,10 +762,9 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
 
         // If no compatible constructor found, provide helpful error message
         throw new InvalidOperationException(
-            $"Adapter type '{_adapterType.Name}' does not have a compatible constructor signature. " +
+            $"Adapter type '{adapterType.Name}' does not have a compatible constructor signature. " +
             $"Expected signature: (ILayer<T> layer, int rank, double alpha, bool freezeBaseLayer, ...) " +
             $"where the 4th parameter is bool (freezeBaseLayer). " +
-            $"Some adapters like QLoRAAdapter have different parameter orders and require explicit instantiation. " +
             $"Use DefaultLoRAConfiguration with StandardLoRAAdapter (default) or pass a pre-created adapter instance.");
     }
 }

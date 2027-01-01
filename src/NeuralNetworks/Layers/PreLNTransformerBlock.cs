@@ -49,7 +49,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
     BatchOptional = true, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
+public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, ILayerSerializationExtras<T>
 {
     // Every child reads the block input; only the down-projection reads the expanded width.
     // Chained sizing walked registration order instead and built the second projection from
@@ -64,11 +64,15 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     [SubLayerInput("_hiddenSize")]
     private readonly RMSNormalizationLayer<T> _norm2;
     [SubLayerInput("_hiddenSize")]
-    private readonly DenseLayer<T>? _ffnGate;
+    private LayerBase<T>? _ffnGate;
     [SubLayerInput("_hiddenSize")]
-    private readonly DenseLayer<T> _ffnUp;
+    private LayerBase<T> _ffnUp;
     [SubLayerInput("_ffnDim")]
-    private readonly DenseLayer<T> _ffnDown;
+    private LayerBase<T> _ffnDown;
+    // The FFN activation normally runs inside the gate (or, without a gate, the up-projection). Once that projection is
+    // replaced the replacement is linear and the block applies the activation: an adapter corrects the projection, and a
+    // correction added after the activation would be another function than the one its merged weights compute.
+    private bool _activatesProjection;
     private readonly IActivationFunction<T> _ffnActivation;
     private readonly bool _gated;
 
@@ -111,7 +115,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// gated SwiGLU mode; <c>null</c> for the classic two-matrix FFN. Exposed for
     /// tensor-parallel serving partitioning and pretrained weight loading.
     /// </summary>
-    public DenseLayer<T>? FfnGate => _ffnGate;
+    public DenseLayer<T>? FfnGate => _ffnGate is null ? null : AsDense(_ffnGate);
 
     /// <summary>
     /// Whether the FFN is a gated SwiGLU (LLaMA/Mistral/Qwen2: <c>down(act(gate(x)) * up(x))</c>)
@@ -124,10 +128,10 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
 
     /// <summary>The FFN up-projection DenseLayer (hidden -&gt; ffnDim). In gated mode this is the
     /// linear value path (no activation); in classic mode it carries the FFN activation.</summary>
-    public DenseLayer<T> FfnUp => _ffnUp;
+    public DenseLayer<T> FfnUp => AsDense(_ffnUp);
 
     /// <summary>The FFN down-projection DenseLayer (ffnDim -&gt; hidden, identity).</summary>
-    public DenseLayer<T> FfnDown => _ffnDown;
+    public DenseLayer<T> FfnDown => AsDense(_ffnDown);
 
     /// <summary>The FFN activation function applied after the up-projection.</summary>
     public IActivationFunction<T> FfnActivation => _ffnActivation;
@@ -312,6 +316,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
             // Gated SwiGLU: act(gate(x)) * up(x). The gate carries the activation
             // (applied inside _ffnGate); the up path is linear.
             var gateOut = _ffnGate.Forward(normed2Flat);
+            if (_activatesProjection) gateOut = _ffnActivation.Activate(gateOut);
             var upOut = _ffnUp.Forward(normed2Flat);
             ffnHidden = Engine.TensorMultiply(gateOut, upOut);
         }
@@ -319,6 +324,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         {
             // Classic FFN: activation is applied inside _ffnUp.
             ffnHidden = _ffnUp.Forward(normed2Flat);
+            if (_activatesProjection) ffnHidden = _ffnActivation.Activate(ffnHidden);
         }
 
         var ffnDownOut = _ffnDown.Forward(ffnHidden);
@@ -413,13 +419,139 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         // round-trip; the deserializer reconstructs it recursively via CreateLayerFromType (which restores its
         // full config, e.g. GQA RoPE / causal mask). Without this the block had no known deserialization
         // constructor and cloning it threw — leaving the paged incremental-serving clone of a decoder inert.
-        foreach (var kv in _attention.GetMetadata())
-            metadata["Attn." + kv.Key] = kv.Value;
-        metadata["Attn.LayerType"] = _attention.GetType().Name;
-        metadata["Attn.InputShape"] = string.Join(",", _attention.GetInputShape());
-        metadata["Attn.OutputShape"] = string.Join(",", _attention.GetOutputShape());
+        WriteNestedLayerMetadata(metadata, "Attn.", _attention);
+
+        if (_norm1.OwnParametersFrozen && _norm2.OwnParametersFrozen) metadata[NormsFrozenMetadataKey] = bool.TrueString;
+        foreach (FeedForwardProjection projection in AllProjections)
+        {
+            if (Installed(projection) is not { } layer) continue;
+            // The constructor rebuilds a plain FFN; only a replaced projection has to describe itself.
+            if (!IsBuiltIn(projection, layer)) WriteNestedLayerMetadata(metadata, ProjectionMetadataPrefix(projection), layer);
+            else if (layer.OwnParametersFrozen) metadata[ProjectionMetadataPrefix(projection) + FrozenMetadataKey] = bool.TrueString;
+        }
         return metadata;
     }
+
+    internal const string NormsFrozenMetadataKey = "NormsFrozen";
+
+    internal static readonly FeedForwardProjection[] AllProjections =
+        { FeedForwardProjection.Gate, FeedForwardProjection.Up, FeedForwardProjection.Down };
+
+    internal static string ProjectionMetadataPrefix(FeedForwardProjection projection) => "Ffn." + projection + ".";
+
+    private LayerBase<T>? Installed(FeedForwardProjection projection) => projection switch
+    {
+        FeedForwardProjection.Gate => _ffnGate,
+        FeedForwardProjection.Up => _ffnUp,
+        FeedForwardProjection.Down => _ffnDown,
+        _ => throw new ArgumentOutOfRangeException(nameof(projection), projection, "Unknown projection.")
+    };
+
+    private bool IsActivated(FeedForwardProjection projection)
+        => projection == (_gated ? FeedForwardProjection.Gate : FeedForwardProjection.Up);
+
+    private bool IsBuiltIn(FeedForwardProjection projection, LayerBase<T> layer)
+        => layer is DenseLayer<T> && !(IsActivated(projection) && _activatesProjection);
+
+    /// <summary>
+    /// One of the FFN projections as a linear layer: the layer put there with <see cref="ReplaceProjection"/>, the
+    /// projection itself when it has no activation, or a linear copy of it when it has (the gate, or the up-projection of an
+    /// ungated block).
+    /// </summary>
+    /// <param name="projection">Which projection.</param>
+    /// <exception cref="InvalidOperationException">The block has no gate.</exception>
+    public LayerBase<T> GetProjection(FeedForwardProjection projection)
+    {
+        var installed = Installed(projection) ?? throw new InvalidOperationException("This block's feed-forward network has no gate projection.");
+        return IsActivated(projection) && !_activatesProjection && installed is DenseLayer<T> dense
+            ? CopyOf(dense, new IdentityActivation<T>())
+            : installed;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="replacement"/> in place of an FFN projection, for example a LoRA adapter around the layer
+    /// <see cref="GetProjection"/> returned. The replacement must be linear: where the projection is followed by the FFN
+    /// activation, the block applies it.
+    /// </summary>
+    /// <param name="projection">Which projection.</param>
+    /// <param name="replacement">The linear layer to run.</param>
+    /// <exception cref="InvalidOperationException">The block has no gate.</exception>
+    public void ReplaceProjection(FeedForwardProjection projection, LayerBase<T> replacement)
+    {
+        if (replacement is null) throw new ArgumentNullException(nameof(replacement));
+        var previous = Installed(projection) ?? throw new InvalidOperationException("This block's feed-forward network has no gate projection.");
+
+        if (IsActivated(projection))
+        {
+            // A plain layer (a merged adapter) goes back to running the activation itself.
+            _activatesProjection = replacement is not DenseLayer<T>;
+            if (replacement is DenseLayer<T> dense) replacement = CopyOf(dense, _ffnActivation);
+        }
+
+        UnregisterSubLayer(previous);
+        switch (projection)
+        {
+            case FeedForwardProjection.Gate: _ffnGate = replacement; break;
+            case FeedForwardProjection.Up: _ffnUp = replacement; break;
+            default: _ffnDown = replacement; break;
+        }
+
+        // Always in this order: a saved block's weights are matched to its children by position.
+        foreach (var layer in new[] { _ffnGate, _ffnUp, _ffnDown })
+        {
+            if (layer is null) continue;
+            UnregisterSubLayer(layer);
+            RegisterSubLayer(layer);
+        }
+    }
+
+    /// <summary>Puts back what <see cref="GetMetadata"/> says about the norms and the feed-forward projections.</summary>
+    internal void RestoreFeedForward(Func<string, LayerBase<T>?> savedLayer, Func<string, bool> savedFlag)
+    {
+        bool normsFrozen = savedFlag(NormsFrozenMetadataKey);
+        _norm1.SetOwnParametersFrozen(normsFrozen);
+        _norm2.SetOwnParametersFrozen(normsFrozen);
+        foreach (FeedForwardProjection projection in AllProjections)
+        {
+            if (Installed(projection) is not { } builtIn) continue;
+            string prefix = ProjectionMetadataPrefix(projection);
+            if (savedLayer(prefix) is { } saved) ReplaceProjection(projection, saved);
+            else builtIn.SetOwnParametersFrozen(savedFlag(prefix + FrozenMetadataKey));
+        }
+    }
+
+    private static DenseLayer<T> CopyOf(DenseLayer<T> source, IActivationFunction<T> activation)
+    {
+        var weights = source.GetWeights();
+        var copy = new DenseLayer<T>(weights.Shape[1], activationFunction: activation, biasMode: source.UseBias ? BiasMode.Always : BiasMode.Never);
+        copy.ResolveFromShape(new[] { weights.Shape[0] });
+        copy.SetParameters(source.GetParameters());
+        copy.SetTrainingMode(source.InTrainingMode);
+        return copy;
+    }
+
+    // A layer standing in for a projection is shown as the plain layer it amounts to, with its adapter merged.
+    private static DenseLayer<T> AsDense(LayerBase<T> layer)
+        => layer as DenseLayer<T>
+            ?? (layer as ILoRAAdapter<T>)?.MergeToOriginalLayer() as DenseLayer<T>
+            ?? throw new InvalidOperationException($"The projection is a {layer.GetType().Name}, which has no plain linear form.");
+
+    /// <summary>True when a layer stands in for an FFN projection or for one of the attention's projections.</summary>
+    internal bool HasReplacedProjections =>
+        _ffnGate is not (null or DenseLayer<T>) || _ffnUp is not DenseLayer<T> || _ffnDown is not DenseLayer<T>
+        || _attention is GroupedQueryAttentionLayer<T> { HasReplacedProjections: true };
+
+    private LayerBase<T>?[] LayersWithExtras => new[] { _attention, _ffnGate, _ffnUp, _ffnDown };
+
+    /// <inheritdoc/>
+    private protected override bool ExtraStateIncludes(object inner) => NestedSerializationExtras.Include(LayersWithExtras, inner);
+
+    int ILayerSerializationExtras<T>.ExtraParameterCount => NestedSerializationExtras.Count<T>(LayersWithExtras);
+
+    Vector<T> ILayerSerializationExtras<T>.GetExtraParameters() => NestedSerializationExtras.Get<T>(LayersWithExtras);
+
+    void ILayerSerializationExtras<T>.SetExtraParameters(Vector<T> extraParameters)
+        => NestedSerializationExtras.Set<T>(LayersWithExtras, extraParameters);
 
     /// <inheritdoc/>
     public override void ClearGradients()

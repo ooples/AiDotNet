@@ -807,6 +807,10 @@ internal class InferenceOptimizer<T>
         if (gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
             return null;
 
+        // The cached layer copies raw weights, and an adapted projection keeps its weights in the adapter.
+        if (gqa.HasReplacedProjections)
+            return null;
+
         // The cached layer has no per-layer local-attention mask; replacing a sliding-window layer would let
         // queries attend keys outside the window. Keep the source layer.
         if (gqa.SlidingWindowSize > 0)
@@ -877,7 +881,7 @@ internal class InferenceOptimizer<T>
     {
         // The paged layer stores only an output bias; it cannot carry Q/K/V projection biases, and the source's
         // flattened parameter vector would not line up. Let the caller use the contiguous cache in that case.
-        if (gqa.UsesProjectionBias || gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
+        if (gqa.UsesProjectionBias || gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate || gqa.HasReplacedProjections)
         {
             return null;
         }
@@ -1088,7 +1092,7 @@ internal class InferenceOptimizer<T>
                     quantDecBlock.FfnDownLayer, quantDecBlock.FfnDim, quantDecBlock.ReplaceFfnDown, mode);
             }
             // Quantize GroupedQueryAttentionLayer (supports INT8, FP8, NF4)
-            else if (model.Layers[i] is GroupedQueryAttentionLayer<float> gqa)
+            else if (model.Layers[i] is GroupedQueryAttentionLayer<float> { HasReplacedProjections: false } gqa)
             {
                 try
                 {

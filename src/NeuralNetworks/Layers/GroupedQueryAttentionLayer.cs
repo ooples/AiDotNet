@@ -42,7 +42,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContract, IAttentionSinkFreeGatedLayer, IRotaryScalingHost
+public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContract, IAttentionSinkFreeGatedLayer, IRotaryScalingHost, ILayerSerializationExtras<T>
 {
     private readonly int _numHeads;
     private readonly int _numKVHeads;
@@ -71,29 +71,33 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     // Q projection: [embDim, numHeads * headDim]
     [TrainableParameter(
         Role = PersistentTensorRole.Weights,
-        Shape = "_embeddingDimension, _numHeads * _headDimension")]
+        Shape = "_embeddingDimension, _numHeads * _headDimension",
+        Condition = nameof(OwnsQueryWeights))]
     private Tensor<T> _queryWeights;
     // K projection: [embDim, numKVHeads * headDim] (smaller!)
     [TrainableParameter(
         Role = PersistentTensorRole.Weights,
-        Shape = "_embeddingDimension, _numKVHeads * _headDimension")]
+        Shape = "_embeddingDimension, _numKVHeads * _headDimension",
+        Condition = nameof(OwnsKeyWeights))]
     private Tensor<T> _keyWeights;
     // V projection: [embDim, numKVHeads * headDim] (smaller!)
     [TrainableParameter(
         Role = PersistentTensorRole.Weights,
-        Shape = "_embeddingDimension, _numKVHeads * _headDimension")]
+        Shape = "_embeddingDimension, _numKVHeads * _headDimension",
+        Condition = nameof(OwnsValueWeights))]
     private Tensor<T> _valueWeights;
     // Output projection: [numHeads * headDim, embDim]
     [TrainableParameter(
         Role = PersistentTensorRole.Weights,
-        Shape = "_numHeads * _headDimension, _embeddingDimension")]
+        Shape = "_numHeads * _headDimension, _embeddingDimension",
+        Condition = nameof(OwnsOutputWeights))]
     private Tensor<T> _outputWeights;
     // Output-projection bias. Zero-length when the layer is built without it (LLaMA / Qwen2 / Mistral o_proj), so
     // it is absent from the parameter count, the gradients and checkpoints rather than a bias frozen at zero.
     [TrainableParameter(
         Role = PersistentTensorRole.Biases,
         Shape = "_embeddingDimension",
-        Condition = nameof(_useOutputBias))]
+        Condition = nameof(OwnsOutputBias))]
     private Tensor<T> _outputBias;
     private readonly bool _useOutputBias;
     // Optional projection biases (StarCoder2-style attention). Zero-length when unused, so the parameter
@@ -102,19 +106,39 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     [TrainableParameter(
         Role = PersistentTensorRole.Biases,
         Shape = "_numHeads * _headDimension",
-        Condition = nameof(_useProjectionBias))]
+        Condition = nameof(OwnsQueryBias))]
     private Tensor<T> _queryBias;
     [TrainableParameter(
         Role = PersistentTensorRole.Biases,
         Shape = "_numKVHeads * _headDimension",
-        Condition = nameof(_useProjectionBias))]
+        Condition = nameof(OwnsKeyBias))]
     private Tensor<T> _keyBias;
     [TrainableParameter(
         Role = PersistentTensorRole.Biases,
         Shape = "_numKVHeads * _headDimension",
-        Condition = nameof(_useProjectionBias))]
+        Condition = nameof(OwnsValueBias))]
     private Tensor<T> _valueBias;
     private readonly bool _useProjectionBias;
+
+    // Layers standing in for a projection, normally a LoRA adapter around it (ReplaceProjection). Null on every model
+    // without adapters, which then runs exactly the code it ran before; a replaced projection's own tensors are empty.
+    [SubLayerInput("_embeddingDimension")]
+    private LayerBase<T>? _queryProjection;
+    [SubLayerInput("_embeddingDimension")]
+    private LayerBase<T>? _keyProjection;
+    [SubLayerInput("_embeddingDimension")]
+    private LayerBase<T>? _valueProjection;
+    [SubLayerInput("_numHeads * _headDimension")]
+    private LayerBase<T>? _outputProjection;
+
+    private bool OwnsQueryWeights => _queryProjection is null;
+    private bool OwnsKeyWeights => _keyProjection is null;
+    private bool OwnsValueWeights => _valueProjection is null;
+    private bool OwnsOutputWeights => _outputProjection is null;
+    private bool OwnsQueryBias => _useProjectionBias && _queryProjection is null;
+    private bool OwnsKeyBias => _useProjectionBias && _keyProjection is null;
+    private bool OwnsValueBias => _useProjectionBias && _valueProjection is null;
+    private bool OwnsOutputBias => _useOutputBias && _outputProjection is null;
 
     // Attention-sink-free output gate W_θ: [embDim, numHeads * headDim] (Qiu et al. 2025, G1). Zero-length while
     // UseAttentionSinkFreeSigmoidGate is off, and the Condition keeps it out of the parameter set, so the default
@@ -570,10 +594,12 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                 _ropeLayer = new RotaryPositionalEncodingLayer<T>(
                     maxSequenceLength, _headDimension, ropeTheta);
                 RegisterSubLayer(_ropeLayer);
+                RegisterProjectionsLast();
                 break;
             case PositionalEncodingType.ALiBi:
                 _alibiLayer = new ALiBiPositionalBiasLayer<T>(_numHeads, maxSequenceLength);
                 RegisterSubLayer(_alibiLayer);
+                RegisterProjectionsLast();
                 break;
             case PositionalEncodingType.None:
                 break;
@@ -603,6 +629,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         UnregisterSubLayer(rope);
         _ropeLayer = new RotaryPositionalEncodingLayer<T>(_positionalMaxSequenceLength, _headDimension, rope.Theta, scaling?.Serialize() ?? string.Empty);
         RegisterSubLayer(_ropeLayer);
+        RegisterProjectionsLast();
     }
 
     RotaryScaling? IRotaryScalingHost.RotaryScaling => RotaryScaling;
@@ -710,17 +737,18 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
 
         // Project Q, K, V
         var input2D = Engine.Reshape(input3D, new[] { batchSize * seqLen, embDim });
-        var Q_flat = Engine.TensorMatMul(input2D, _queryWeights);
-        var K_flat = Engine.TensorMatMul(input2D, _keyWeights);
-        var V_flat = Engine.TensorMatMul(input2D, _valueWeights);
+        var Q_flat = _queryProjection is null ? Engine.TensorMatMul(input2D, _queryWeights) : _queryProjection.Forward(input2D);
+        var K_flat = _keyProjection is null ? Engine.TensorMatMul(input2D, _keyWeights) : _keyProjection.Forward(input2D);
+        var V_flat = _valueProjection is null ? Engine.TensorMatMul(input2D, _valueWeights) : _valueProjection.Forward(input2D);
 
         // Optional projection biases (StarCoder2). Broadcast [outDim] over the flattened [N, outDim] projection.
+        // A replaced projection adds its own bias, and the one kept here is empty.
         if (_queryBias.Length > 0)
-        {
             Q_flat = Engine.TensorAdd(Q_flat, Engine.Reshape(_queryBias, new[] { 1, _numHeads * _headDimension }));
+        if (_keyBias.Length > 0)
             K_flat = Engine.TensorAdd(K_flat, Engine.Reshape(_keyBias, new[] { 1, _numKVHeads * _headDimension }));
+        if (_valueBias.Length > 0)
             V_flat = Engine.TensorAdd(V_flat, Engine.Reshape(_valueBias, new[] { 1, _numKVHeads * _headDimension }));
-        }
 
         if (_queryProjectionNorm is not null && _keyProjectionNorm is not null)
         {
@@ -847,13 +875,15 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         }
 
         // Output projection
-        var output = Engine.TensorMatMul(contextTransposed, _outputWeights);
+        var output = _outputProjection is null
+            ? Engine.TensorMatMul(contextTransposed, _outputWeights)
+            : _outputProjection.Forward(contextTransposed);
         var output3D = Engine.Reshape(output, new[] { batchSize, seqLen, _embeddingDimension });
 
         // Add bias â€” reshape bias fresh each call so the tape has a live GradFn
         // chain from _outputBias on every training step (a cached reshape primed
         // during inference would dead-end backward at the cached handle).
-        var outputWithBias = _useOutputBias
+        var outputWithBias = OwnsOutputBias
             ? Engine.TensorAdd(output3D, Engine.Reshape(_outputBias, new[] { 1, 1, _embeddingDimension }))
             : output3D;
         var result = ApplyActivation(outputWithBias);
@@ -1102,27 +1132,201 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         metadata["PositionalMaxSequenceLength"] = _positionalMaxSequenceLength.ToString(ci);
         if (RotaryScaling is { } rotaryScaling) metadata[AiDotNet.NeuralNetworks.Layers.RotaryScaling.MetadataKey] = rotaryScaling.Serialize();
         if (_useSinkFreeGate) metadata[AttentionSinkFreeOutputGate.MetadataKey] = bool.TrueString;
+        foreach (AttentionProjection projection in AllProjections)
+        {
+            if (Installed(projection) is { } layer)
+                WriteNestedLayerMetadata(metadata, ProjectionMetadataPrefix(projection), layer);
+        }
         return metadata;
     }
 
     /// <summary>
     /// Gets the query projection weights for external use (e.g., quantization).
     /// </summary>
-    public Tensor<T> GetQueryWeights() { EnsureWeightsMaterialized(); return _queryWeights; }
+    public Tensor<T> GetQueryWeights() => EffectiveWeights(AttentionProjection.Query);
 
     /// <summary>
     /// Gets the key projection weights for external use.
     /// </summary>
-    public Tensor<T> GetKeyWeights() { EnsureWeightsMaterialized(); return _keyWeights; }
+    public Tensor<T> GetKeyWeights() => EffectiveWeights(AttentionProjection.Key);
 
     /// <summary>
     /// Gets the value projection weights for external use.
     /// </summary>
-    public Tensor<T> GetValueWeights() { EnsureWeightsMaterialized(); return _valueWeights; }
+    public Tensor<T> GetValueWeights() => EffectiveWeights(AttentionProjection.Value);
 
     /// <summary>
     /// Gets the output projection weights for external use.
     /// </summary>
-    public Tensor<T> GetOutputWeights() { EnsureWeightsMaterialized(); return _outputWeights; }
+    public Tensor<T> GetOutputWeights() => EffectiveWeights(AttentionProjection.Output);
 
+    private static readonly AttentionProjection[] AllProjections =
+        { AttentionProjection.Query, AttentionProjection.Key, AttentionProjection.Value, AttentionProjection.Output };
+
+    internal static string ProjectionMetadataPrefix(AttentionProjection projection) => "Projection." + projection + ".";
+
+    /// <summary>
+    /// True when a layer stands in for at least one projection. Rewrites that copy this layer's weights (KV caches,
+    /// tensor-parallel shards) do not apply to it; merge the adapters first
+    /// (<see cref="AiDotNet.LoRA.LoRAAdapterMerger"/>).
+    /// </summary>
+    internal bool HasReplacedProjections =>
+        _queryProjection is not null || _keyProjection is not null || _valueProjection is not null || _outputProjection is not null;
+
+    private LayerBase<T>? Installed(AttentionProjection projection) => projection switch
+    {
+        AttentionProjection.Query => _queryProjection,
+        AttentionProjection.Key => _keyProjection,
+        AttentionProjection.Value => _valueProjection,
+        AttentionProjection.Output => _outputProjection,
+        _ => throw new ArgumentOutOfRangeException(nameof(projection), projection, "Unknown projection.")
+    };
+
+    private (int In, int Out, bool Bias) ProjectionShape(AttentionProjection projection) => projection switch
+    {
+        AttentionProjection.Query => (_embeddingDimension, _numHeads * _headDimension, _useProjectionBias),
+        AttentionProjection.Key or AttentionProjection.Value => (_embeddingDimension, _numKVHeads * _headDimension, _useProjectionBias),
+        _ => (_numHeads * _headDimension, _embeddingDimension, _useOutputBias)
+    };
+
+    private ref Tensor<T> OwnWeights(AttentionProjection projection)
+    {
+        switch (projection)
+        {
+            case AttentionProjection.Query: return ref _queryWeights;
+            case AttentionProjection.Key: return ref _keyWeights;
+            case AttentionProjection.Value: return ref _valueWeights;
+            default: return ref _outputWeights;
+        }
+    }
+
+    private ref Tensor<T> OwnBias(AttentionProjection projection)
+    {
+        switch (projection)
+        {
+            case AttentionProjection.Query: return ref _queryBias;
+            case AttentionProjection.Key: return ref _keyBias;
+            case AttentionProjection.Value: return ref _valueBias;
+            default: return ref _outputBias;
+        }
+    }
+
+    /// <summary>
+    /// The projection as a layer of its own: the one put there with <see cref="ReplaceProjection"/>, or a new linear
+    /// <see cref="DenseLayer{T}"/> holding a copy of this layer's weights. The copy changes nothing here until it, or an
+    /// adapter around it, is handed to <see cref="ReplaceProjection"/>.
+    /// </summary>
+    /// <param name="projection">Which projection.</param>
+    public LayerBase<T> GetProjection(AttentionProjection projection)
+    {
+        if (Installed(projection) is { } installed) return installed;
+
+        EnsureWeightsMaterialized();
+        var (inputs, outputs, bias) = ProjectionShape(projection);
+        var dense = NewLinear(inputs, outputs, bias);
+        OwnWeights(projection).AsSpan().CopyTo(dense.GetWeights().AsWritableSpan());
+        if (bias) OwnBias(projection).AsSpan().CopyTo(dense.GetBiases().AsWritableSpan());
+        dense.SetTrainingMode(IsTrainingMode);
+        return dense;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="replacement"/> in place of a projection, for example a LoRA adapter around the layer
+    /// <see cref="GetProjection"/> returned. It takes a [batch, features] input. A plain linear
+    /// <see cref="DenseLayer{T}"/> of the right shape (a merged adapter) is taken back into this layer's own weights, which
+    /// restores the faster paths.
+    /// </summary>
+    /// <param name="projection">Which projection.</param>
+    /// <param name="replacement">The layer to run.</param>
+    public void ReplaceProjection(AttentionProjection projection, LayerBase<T> replacement)
+    {
+        if (replacement is null) throw new ArgumentNullException(nameof(replacement));
+        EnsureWeightsMaterialized();
+        var (inputs, outputs, bias) = ProjectionShape(projection);
+
+        if (Installed(projection) is { } previous) UnregisterSubLayer(previous);
+
+        if (replacement is DenseLayer<T> { ScalarActivation: null or IdentityActivation<T>, VectorActivation: null } dense
+            && dense.UseBias == bias && WeightsAlreadyAllocated(dense.GetWeights(), inputs, outputs))
+        {
+            Install(projection, null);
+            OwnWeights(projection) = OwnedCopy(dense.GetWeights());
+            OwnBias(projection) = bias ? OwnedCopy(dense.GetBiases()) : new Tensor<T>([0]);
+        }
+        else
+        {
+            Install(projection, replacement);
+            OwnWeights(projection) = new Tensor<T>([0]);
+            OwnBias(projection) = new Tensor<T>([0]);
+        }
+
+        RegisterProjectionsLast();
+        InvalidateDerivedParameterCaches();
+        BumpParameterEpoch();
+    }
+
+    // A saved layer's weights are matched to its children by position, so the order must not depend on which projection was
+    // replaced first or on whether the positional encoding was configured before or after.
+    private void RegisterProjectionsLast()
+    {
+        if (!HasReplacedProjections) return;
+        foreach (var layer in ReplacedProjections)
+        {
+            if (layer is null) continue;
+            UnregisterSubLayer(layer);
+            RegisterSubLayer(layer);
+        }
+    }
+
+    private void Install(AttentionProjection projection, LayerBase<T>? layer)
+    {
+        switch (projection)
+        {
+            case AttentionProjection.Query: _queryProjection = layer; break;
+            case AttentionProjection.Key: _keyProjection = layer; break;
+            case AttentionProjection.Value: _valueProjection = layer; break;
+            default: _outputProjection = layer; break;
+        }
+    }
+
+    private static DenseLayer<T> NewLinear(int inputs, int outputs, bool bias)
+    {
+        var dense = new DenseLayer<T>(outputs, activationFunction: new IdentityActivation<T>(), biasMode: bias ? BiasMode.Always : BiasMode.Never);
+        dense.ResolveFromShape(new[] { inputs });
+        return dense;
+    }
+
+    private static Tensor<T> OwnedCopy(Tensor<T> source)
+    {
+        var copy = new Tensor<T>(source.Shape.ToArray());
+        source.AsSpan().CopyTo(copy.AsWritableSpan());
+        return copy;
+    }
+
+    // What the layer computes with: its own weights, or those of the layer standing in for them with any adapter merged.
+    private Tensor<T> EffectiveWeights(AttentionProjection projection)
+    {
+        EnsureWeightsMaterialized();
+        return Installed(projection) switch
+        {
+            null => OwnWeights(projection),
+            ILoRAAdapter<T> adapter when adapter.MergeToOriginalLayer() is LayerBase<T> merged => merged.GetWeights()
+                ?? throw new InvalidOperationException($"The merged {projection} projection has no weight matrix."),
+            var layer => layer.GetWeights() ?? throw new InvalidOperationException($"The {projection} projection has no weight matrix.")
+        };
+    }
+
+    private LayerBase<T>?[] ReplacedProjections => new[] { _queryProjection, _keyProjection, _valueProjection, _outputProjection };
+
+    /// <inheritdoc/>
+    private protected override bool ExtraStateIncludes(object inner)
+        => HasReplacedProjections && NestedSerializationExtras.Include(ReplacedProjections, inner);
+
+    int ILayerSerializationExtras<T>.ExtraParameterCount => HasReplacedProjections ? NestedSerializationExtras.Count<T>(ReplacedProjections) : 0;
+
+    Vector<T> ILayerSerializationExtras<T>.GetExtraParameters()
+        => HasReplacedProjections ? NestedSerializationExtras.Get<T>(ReplacedProjections) : Vector<T>.Empty();
+
+    void ILayerSerializationExtras<T>.SetExtraParameters(Vector<T> extraParameters)
+        => NestedSerializationExtras.Set<T>(ReplacedProjections, extraParameters);
 }

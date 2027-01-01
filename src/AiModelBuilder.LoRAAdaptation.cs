@@ -409,8 +409,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     neuralNetForLoRA.Layers[i] = adaptedLayer;
                     adaptedCount++;
                 }
+                else if (LoRA.LoRAAdapterSlots.HasAdapters(adaptedLayer))
+                {
+                    // A decoder block is adapted in place, one projection at a time.
+                    adaptedCount++;
+                }
             }
         });
+
+        if (adaptedCount == 0 && loraTargetProbe?.TargetModules is { } targetModules)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ConfigureLoRA)} found none of the target modules ({string.Join(", ", targetModules)}) in " +
+                $"{neuralNetForLoRA.GetType().Name}, so nothing would be trained.");
+        }
 
         if (skippedLazyCount > 0)
         {

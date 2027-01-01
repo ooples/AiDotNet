@@ -353,6 +353,7 @@ public static class DeserializationHelper
             }
 
             RestorePostConstructionConfiguration(generatedAsLayer, additionalParams);
+            RestoreAdaptersAndFreezing(generatedAsLayer, additionalParams);
             PreResolveLazyShape(generatedAsLayer, inputShape);
 
             return generatedAsLayer;
@@ -384,6 +385,7 @@ public static class DeserializationHelper
                 state.Double("initScale", 0.01),
                 ObliviousTreeChoiceFunction.SoftmaxSigmoid);
             RestorePostConstructionConfiguration(legacyTree, additionalParams);
+            RestoreAdaptersAndFreezing(legacyTree, additionalParams);
             PreResolveLazyShape(legacyTree, inputShape);
             return legacyTree;
         }
@@ -426,6 +428,7 @@ public static class DeserializationHelper
                 && registeredLayer is ILayer<T> registeredAsLayer)
             {
                 RestorePostConstructionConfiguration(registeredAsLayer, additionalParams);
+                RestoreAdaptersAndFreezing(registeredAsLayer, additionalParams);
                 PreResolveLazyShape(registeredAsLayer, inputShape);
                 return registeredAsLayer;
             }
@@ -3178,24 +3181,7 @@ public static class DeserializationHelper
             if (attnTypePlnRaw is null || attnTypePlnRaw.Length == 0)
                 throw new InvalidOperationException(
                     $"{genericDef.Name} requires 'Attn.LayerType' metadata to rebuild its attention sublayer.");
-            string attnTypePln = attnTypePlnRaw;
-            int[] attnInPln = TryGetIntArray(additionalParams, "Attn.InputShape") ?? inputShape;
-            int[] attnOutPln = TryGetIntArray(additionalParams, "Attn.OutputShape") ?? outputShape;
-            var attnParamsPln = new Dictionary<string, object>();
-            if (additionalParams != null)
-            {
-                foreach (var kv in additionalParams)
-                {
-                    if (kv.Key.Length > 5 && kv.Key.StartsWith("Attn.", StringComparison.Ordinal)
-                        && kv.Key != "Attn.LayerType" && kv.Key != "Attn.InputShape" && kv.Key != "Attn.OutputShape")
-                    {
-                        attnParamsPln[kv.Key.Substring(5)] = kv.Value;
-                    }
-                }
-            }
-            var attnLayerPln = CreateLayerFromType<T>(attnTypePln, attnInPln, attnOutPln, attnParamsPln) as LayerBase<T>
-                ?? throw new InvalidOperationException(
-                    $"{genericDef.Name}: rebuilt attention '{attnTypePln}' is not a LayerBase<T>.");
+            var attnLayerPln = CreateNestedLayer<T>(additionalParams!, "Attn.", inputShape, outputShape);
 
             // Payloads written before the epsilon was persisted used the RMSNorm default.
             double normEpsPln = TryGetDouble(additionalParams, "NormEpsilon")
@@ -4004,6 +3990,7 @@ public static class DeserializationHelper
         }
 
         RestoreAttentionSinkFreeGate((ILayer<T>)instance, additionalParams);
+        RestoreAdaptersAndFreezing((ILayer<T>)instance, additionalParams);
 
         // Resolve lazy layers from the serialized inputShape so SetParameters
         // can land trained weights. Layers whose lazy SetParameters can self-
@@ -4983,6 +4970,67 @@ public static class DeserializationHelper
     }
 
     /// <summary>
+    /// Rebuilds a layer that <see cref="LayerBase{T}.WriteNestedLayerMetadata"/> described under <paramref name="prefix"/>.
+    /// </summary>
+    private static LayerBase<T> CreateNestedLayer<T>(
+        Dictionary<string, object> parameters, string prefix, int[] defaultInputShape, int[] defaultOutputShape)
+    {
+        string layerType = parameters[prefix + "LayerType"]?.ToString() ?? string.Empty;
+        var nested = new Dictionary<string, object>();
+        foreach (var kv in parameters)
+        {
+            if (kv.Key.Length <= prefix.Length || !kv.Key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            string key = kv.Key.Substring(prefix.Length);
+            if (key is not ("LayerType" or "InputShape" or "OutputShape")) nested[key] = kv.Value;
+        }
+
+        return CreateLayerFromType<T>(
+                layerType,
+                TryGetIntArray(parameters, prefix + "InputShape") ?? defaultInputShape,
+                TryGetIntArray(parameters, prefix + "OutputShape") ?? defaultOutputShape,
+                nested) as LayerBase<T>
+            ?? throw new InvalidOperationException($"The layer '{layerType}' saved under '{prefix}' is not a LayerBase<{typeof(T).Name}>.");
+    }
+
+    /// <summary>
+    /// Puts back the adapters on a decoder block's projections, which weights training may not touch, and the state an
+    /// adapter keeps besides its weights. Runs before the saved weights are written, so the layer has their layout by then.
+    /// </summary>
+    private static void RestoreAdaptersAndFreezing<T>(ILayer<T> layer, Dictionary<string, object>? additionalParams)
+    {
+        if (additionalParams is null || layer is not LayerBase<T> restored) return;
+
+        switch (layer)
+        {
+            case NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> attention:
+                foreach (AttentionProjection projection in Enum.GetValues(typeof(AttentionProjection)))
+                {
+                    string prefix = NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.ProjectionMetadataPrefix(projection);
+                    if (additionalParams.ContainsKey(prefix + "LayerType"))
+                        attention.ReplaceProjection(projection, CreateNestedLayer<T>(additionalParams, prefix, [], []));
+                }
+
+                break;
+
+            case NeuralNetworks.Layers.PreLNTransformerBlock<T> block:
+                block.RestoreFeedForward(
+                    prefix => additionalParams.ContainsKey(prefix + "LayerType") ? CreateNestedLayer<T>(additionalParams, prefix, [], []) : null,
+                    key => TryGetBool(additionalParams, key) ?? false);
+                break;
+
+            case LoRA.Adapters.VeRAAdapter<T> vera when TryGetInt(additionalParams, "ProjectionSeed") is int seed:
+                vera.UseProjectionSeed(seed);
+                break;
+
+            case LoRA.Adapters.AdaLoRAAdapter<T> ada when TryGetIntArray(additionalParams, "ActiveRanks") is { Length: > 0 } ranks:
+                ada.RestorePruningState(ranks, TryGetInt(additionalParams, "StepCount") ?? 0);
+                break;
+        }
+
+        if (TryGetBool(additionalParams, LayerBase<T>.FrozenMetadataKey) ?? false) restored.SetOwnParametersFrozen(true);
+    }
+
+    /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
     /// <remarks>
@@ -5900,8 +5948,7 @@ public static class DeserializationHelper
     private static bool IsLoRAAdapterRequiringSharedMatrices(Type genericDef)
     {
         var n = genericDef.Name;
-        return n == "VeRAAdapter`1"
-            || n == "TiedLoRAAdapter`1"
+        return n == "TiedLoRAAdapter`1"
             || n == "DVoRAAdapter`1";
     }
 

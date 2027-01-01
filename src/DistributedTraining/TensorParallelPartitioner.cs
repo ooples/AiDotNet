@@ -128,6 +128,11 @@ internal static class TensorParallelPartitioner<T>
         for (int l = 0; l < blocks.Count; l++)
         {
             var b = blocks[l];
+            if (b.HasReplacedProjections)
+            {
+                reason = $"block {l} has adapters on its projections; merge them first (LoRAAdapterMerger.MergeInPlace)";
+                return null;
+            }
             if (b.HiddenSize != embedDim || b.FfnDim != ffnDim)
             {
                 reason = $"block {l} geometry differs from block 0";

@@ -7051,6 +7051,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         return false;
     }
 
+    bool INestedLayerState.ExtrasInclude(object inner) => ExtraStateIncludes(inner);
+
+    /// <summary>Whether this layer's <see cref="ILayerSerializationExtras{T}"/> state holds the values of <paramref name="inner"/>.</summary>
+    private protected virtual bool ExtraStateIncludes(object inner) => false;
+
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
     {
         if (TryWriteNumericValuesInBulk(writer, values)) return;
@@ -8498,7 +8503,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                         : "/trainable"),
                     component.Kind == DeclaredParameterComponentKind.Buffer
                         ? component.StateRole
-                        : ParameterSlotRole.Trainable,
+                        : OwnParametersFrozen ? ParameterSlotRole.Frozen : ParameterSlotRole.Trainable,
                     component.LowPrecisionTensor is not null
                         ? ValueSlot(component).Snapshot()
                         : AsStoredScalarChunk((component.Tensor ?? throw new InvalidOperationException("component.Tensor is null where it is required."))),
@@ -9467,6 +9472,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
 
         WriteConstructionState(metadata);
+        if (OwnParametersFrozen) metadata[FrozenMetadataKey] = bool.TrueString;
 
         return metadata;
     }
@@ -9893,6 +9899,45 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     internal static bool IsFrozenChildOf(ILayer<T> parent, ILayer<T>? child)
         => parent is LayerBase<T> owner && owner.IsSubLayerParameterFrozen(child);
+
+    /// <summary>
+    /// True when training must leave this layer's OWN weights alone. Unlike
+    /// <see cref="FreezeSubLayerParameters"/>, the weights stay counted, saved and cloned, and the layer's children are
+    /// not affected: a decoder block's attention keeps its weights frozen while the adapters inside it learn.
+    /// </summary>
+    internal bool OwnParametersFrozen { get; private set; }
+
+    /// <summary>Sets <see cref="OwnParametersFrozen"/>.</summary>
+    internal void SetOwnParametersFrozen(bool frozen)
+    {
+        if (OwnParametersFrozen == frozen) return;
+        OwnParametersFrozen = frozen;
+        BumpParameterEpoch();
+    }
+
+    /// <summary>Sets <see cref="OwnParametersFrozen"/> on this layer and everything inside it.</summary>
+    internal void SetAllParametersFrozen(bool frozen)
+    {
+        SetOwnParametersFrozen(frozen);
+        foreach (var child in GetSubLayers())
+            (child as LayerBase<T>)?.SetAllParametersFrozen(frozen);
+    }
+
+    /// <summary>
+    /// Writes everything needed to rebuild <paramref name="layer"/>, a replaceable layer inside this one, under
+    /// <paramref name="prefix"/>: its type, its shapes and its own metadata.
+    /// </summary>
+    private protected static void WriteNestedLayerMetadata(Dictionary<string, string> metadata, string prefix, LayerBase<T> layer)
+    {
+        foreach (var kv in layer.GetMetadata())
+            metadata[prefix + kv.Key] = kv.Value;
+        metadata[prefix + "LayerType"] = layer.GetType().Name;
+        metadata[prefix + "InputShape"] = string.Join(",", layer.GetInputShape());
+        metadata[prefix + "OutputShape"] = string.Join(",", layer.GetOutputShape());
+    }
+
+    /// <summary>The metadata key for <see cref="OwnParametersFrozen"/>.</summary>
+    internal const string FrozenMetadataKey = "OwnParametersFrozen";
 
     /// <summary>
     /// Children whose parameters are excluded from this layer's surface. Null until something is

@@ -784,4 +784,12 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         base.ResetState();
         _dequantizedWeights = null;
     }
+
+    /// <inheritdoc/>
+    private protected override void OnFrozenBaseRestored()
+    {
+        // The 4-bit copy was made from the weights the layer was constructed with.
+        QuantizeBaseLayerWeights();
+        _dequantizedWeights = null;
+    }
 }

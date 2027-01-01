@@ -200,6 +200,18 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
     /// </summary>
     public override bool SupportsTraining => true;
 
+    // Adapters that keep nothing computed from the base layer's weights, or compute it again in OnFrozenBaseRestored, can be
+    // rebuilt before those weights are read. Others (an SVD initialization, for example) need them in the description.
+    private protected override bool ExtraStateIncludes(object inner)
+        => _freezeBaseLayer && ReferenceEquals(inner, _baseLayer)
+            && this is StandardLoRAAdapter<T> or LoRAPlusAdapter<T> or DoRAAdapter<T> or AdaLoRAAdapter<T>
+                or VeRAAdapter<T> or LoHaAdapter<T> or LoKrAdapter<T> or QLoRAAdapter<T>;
+
+    /// <summary>Called after the frozen base layer's saved weights were written back.</summary>
+    private protected virtual void OnFrozenBaseRestored()
+    {
+    }
+
     int ILayerSerializationExtras<T>.ExtraParameterCount => _freezeBaseLayer ? _baseLayer.GetParameters().Length : 0;
 
     Vector<T> ILayerSerializationExtras<T>.GetExtraParameters()
@@ -221,6 +233,7 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         }
 
         _baseLayer.SetParameters(extraParameters);
+        OnFrozenBaseRestored();
     }
 
     /// <summary>

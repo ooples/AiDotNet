@@ -445,6 +445,17 @@ public abstract partial class NeuralNetworkBase<T>
                 // A new adapter, not only new weights: adapters also keep state such as ranks, masks and step counts.
                 if (Layers[i] is ILoRAAdapter<T> adapter && configuration.ApplyLoRA(adapter.BaseLayer) is ILoRAAdapter<T> redrawn)
                     Layers[i] = redrawn;
+                else if (LoRA.LoRAAdapterSlots.HasAdapters(Layers[i]))
+                {
+                    foreach (var slot in LoRA.LoRAAdapterSlots.In(Layers[i]))
+                    {
+                        if (slot.Get() is not ILoRAAdapter<T> nested) continue;
+                        var redrawnProjection = configuration is LoRA.DefaultLoRAConfiguration<T> standard
+                            ? standard.CreateAdapter(nested.BaseLayer)
+                            : configuration.ApplyLoRA(nested.BaseLayer);
+                        if (redrawnProjection is LayerBase<T> and ILoRAAdapter<T>) slot.Replace((LayerBase<T>)redrawnProjection);
+                    }
+                }
             }
         });
         InvalidateParameterCountCache();

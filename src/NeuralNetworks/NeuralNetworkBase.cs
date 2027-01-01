@@ -6278,7 +6278,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private IReadOnlyList<Tensor<T>> FusedPlanParameterOrder()
     {
-        var trainableLayers = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, _layerStructureVersion);
+        var trainableLayers = Training.TapeTrainingStep<T>.CollectUpdatedLayers(Layers, _layerStructureVersion);
         IReadOnlyList<Tensor<T>>? selected = HasCustomTrainableParameterSelection() ? CollectModelTrainableTensors() : null;
         return Training.CompiledTapeTrainingStep<T>.FusedParameterOrder(
             trainableLayers, selected ?? CollectFusedExtraTrainableTensors(), selected?.ToArray());
@@ -19772,7 +19772,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // On step 2+ the lazy layers will have materialized their
             // weights and the buffer-aliased fast path engages.
             bool hasLazyParam = false;
-            var trainableLayers = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, _layerStructureVersion);
+            var trainableLayers = Training.TapeTrainingStep<T>.CollectUpdatedLayers(Layers, _layerStructureVersion);
             for (int i = 0; i < trainableLayers.Length; i++)
             {
                 // A layer the forward has not run yet may expose empty placeholder tensors rather than none (OpenSora's
@@ -21380,7 +21380,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             return hit;
         }
-        var built = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, sv);
+        var built = Training.TapeTrainingStep<T>.CollectUpdatedLayers(Layers, sv);
         _cachedTrainableLayersInstance = built;
         _cachedTrainableLayersStructureVersion = _layerStructureVersion;
         _cachedTrainableLayersSurfaceEpoch = LayerBase<T>.ParameterSurfaceEpoch;

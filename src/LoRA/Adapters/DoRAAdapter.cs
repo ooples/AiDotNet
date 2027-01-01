@@ -316,28 +316,47 @@ public partial class DoRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Get base layer parameters and extract weights
-        Vector<T> baseParams = _baseLayer.GetParameters();
         int inputSize = GetInputShape()[0];
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-        int weightCount = inputSize * outputSize;
-
         int batchSize = input.Shape[0];
+        var (weights, bias) = BaseWeightsAndBias(outputSize, inputSize);
 
-        // W' = m * (W0 + ΔW) / ||W0 + ΔW|| (row-wise norm over the input axis)
-        Matrix<T> finalWeights = ComputeAdaptedWeights(baseParams, outputSize, inputSize, weightCount);
+        // Everything that trains stays a tensor the whole way through: copied into a Matrix, it left the gradient tape and
+        // neither the factors nor the magnitude ever learned.
+        var factors = _loraLayer.GetTrainableParameters();
+        Tensor<T> update = Engine.TensorMultiplyScalar(
+            Engine.TensorMatMul(factors[0], factors[1]), NumOps.Divide(NumOps.FromDouble(Alpha), NumOps.FromDouble(Rank)));
+        Tensor<T> adapted = Engine.TensorAdd(weights, update);
 
-        // Compute output: y = input @ W'^T
-        // Matrix multiply: [batchSize, inputSize] @ [inputSize, outputSize]
-        var output = Engine.TensorMatMul(
-            Engine.Reshape(input, [batchSize, inputSize]),
-            Tensor<T>.FromMatrix(Engine.MatrixTranspose(finalWeights)));
+        // ||W0 + ΔW|| per output neuron. Its gradient is stopped, as the paper (section 4.3) and PEFT do.
+        Tensor<T> squared = Engine.StopGradient(Engine.ReduceSum(Engine.TensorMultiply(adapted, adapted), [0], true));
+        Tensor<T> norms = Engine.TensorSqrt(squared);
+        norms = Engine.TensorWhere(
+            Engine.TensorEquals(norms, NumOps.Zero),
+            Tensor<T>.CreateDefault(norms.Shape.ToArray(), NumOps.FromDouble(1e-8)),
+            norms);
+
+        // y = x (W0 + ΔW) * m / ||W0 + ΔW|| + b
+        Tensor<T> output = Engine.TensorMultiply(
+            Engine.TensorMatMul(Engine.Reshape(input, [batchSize, inputSize]), adapted),
+            Engine.TensorDivide(Engine.Reshape(_magnitude, [1, outputSize]), norms));
+        return bias is null ? output : Engine.TensorAdd(output, Engine.Reshape(bias, [1, outputSize]));
+    }
+
+    /// <summary>The base layer's weights as [inputSize, outputSize] and its bias, or null when it has none.</summary>
+    private (Tensor<T> Weights, Tensor<T>? Bias) BaseWeightsAndBias(int outputSize, int inputSize)
+    {
+        if (_baseLayer is DenseLayer<T> dense && dense.GetWeights() is { } live)
+            return (live, dense.GetBiases() is { } liveBias && liveBias.Length == outputSize ? liveBias : null);
+
+        Vector<T> baseParams = _baseLayer.GetParameters();
+        int weightCount = inputSize * outputSize;
+        var weights = Tensor<T>.FromMatrix(Engine.MatrixTranspose(ExtractOutputMajorWeights(baseParams, outputSize, inputSize, weightCount)));
         int biasCount = Math.Max(0, Math.Min(outputSize, baseParams.Length - weightCount));
-        if (biasCount == 0) return output;
+        if (biasCount == 0) return (weights, null);
         var bias = baseParams.GetSubVector(weightCount, biasCount);
         if (biasCount < outputSize) bias = Vector<T>.Concatenate(bias, new Vector<T>(outputSize - biasCount));
-        return Engine.TensorAdd(output, Engine.TensorBroadcastTo(
-            Engine.Reshape(Tensor<T>.FromVector(bias), [1, outputSize]), [batchSize, outputSize]));
+        return (weights, Tensor<T>.FromVector(bias));
     }
 
     /// <summary>

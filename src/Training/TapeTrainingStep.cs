@@ -340,7 +340,7 @@ public static class TapeTrainingStep<T>
         HashSet<Tensor<T>> seen,
         bool materializedOnly = false)
     {
-        if (layer is ITrainableLayer<T> trainable)
+        if (layer is ITrainableLayer<T> trainable && layer is not NeuralNetworks.Layers.LayerBase<T> { OwnParametersFrozen: true })
         {
             foreach (var parameter in trainable.GetTrainableParameters())
             {
@@ -367,7 +367,7 @@ public static class TapeTrainingStep<T>
         HashSet<Tensor<T>> seen,
         bool materializedOnly = false)
     {
-        if (layer is ITrainableLayer<T> trainable)
+        if (layer is ITrainableLayer<T> trainable && layer is not NeuralNetworks.Layers.LayerBase<T> { OwnParametersFrozen: true })
         {
             foreach (var parameter in trainable.GetTrainableParameters())
             {
@@ -440,6 +440,19 @@ public static class TapeTrainingStep<T>
         var seen = new HashSet<ILayer<T>>(TensorReferenceComparer<ILayer<T>>.Instance);
         CollectTrainableRecursive(layers, trainableLayers, seen);
         return trainableLayers.ToArray();
+    }
+
+    /// <summary>
+    /// <see cref="CollectTrainableLayers"/> without the layers whose own weights are frozen
+    /// (<see cref="NeuralNetworks.Layers.LayerBase{T}.OwnParametersFrozen"/>). Training uses this list; cloning needs
+    /// every layer and uses the other one.
+    /// </summary>
+    internal static ITrainableLayer<T>[] CollectUpdatedLayers(IEnumerable<ILayer<T>> layers, int structureVersion = 0)
+    {
+        var all = CollectTrainableLayers(layers, structureVersion);
+        return Array.Exists(all, IsFrozen) ? Array.FindAll(all, layer => !IsFrozen(layer)) : all;
+
+        static bool IsFrozen(ITrainableLayer<T> layer) => layer is NeuralNetworks.Layers.LayerBase<T> { OwnParametersFrozen: true };
     }
 
     private static void CollectTrainableRecursive(

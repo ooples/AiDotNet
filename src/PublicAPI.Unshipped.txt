@@ -37064,3 +37064,32 @@ override AiDotNet.ActivationFunctions.HardTanhActivation<T>.Derivative(AiDotNet.
 override AiDotNet.ActivationFunctions.ISRUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ActivationFunctions.SoftSignActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ActivationFunctions.ThresholdedReLUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Enums.AttentionProjection
+AiDotNet.Enums.AttentionProjection.Key = 1 -> AiDotNet.Enums.AttentionProjection
+AiDotNet.Enums.AttentionProjection.Output = 3 -> AiDotNet.Enums.AttentionProjection
+AiDotNet.Enums.AttentionProjection.Query = 0 -> AiDotNet.Enums.AttentionProjection
+AiDotNet.Enums.AttentionProjection.Value = 2 -> AiDotNet.Enums.AttentionProjection
+AiDotNet.Enums.FeedForwardProjection
+AiDotNet.Enums.FeedForwardProjection.Down = 2 -> AiDotNet.Enums.FeedForwardProjection
+AiDotNet.Enums.FeedForwardProjection.Gate = 0 -> AiDotNet.Enums.FeedForwardProjection
+AiDotNet.Enums.FeedForwardProjection.Up = 1 -> AiDotNet.Enums.FeedForwardProjection
+AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.AdaLoRA = 3 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.DoRA = 2 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.LoHa = 5 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.LoKr = 6 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.LoRA = 0 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.LoRAPlus = 1 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.QLoRA = 7 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.Enums.LoRAAdapterKind.VeRA = 4 -> AiDotNet.Enums.LoRAAdapterKind
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.AdapterKind.get -> AiDotNet.Enums.LoRAAdapterKind?
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.AdapterKind.set -> void
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.LearningRateRatio.get -> double
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.LearningRateRatio.set -> void
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.TargetModules.get -> System.Collections.Generic.IReadOnlyList<string!>?
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.TargetModules.set -> void
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GetProjection(AiDotNet.Enums.AttentionProjection projection) -> AiDotNet.NeuralNetworks.Layers.LayerBase<T>!
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.ReplaceProjection(AiDotNet.Enums.AttentionProjection projection, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! replacement) -> void
+AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.GetProjection(AiDotNet.Enums.FeedForwardProjection projection) -> AiDotNet.NeuralNetworks.Layers.LayerBase<T>!
+AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.ReplaceProjection(AiDotNet.Enums.FeedForwardProjection projection, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! replacement) -> void
+override AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!

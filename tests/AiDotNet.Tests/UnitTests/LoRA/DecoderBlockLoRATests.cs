@@ -1,0 +1,324 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.LoRA;
+using AiDotNet.LoRA.Adapters;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.LoRA;
+
+/// <summary>
+/// LoRA on the projections inside a Llama-style decoder block: what is adapted, what trains, and that merging, saving and
+/// cloning keep the model the training produced.
+/// </summary>
+public class DecoderBlockLoRATests
+{
+    private const int Vocab = 24, Hidden = 16, Heads = 4, KeyValueHeads = 2, Ffn = 20, Steps = 6, Rank = 2;
+
+    public static IEnumerable<object[]> Kinds => Enum.GetValues(typeof(LoRAAdapterKind)).Cast<object>().Select(kind => new[] { kind });
+
+    private static NeuralNetwork<double> Decoder(bool gated = true, bool projectionBias = false)
+    {
+        var layers = new List<ILayer<double>> { new EmbeddingLayer<double>(Vocab, Hidden) };
+        for (int i = 0; i < 2; i++)
+        {
+            var attention = new GroupedQueryAttentionLayer<double>(Steps, Hidden, Heads, KeyValueHeads,
+                useProjectionBias: projectionBias, useCausalMask: true);
+            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, 10000.0, Steps);
+            layers.Add(new PreLNTransformerBlock<double>(Hidden, Ffn, attention, new SiLUActivation<double>(), gated, 1e-5));
+        }
+
+        layers.Add(new RMSNormalizationLayer<double>(Hidden, 1e-5));
+        layers.Add(new DenseLayer<double>(Vocab, activationFunction: new IdentityActivation<double>()));
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
+            NetworkComplexity.Simple, inputSize: 1, outputSize: Vocab, layers: layers);
+        var network = new NeuralNetwork<double>(architecture,
+            new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.02 }),
+            new CrossEntropyWithLogitsLoss<double>());
+        network.Predict(Tokens());
+        // Weights that are the same in every run and large enough to make a wrong formula show.
+        for (int i = 0; i < network.Layers.Count; i++)
+        {
+            var values = network.Layers[i].GetParameters();
+            for (int j = 0; j < values.Length; j++) values[j] = network.Layers[i] is RMSNormalizationLayer<double> ? 1.0 : 0.3 * Math.Sin((j + 1) * (1.7 + i));
+            network.Layers[i].SetParameters(values);
+        }
+
+        network.SetTrainingMode(false);
+        return network;
+    }
+
+    private static Tensor<double> Tokens() => new([1, Steps], new Vector<double>([3.0, 7, 1, 19, 5, 11]));
+
+    private static Tensor<double> Targets()
+    {
+        var target = new Tensor<double>([1, Steps, Vocab]);
+        int[] next = [7, 1, 19, 5, 11, 2];
+        for (int t = 0; t < Steps; t++) target[0, t, next[t]] = 1.0;
+        return target;
+    }
+
+    private static void Adapt(NeuralNetwork<double> network, DefaultLoRAConfiguration<double> configuration)
+    {
+        for (int i = 0; i < network.Layers.Count; i++) network.Layers[i] = configuration.ApplyLoRA(network.Layers[i]);
+    }
+
+    private static DefaultLoRAConfiguration<double> AllProjections(LoRAAdapterKind kind) => new(Rank, 4)
+    {
+        AdapterKind = kind,
+        TargetModules = new[] { "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj" }
+    };
+
+    private static double[] Output(NeuralNetwork<double> network)
+    {
+        network.SetTrainingMode(false);
+        return network.Predict(Tokens()).ToArray();
+    }
+
+    private static void Train(NeuralNetwork<double> network, int steps = 3)
+    {
+        network.SetTrainingMode(true);
+        for (int i = 0; i < steps; i++) network.Train(Tokens(), Targets());
+        network.SetTrainingMode(false);
+    }
+
+    private static double Largest(double[] a, double[] b)
+    {
+        Assert.Equal(a.Length, b.Length);
+        return a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
+    }
+
+    private static List<ILoRAAdapter<double>> Adapters(NeuralNetwork<double> network)
+        => network.Layers.SelectMany(LoRAAdapterSlots.In).Select(slot => slot.Get()).OfType<ILoRAAdapter<double>>().ToList();
+
+    // Every weight the pretrained model came with, wherever the adapters moved it.
+    private static List<double[]> PretrainedWeights(NeuralNetwork<double> network)
+    {
+        var weights = new List<double[]> { network.Layers[0].GetParameters().ToArray() };
+        foreach (var block in network.Layers.OfType<PreLNTransformerBlock<double>>())
+        {
+            weights.Add(block.Norm1.GetParameters().ToArray());
+            weights.Add(block.Norm2.GetParameters().ToArray());
+            foreach (var slot in LoRAAdapterSlots.In<double>(block))
+            {
+                var layer = slot.Get();
+                weights.Add(((layer as ILoRAAdapter<double>)?.BaseLayer ?? layer).GetParameters().ToArray());
+            }
+        }
+
+        weights.Add(network.Layers[^2].GetParameters().ToArray());
+        weights.Add(network.Layers[^1].GetParameters().ToArray());
+        return weights;
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Kinds))]
+    public async Task EveryKind_StartsAsTheBaseModel_TrainsOnlyItsOwnWeights_AndSurvivesSaveCloneAndMerge(LoRAAdapterKind kind)
+    {
+        await Task.Yield();
+        var network = Decoder();
+        var original = Output(network);
+        var pretrained = PretrainedWeights(network);
+
+        Adapt(network, AllProjections(kind));
+        Assert.Equal(14, Adapters(network).Count);
+        // QLoRA rounds the base weights to 4 bits, so only it may differ from the original before training.
+        double atStart = Largest(original, Output(network));
+        if (kind == LoRAAdapterKind.QLoRA) Assert.InRange(atStart, 1e-9, 2.0);
+        else Assert.True(atStart < 1e-9, $"The untrained adapters moved the output by {atStart}.");
+
+        var beforeTraining = Output(network);
+        Train(network);
+        var trained = Output(network);
+        Assert.True(Largest(beforeTraining, trained) > 1e-4, "Training changed nothing.");
+        var after = PretrainedWeights(network);
+        for (int i = 0; i < pretrained.Count; i++)
+            Assert.True(Largest(pretrained[i], after[i]) == 0, $"Training moved pretrained weight group {i}.");
+
+        // Save and load into a network that has never seen an adapter.
+        var loaded = Decoder();
+        byte[] file = network.Serialize();
+        // The file holds the frozen weights once, after the block's description, not inside the description as well.
+        var block = (LayerBase<double>)network.Layers[1];
+        int frozen = LoRAAdapterSlots.In<double>(block).Sum(slot => (int)((ILoRAAdapter<double>)slot.Get()).BaseLayer.ParameterCount);
+        int described = AiDotNet.Serialization.NestedLayerValues.Describe(block).Values.Sum(text => text.Length);
+        Assert.True(described + frozen * sizeof(double) < block.GetMetadata().Values.Sum(text => text.Length), "The description repeats the weights.");
+        loaded.Deserialize(file);
+        Assert.Equal(14, Adapters(loaded).Count);
+        Assert.All(Adapters(loaded), adapter => Assert.Equal(Adapters(network)[0].GetType(), adapter.GetType()));
+        Assert.True(Largest(trained, Output(loaded)) < 1e-9, $"Reloading moved the output by {Largest(trained, Output(loaded))}.");
+
+        var clone = (NeuralNetwork<double>)network.Clone();
+        Assert.True(Largest(trained, Output(clone)) < 1e-9, $"Cloning moved the output by {Largest(trained, Output(clone))}.");
+
+        // What was frozen before saving is still frozen: further training leaves the pretrained weights alone.
+        Train(loaded);
+        Assert.True(Largest(trained, Output(loaded)) > 1e-5, "The reloaded model does not train.");
+        var reloadedAfter = PretrainedWeights(loaded);
+        for (int i = 0; i < pretrained.Count; i++)
+            Assert.True(Largest(pretrained[i], reloadedAfter[i]) == 0, $"Training the reloaded model moved pretrained weight group {i}.");
+
+        Assert.True(LoRAAdapterMerger.HasAdapters(network));
+        Assert.Equal(14, LoRAAdapterMerger.MergeInPlace(network));
+        Assert.False(LoRAAdapterMerger.HasAdapters(network));
+        Assert.True(Largest(trained, Output(network)) < 1e-6, $"Merging moved the output by {Largest(trained, Output(network))}.");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TargetModules_AdaptsOnlyTheNamedProjections()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        Adapt(network, new DefaultLoRAConfiguration<double>(Rank) { TargetModules = new[] { "q_proj", "v_proj", "up_proj" } });
+
+        var adapted = LoRAAdapterSlots.In(network.Layers[1]).Where(slot => slot.Get() is ILoRAAdapter<double>).Select(slot => slot.Module);
+        Assert.Equal(new[] { "q_proj", "v_proj", "up_proj" }, adapted);
+        Assert.DoesNotContain(network.Layers, layer => layer is ILoRAAdapter<double>);
+
+        var pretrained = PretrainedWeights(network);
+        Train(network);
+        Assert.All(pretrained.Zip(PretrainedWeights(network), Largest), difference => Assert.Equal(0, difference));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TargetModules_RejectsNamesThatDoNotExist()
+    {
+        await Task.Yield();
+        var configuration = new DefaultLoRAConfiguration<double>(Rank);
+        Assert.Throws<ArgumentException>(() => configuration.TargetModules = new[] { "q_proj", "w_proj" });
+        Assert.Throws<ArgumentException>(() => configuration.TargetModules = Array.Empty<string>());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task WithoutTargetModules_TheTokenEmbeddingGetsNoAdapter()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        var configuration = new DefaultLoRAConfiguration<double>(Rank);
+        Assert.False(configuration.IsLoRATarget(network.Layers[0]));
+        var embedding = network.Layers[0].GetParameters().ToArray();
+
+        Adapt(network, configuration);
+
+        Assert.IsType<EmbeddingLayer<double>>(network.Layers[0]);
+        Assert.IsType<StandardLoRAAdapter<double>>(network.Layers[^1]);
+        Assert.Equal(14, Adapters(network).Count);
+        Train(network);
+        Assert.Equal(embedding, network.Layers[0].GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task AdaptedWeights_MatchThePeftFormula(bool gated, bool projectionBias)
+    {
+        // PEFT: W' = W + (alpha / r) * B A, here in this library's [in, out] order as A B. The reference model gets W'
+        // written into its plain weights, so attention and the activated feed-forward run without any adapter code.
+        await Task.Yield();
+        const double alpha = 6;
+        var network = Decoder(gated, projectionBias);
+        var reference = Decoder(gated, projectionBias);
+        Adapt(network, new DefaultLoRAConfiguration<double>(Rank, alpha) { AdapterKind = LoRAAdapterKind.LoRA });
+        LoRAAdapterMerger.MergeInPlace(network);
+        Adapt(network, AllProjectionsAlpha(alpha));
+
+        foreach (var (adaptedLayer, plainLayer) in network.Layers.Zip(reference.Layers, (a, b) => (a, b)))
+        {
+            foreach (var (slot, plain) in LoRAAdapterSlots.In(adaptedLayer).Zip(LoRAAdapterSlots.In(plainLayer), (a, b) => (a, b)))
+            {
+                var adapter = (StandardLoRAAdapter<double>)slot.Get();
+                var factors = adapter.LoRALayer.GetParameters();
+                for (int i = 0; i < factors.Length; i++) factors[i] = 0.2 * Math.Cos(i + 1.0);
+                adapter.LoRALayer.SetParameters(factors);
+
+                var projection = plain.Get();
+                var weights = projection.GetWeights()!;
+                var a = adapter.LoRALayer.GetMatrixA();
+                var b = adapter.LoRALayer.GetMatrixB();
+                var values = projection.GetParameters();
+                int outputs = weights.Shape[1];
+                for (int row = 0; row < weights.Shape[0]; row++)
+                    for (int column = 0; column < outputs; column++)
+                        for (int r = 0; r < Rank; r++)
+                            values[row * outputs + column] += alpha / Rank * a[row, r] * b[r, column];
+                projection.SetParameters(values);
+                plain.Replace(projection);
+            }
+        }
+
+        double difference = Largest(Output(reference), Output(network));
+        Assert.True(difference < 1e-9, $"The adapted model is {difference} away from the reference.");
+    }
+
+    private static DefaultLoRAConfiguration<double> AllProjectionsAlpha(double alpha) => new(Rank, alpha)
+    {
+        TargetModules = AllProjections(LoRAAdapterKind.LoRA).TargetModules
+    };
+
+    [Fact(Timeout = 120000)]
+    public async Task LoRAPlusAndQLoRA_KeepTheirSettingsWhenReloaded()
+    {
+        await Task.Yield();
+        var plus = Decoder();
+        var configuration = AllProjections(LoRAAdapterKind.LoRAPlus);
+        configuration.LearningRateRatio = 8;
+        Adapt(plus, configuration);
+        var loadedPlus = Decoder();
+        loadedPlus.Deserialize(plus.Serialize());
+        Assert.All(Adapters(loadedPlus), adapter =>
+        {
+            Assert.Equal(8, ((LoRAPlusAdapter<double>)adapter).LearningRateRatio);
+            Assert.Equal(8, ((LoRAPlusAdapter<double>)adapter).LoRALayer.FactorBLearningRateScale);
+        });
+
+        var dense = new DenseLayer<double>(Hidden, activationFunction: new IdentityActivation<double>());
+        dense.ResolveFromShape([Hidden]);
+        var quantized = Decoder();
+        Adapt(quantized, new DefaultLoRAConfiguration<double>(Rank, loraAdapter: new QLoRAAdapter<double>(
+            dense, Rank, quantizationType: QLoRAAdapter<double>.QuantizationType.INT4, useDoubleQuantization: false, quantizationBlockSize: 32)));
+        var loadedQuantized = Decoder();
+        loadedQuantized.Deserialize(quantized.Serialize());
+        Assert.All(Adapters(loadedQuantized), adapter =>
+        {
+            var qlora = (QLoRAAdapter<double>)adapter;
+            Assert.Equal(QLoRAAdapter<double>.QuantizationType.INT4, qlora.Quantization);
+            Assert.False(qlora.UsesDoubleQuantization);
+            Assert.Equal(32, qlora.BlockSize);
+        });
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task VeRA_TrainsTwoVectorsPerProjection()
+    {
+        // Kopiczko et al. 2024: a rank-sized and an output-sized vector per layer; the matrices are shared and frozen.
+        await Task.Yield();
+        var network = Decoder();
+        Adapt(network, AllProjections(LoRAAdapterKind.VeRA));
+        Assert.All(Adapters(network), adapter =>
+            Assert.Equal(Rank + adapter.BaseLayer.GetOutputShape()[^1], adapter.ParameterCount));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ABlockWithoutAdapters_HasTheParametersItAlwaysHad()
+    {
+        await Task.Yield();
+        var block = (PreLNTransformerBlock<double>)Decoder().Layers[1];
+        int headSize = Hidden / Heads, keyValueSize = KeyValueHeads * headSize;
+        int attention = Hidden * Hidden + 2 * Hidden * keyValueSize + Hidden * Hidden;
+        Assert.Empty(((GroupedQueryAttentionLayer<double>)block.AttentionLayer).GetSubLayers().Where(layer => layer is DenseLayer<double>));
+        Assert.False(block.HasReplacedProjections);
+        Assert.Equal(attention, block.AttentionLayer.ParameterCount - (((GroupedQueryAttentionLayer<double>)block.AttentionLayer).UsesOutputBias ? Hidden : 0));
+    }
+}
