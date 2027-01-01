@@ -22,7 +22,7 @@ public class BEATsPaperTests
         0.19970677977763598, 0.27602907317847436, 0.2828386179675493, 0.20660082346222391, 0.30481795274130286, 0.26120714217399926,
     };
 
-    private static BEATs<double> Create(params (string Option, object Value)[] changes)
+    internal static BEATs<double> Create(params (string Option, object Value)[] changes)
     {
         var options = BandSplitRNNReference.Changed(new BEATsOptions
         {

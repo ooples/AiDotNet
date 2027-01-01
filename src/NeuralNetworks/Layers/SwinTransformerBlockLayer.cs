@@ -590,6 +590,9 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         }
 
         if (_attentionMaskCache.Count > 16) _attentionMaskCache.Clear();
+        // The engine reuses the memory of a prediction's tensors afterwards, so the kept mask owns its values. Without the copy
+        // the second prediction of a shifted window attended through whatever had been written there since.
+        mask = new Tensor<T>(mask.ToArray(), mask.Shape.ToArray());
         _attentionMaskCache[cacheKey] = mask;
         return mask;
     }

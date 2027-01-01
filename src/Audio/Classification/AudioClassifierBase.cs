@@ -69,6 +69,81 @@ public abstract class AudioClassifierBase<T> : AudioNeuralNetworkBase<T>,
     }
 
     /// <summary>
+    /// The mel bands of the spectrograms the network reads, for a model that also takes recordings; null (the default)
+    /// when the input goes to the network as it is.
+    /// </summary>
+    private protected virtual int? SpectrogramBands => null;
+
+    /// <summary>The fewest samples <see cref="AudioNeuralNetworkBase{T}.PreprocessAudio"/> can analyse: one window.</summary>
+    private protected virtual int ShortestRecording => 1;
+
+    /// <summary>Whether <paramref name="width"/> is the last axis of an input that is already in the network's form.</summary>
+    private protected virtual bool IsSpectrogramWidth(int width) => width == SpectrogramBands;
+
+    /// <summary>
+    /// The network's spectrograms for an input that holds either spectrograms or recordings. Training and prediction
+    /// both go through here, so they read a shape the same way.
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item><c>[samples]</c> is one recording and becomes <c>[frames, mels]</c>.</item>
+    /// <item>An input whose last axis is the configured mel count holds spectrograms and is returned unchanged:
+    /// <c>[frames, mels]</c>, <c>[batch, frames, mels]</c> or <c>[batch, 1, frames, mels]</c>.</item>
+    /// <item>Any other <c>[batch, samples]</c> or <c>[batch, 1, samples]</c> of at least one analysis window is a batch of
+    /// recordings. Each is preprocessed on its own, as a lone recording is, giving <c>[batch, frames, mels]</c>.</item>
+    /// <item><c>[values]</c> or <c>[batch, values]</c> too short to be recordings are flattened spectrograms if the
+    /// architecture declares exactly that input size and it holds whole frames.</item>
+    /// <item>Everything else is refused.</item>
+    /// </list>
+    /// Converting twice changes nothing, since the result ends in the mel axis.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The shape is neither a recording nor a spectrogram of this model.</exception>
+    private protected Tensor<T> ToSpectrograms(Tensor<T> input)
+    {
+        if (SpectrogramBands is not int bands) return input;
+        if (input is null) throw new ArgumentNullException(nameof(input));
+
+        int rank = input.Rank, last = rank == 0 ? 0 : input.Shape[rank - 1];
+        bool flattened = last > 0 && last % bands == 0 && Architecture.InputSize == last;
+        if (rank == 1)
+        {
+            if (last >= ShortestRecording) return PreprocessAudio(input);
+            if (flattened)
+                return Engine.Reshape(input, new[] { last / bands, bands });
+        }
+        else if (rank is 2 or 3 or 4 && IsSpectrogramWidth(last) && (rank < 4 || input.Shape[1] == 1))
+        {
+            return input;
+        }
+        else if (last >= ShortestRecording && input.Shape[0] > 0 && (rank == 2 || (rank == 3 && input.Shape[1] == 1)))
+        {
+            int recordings = input.Shape[0];
+            var spectrograms = new Tensor<T>[recordings];
+            for (int r = 0; r < recordings; r++)
+                spectrograms[r] = PreprocessAudio(SliceBatchAudioRow(input, r, recordings, last));
+            return Engine.TensorStack(spectrograms, 0);
+        }
+        else if (rank == 2 && flattened && input.Shape[0] > 0)
+        {
+            return Engine.Reshape(input, new[] { input.Shape[0], last / bands, bands });
+        }
+
+        throw new ArgumentException(
+            $"{GetType().Name} cannot read an input of shape [{string.Join(", ", input.Shape.ToArray())}]. It takes recordings, " +
+            $"[samples], [batch, samples] or [batch, 1, samples], of at least {ShortestRecording} samples, or spectrograms, " +
+            $"[frames, {bands}], [batch, frames, {bands}] or [batch, 1, frames, {bands}], with the {bands} mel bands it is configured for.",
+            nameof(input));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Recordings become spectrograms here, before the differentiated graph: the training step then depends on the
+    /// spectrogram's shape alone.
+    /// </remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+        => base.PrepareTrainingPair(ToSpectrograms(input), target, draw);
+
+    /// <summary>
     /// Applies softmax to convert logits to probabilities.
     /// </summary>
     /// <param name="logits">Raw model output (logits).</param>

@@ -268,6 +268,12 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => PaperAdam(1e-4);
 
     /// <summary>
+    /// The batch of EasyOCR's CRAFT trainer (trainer/craft/config/syn_train.yaml: <c>batch_size: 5</c>), a reproduction by others:
+    /// the paper names none and the authors did not release their training code.
+    /// </summary>
+    private protected override int SampleBatchSize => 5;
+
+    /// <summary>
     /// CRAFT's objective (Baek et al. 2019, Eq. 1): <c>L = sum_p S_c(p) (|S_r(p) - S_r*(p)|^2 + |S_a(p) - S_a*(p)|^2)</c>,
     /// averaged over pixels. The targets are Gaussian heatmaps from <see cref="BuildTargets"/>. The confidence
     /// <c>S_c</c> is 1 because the targets come from annotated boxes, not from an interim model's pseudo-labels.

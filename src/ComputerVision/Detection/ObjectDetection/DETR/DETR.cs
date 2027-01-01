@@ -145,6 +145,12 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         return RCNN.TorchvisionRcnnCheckpoint.FrozenTensors(((ResNet<T>)EnsureBackbone).Trunk, trainable, normsFixed: _publishedBackbone);
     }
 
+    /// <summary>
+    /// One GPU's share of the paper's batch, because the model trains on one device (Carion et al. 2020, Sec. 4, Technical
+    /// details: 4 images per GPU on 16 GPUs). The released code's default is 2 (main.py: <c>--batch_size</c>).
+    /// </summary>
+    private protected override int SampleBatchSize => 4;
+
     /// <summary>Trains with the set loss of Carion et al. on the output of every decoder layer.</summary>
     /// <remarks>
     /// Each layer's queries are matched to the objects on their own and take the no-object cross-entropy, L1 and GIoU losses;
