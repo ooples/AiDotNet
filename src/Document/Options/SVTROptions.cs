@@ -3,9 +3,16 @@ using AiDotNet.Models.Options;
 namespace AiDotNet.Document.Options;
 
 /// <summary>
-/// Configuration options for the SVTR document model.
+/// Configuration options for the SVTR text recognizer. The defaults are SVTR-T (Tiny), Table 1 of Du et al. 2022.
 /// </summary>
-public class SVTROptions : DocumentNeuralNetworkOptions
+/// <remarks>
+/// SVTR does not take the shared document settings of <see cref="DocumentNeuralNetworkOptions"/>. Its input is not square
+/// (<see cref="InputHeight"/>, <see cref="InputWidth"/>), its widths, depths and head counts are set per stage
+/// (<see cref="EmbedDimensions"/>, <see cref="StageDepths"/>, <see cref="StageHeads"/>), its patch embedding is fixed at 4x4,
+/// it has no decoder, its output length is <see cref="OutputCharacterPositions"/>, and its classes are the characters of
+/// <see cref="Charset"/> and the CTC blank.
+/// </remarks>
+public class SVTROptions : ModelHyperparameterOptions
 {
     /// <summary>Creates options with the default values.</summary>
     public SVTROptions()

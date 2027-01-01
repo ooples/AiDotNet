@@ -1621,6 +1621,14 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(new[] { (double)answer.TokenCount, answer.LogProbability }));
         }
+        if (network is AiDotNet.VisionLanguage.Document.GOTOCR2<T> gotOcr && option == "MaxSequenceLength")
+        {
+            // It bounds the prompt and the answer together. Without stop tokens the answer goes on until the context is full.
+            var answer = gotOcr.AnswerAlternatives(new[] { input }, "What is this?", 1,
+                new AiDotNet.NeuralNetworks.Generation.TextGenerationOptions { StopTokenIds = Array.Empty<int>() })[0];
+            return OptionSensitivityHarness.Combine(fingerprint,
+                OptionSensitivityHarness.Fingerprint(new[] { (double)answer.TokenCount, answer.LogProbability }));
+        }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
             uncustomizedFallback = option.Length == 0 || SameObservationInput(network, input, ObservationInput(network, input, option));
@@ -1791,6 +1799,7 @@ internal static class OptionSensitivityFixtureSetup
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
         // The vocabulary then holds a tokenizer, which the fixture's target of first-token scores does not fit.
         : network is AiDotNet.VisionLanguage.VisualChatModelBase<T> && option == "MaxGenerationLength" ? 0
+        : network is AiDotNet.VisionLanguage.Document.GOTOCR2<T> && option is "FormatOutput" or "MaxSequenceLength" ? 0
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Vevo<T> && VevoOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> && option == "IncludePromptAudio" ? 0
@@ -3168,6 +3177,15 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
             tiled.MaxVisualTokens = 52;
         if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
+        if (options is AiDotNet.VisionLanguage.Document.GOTOCR2Options gotOcrOptions && option is "FormatOutput" or "MaxSequenceLength")
+        {
+            // FormatOutput words the question, which needs a tokenizer. MaxSequenceLength holds a prompt of about 130 tokens
+            // here, and the answer fills the rest.
+            int context = gotOcrOptions.MaxSequenceLength;
+            PrepareVisualAnswer(options);
+            gotOcrOptions.MaxSequenceLength = context;
+            gotOcrOptions.MaxGenerationLength = 1024;
+        }
         // The fixture's image has 1568 pixels: it is only enlarged when more are asked for.
         if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwenPixels && option == "MinPixels")
         {
