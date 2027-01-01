@@ -354,6 +354,15 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
             throw new ArgumentException("Task graph must have an adjacency matrix.");
         }
 
+        // Only a tape loss can be restricted to the labelled rows; the standard step a custom loss falls back to would
+        // train on the validation and test labels too.
+        if (_lossFunction is not LossFunctionBase<T>)
+        {
+            throw new InvalidOperationException(
+                "Semi-supervised node classification needs a loss derived from LossFunctionBase<T> so the validation and " +
+                $"test nodes can be kept out of the loss; '{_lossFunction.GetType().Name}' does not derive from it.");
+        }
+
         SetAdjacencyMatrix(task.Graph.AdjacencyMatrix);
 
         // Only the labelled training nodes enter the loss; every node still takes part in message passing.

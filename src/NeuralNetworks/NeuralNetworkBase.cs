@@ -797,6 +797,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected ILossFunction<T> LossFunction;
 
     /// <summary>
+    /// The rows the running training call restricts its loss to (a graph model's masked node training), or null when the
+    /// loss covers every row. A compiled plan traces the loss it commits with, so this is part of the plan's identity.
+    /// </summary>
+    private protected bool[]? TrainingRowMask;
+
+    // The TrainingRowMask the fused plan was traced under; compared on every step once the plan has committed.
+    private bool[]? _fusedPlanTrainingRowMask;
+
+    /// <summary>
     /// Optional pluggable credit-assignment (learning) rule. When null (the default), gradients are produced
     /// by standard reverse-mode back-propagation and behaviour is byte-for-byte unchanged. When set (via the
     /// facade's <c>ConfigureCreditRule</c>), <see cref="ComputeGradients"/> routes the error to each layer
@@ -21882,6 +21891,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var loss = LossFunction as LossFunctions.LossFunctionBase<T>;
         if (loss is null)
             return EmitFusedMissAndFallback("loss function not derived from LossFunctionBase<T>");
+
+        // A committed plan replays the loss it was traced with, a row-masked loss included, and never reads LossFunction
+        // again: replayed under another mask, or none, it would keep training on the first call's rows. Its optimizer
+        // moments cannot move to the eager optimizer or to a plan traced again, so the change is refused.
+        if (!FusedSession.IsCommitted)
+            _fusedPlanTrainingRowMask = TrainingRowMask is { } rowMask ? (bool[])rowMask.Clone() : null;
+        else if (!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(_fusedPlanTrainingRowMask, TrainingRowMask))
+            throw new InvalidOperationException(
+                $"{GetType().Name}'s compiled training plan was traced with a different training mask (or none). The plan keeps " +
+                "the loss of the mask it committed with, and its optimizer moments cannot move to the eager optimizer, so " +
+                "training under another mask would silently keep the first split. Train each split on its own model instance.");
 
         // Everything below is the shared fused lifecycle (optimizer mapping, regularization and clip rules, the
         // per-step transient arena, the #1822 persistence check, the committed state): FusedTrainingSession owns it

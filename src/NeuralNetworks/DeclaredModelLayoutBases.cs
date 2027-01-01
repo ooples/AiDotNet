@@ -240,9 +240,15 @@ public abstract class GraphModelLayoutBase<T> : DeclaredModelLayoutBase<T>
 
         // Restored whatever happens: a mask-bound loss left installed would apply this call's split to later training.
         var original = LossFunction;
+        var originalRowMask = TrainingRowMask;
         LossFunction = new LossFunctions.MaskedRowLoss<T>(maskable, trainMask);
+        TrainingRowMask = trainMask;
         try { train(); }
-        finally { LossFunction = original; }
+        finally
+        {
+            LossFunction = original;
+            TrainingRowMask = originalRowMask;
+        }
     }
 
     /// <summary>Points every graph layer at <paramref name="adjacency"/>.</summary>

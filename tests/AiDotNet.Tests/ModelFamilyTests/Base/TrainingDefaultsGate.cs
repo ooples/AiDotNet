@@ -92,6 +92,8 @@ internal static class TrainingDefaultsGate
     internal static void CheckRecipeAndLoss<T>(Type fixture, string testMethod, NeuralNetworkBase<T> network)
     {
         string model = PaperFidelityResultLog.ModelKey(network.GetType());
+        // A report is written when the optimizer is built, and a model may build it on first use (BasicVSR).
+        _ = network.ResolveTrainingOptimizer();
         var recipe = PaperOptimizerFactory.ReportsFor(network)
             .SelectMany(report => report.Unhonoured.Where(problem => !SetByFixture(network.GetOptions(), problem)).Select(problem => (Entry: Printable(problem), report.Source)))
             .GroupBy(gap => gap.Entry, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Source, StringComparer.Ordinal);
@@ -99,8 +101,10 @@ internal static class TrainingDefaultsGate
         var loss = new Dictionary<string, string>(StringComparer.Ordinal);
         string lossName = SimpleName(network.DefaultLossFunction.GetType());
         // The architecture is the fixture's; the model's own tasks say whether it classifies.
-        if (network.GetType().GetCustomAttributes<ModelTaskAttribute>().Any(a => a.Task == ModelTask.Classification)
-            && IsClassification(network.Architecture.TaskType) && IsRegressionLoss(lossName)
+        bool lossMeasured = network.GetType().GetCustomAttributes<ModelTaskAttribute>().Any(a => a.Task == ModelTask.Classification)
+            && IsClassification(network.Architecture.TaskType);
+        string lossTask = network.Architecture.TaskType + "=";
+        if (lossMeasured && IsRegressionLoss(lossName)
             && !ModelGateRecords.Sourced.Any(r => r.Model == model && r.Setting == "Loss" && r.Value == lossName))
         {
             loss[$"{network.Architecture.TaskType}={lossName}"] =
@@ -111,7 +115,12 @@ internal static class TrainingDefaultsGate
             PaperFidelityResultLog.Record(PaperFidelityCheck.RecipeAndLoss, fixture, model, gap.Key, "Contradicted", gap.Value, testMethod);
         if (recipe.Count + loss.Count == 0)
             PaperFidelityResultLog.Record(PaperFidelityCheck.RecipeAndLoss, fixture, model, "", "Matches", null, testMethod);
-        ModelGateRecords.Enforce(model, (ModelGateRecords.RecipeGate, recipe, _ => true), (ModelGateRecords.LossGate, loss, _ => true));
+        // A listed entry is repaired only when the shipped model no longer produces it: not when this fixture set the value
+        // the entry compares, nor when it built the model for another task than the entry's.
+        var live = network.GetOptions();
+        ModelGateRecords.Enforce(model,
+            (ModelGateRecords.RecipeGate, recipe, entry => !SetByFixture(live, entry)),
+            (ModelGateRecords.LossGate, loss, entry => lossMeasured && entry.StartsWith(lossTask, StringComparison.Ordinal)));
     }
 
     /// <summary>True when the test fixture, and not the shipped model, chose the value that differs from the paper's.</summary>

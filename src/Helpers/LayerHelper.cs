@@ -2643,6 +2643,9 @@ public static partial class LayerHelper<T>
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
+        if (numLayers <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numLayers), numLayers, "A GIN needs at least one GIN layer.");
+
         int inputSize = architecture.CalculatedInputSize;
         int outputSize = architecture.OutputSize;
 
@@ -2663,8 +2666,9 @@ public static partial class LayerHelper<T>
                 activationFunction: null);
             if (!isLastLayer)
             {
-                // Xu et al. 2019, Sec. 7: batch normalization on every hidden layer, before its ReLU.
-                yield return new BatchNormalizationLayer<T>();
+                // Xu et al. 2019, Sec. 7: batch normalization on every hidden layer, before its ReLU,
+                // sized to the hidden width so a batched [batch, nodes, features] input cannot size it from the batch axis.
+                yield return new BatchNormalizationLayer<T>(mlpHiddenDim);
                 yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
             }
 
@@ -3936,6 +3940,9 @@ public static partial class LayerHelper<T>
         {
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
+
+        if (numLayers <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numLayers), numLayers, "A node classifier needs at least one graph convolution.");
 
         int inputFeatures = architecture.CalculatedInputSize;
         int numClasses = architecture.OutputSize;
