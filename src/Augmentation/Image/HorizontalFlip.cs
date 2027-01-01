@@ -55,23 +55,44 @@ public class HorizontalFlip<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         ImageTensor<T> data,
         AugmentationContext<T> context)
     {
-        var result = data.Clone();
+        var result = data.CreateEmptyLike();
         int height = result.Height;
         int width = result.Width;
         int channels = result.Channels;
 
-        // Flip horizontally by swapping pixels left-to-right
-        for (int y = 0; y < height; y++)
+        var src = data.Data.Contiguous().AsSpan();
+        var dst = result.Data.AsWritableSpan();
+
+        if (data.ChannelOrder == ChannelOrder.CHW || data.ChannelOrder == ChannelOrder.BCHW)
         {
-            for (int x = 0; x < width / 2; x++)
+            int planeStride = height * width;
+            for (int c = 0; c < channels; c++)
             {
-                int mirrorX = width - 1 - x;
-                for (int c = 0; c < channels; c++)
+                int cOffset = c * planeStride;
+                for (int y = 0; y < height; y++)
                 {
-                    // Swap pixel at (y, x) with pixel at (y, mirrorX)
-                    T temp = result.GetPixel(y, x, c);
-                    result.SetPixel(y, x, c, result.GetPixel(y, mirrorX, c));
-                    result.SetPixel(y, mirrorX, c, temp);
+                    int rowOffset = cOffset + y * width;
+                    var srcRow = src.Slice(rowOffset, width);
+                    var dstRow = dst.Slice(rowOffset, width);
+                    for (int x = 0; x < width; x++)
+                    {
+                        dstRow[x] = srcRow[width - 1 - x];
+                    }
+                }
+            }
+        }
+        else
+        {
+            int rowStride = width * channels;
+            for (int y = 0; y < height; y++)
+            {
+                int rowOffset = y * rowStride;
+                var srcRow = src.Slice(rowOffset, rowStride);
+                var dstRow = dst.Slice(rowOffset, rowStride);
+                for (int x = 0; x < width; x++)
+                {
+                    srcRow.Slice((width - 1 - x) * channels, channels)
+                        .CopyTo(dstRow.Slice(x * channels, channels));
                 }
             }
         }

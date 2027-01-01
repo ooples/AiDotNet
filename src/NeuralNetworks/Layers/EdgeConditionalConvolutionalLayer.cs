@@ -384,9 +384,16 @@ public partial class EdgeConditionalConvolutionalLayer<T> : LayerBase<T>, IGraph
                     throw new ArgumentOutOfRangeException(nameof(input),
                         $"Sample {b} has {edgeCount} edges in its adjacency matrix but only {flatWeights.Shape[1]} edge feature rows.");
 
-                var edgeList = edges.ToVector().ToArray();
-                var targets = new Tensor<int>(Enumerable.Range(0, edgeCount).Select(e => edgeList[2 * e]).ToArray(), [edgeCount]);
-                var sources = new Tensor<int>(Enumerable.Range(0, edgeCount).Select(e => edgeList[(2 * e) + 1]).ToArray(), [edgeCount]);
+                var edgeSpan = edges.AsSpan();
+                var targetData = new int[edgeCount];
+                var sourceData = new int[edgeCount];
+                for (int e = 0; e < edgeCount; e++)
+                {
+                    targetData[e] = edgeSpan[2 * e];
+                    sourceData[e] = edgeSpan[2 * e + 1];
+                }
+                var targets = new Tensor<int>(targetData, [edgeCount]);
+                var sources = new Tensor<int>(sourceData, [edgeCount]);
                 var edgeMaps = Engine.Reshape(
                     Engine.TensorSlice(flatWeights, [b, 0, 0], [1, edgeCount, edgeWidth]),
                     [edgeCount, _inputFeatures, _outputFeatures]);
@@ -410,9 +417,8 @@ public partial class EdgeConditionalConvolutionalLayer<T> : LayerBase<T>, IGraph
         var selfTransform = BatchedMatMul3Dx2D(processInput, _selfWeights, batchSize, numNodes, _inputFeatures, _outputFeatures);
         output = Engine.TensorAdd(output, selfTransform);
 
-        // Step 4: Add bias
-        var biasBroadcast = BroadcastBias(_bias, batchSize, numNodes);
-        output = Engine.TensorAdd(output, biasBroadcast);
+        // Step 4: Add bias via broadcast (avoids allocating [B, N, F] tiled tensor)
+        output = Engine.TensorAdd(output, Engine.Reshape(_bias, [1, 1, _outputFeatures]));
 
         var result = ApplyActivation(output);
 

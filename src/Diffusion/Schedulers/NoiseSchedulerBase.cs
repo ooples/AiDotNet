@@ -135,6 +135,13 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     }
 
     /// <summary>
+    /// Whether <see cref="AddNoise"/> uses the base class's standard variance-preserving forward diffusion
+    /// <c>sqrt(alpha_cumprod) * x_0 + sqrt(1 - alpha_cumprod) * noise</c>. Derived schedulers that override
+    /// <see cref="AddNoise"/> set this to false so <see cref="AddNoiseBatched"/> delegates to their override.
+    /// </summary>
+    private protected virtual bool UsesStandardForwardDiffusion => true;
+
+    /// <summary>
     /// Whether this scheduler keeps an exact zero terminal alpha_cumprod under
     /// <see cref="SchedulerConfig{T}.RescaleBetasZeroSnr"/> (DDIM, DDPM). Sigma-space schedulers return false and,
     /// as diffusers does, set the last alpha_cumprod to 2^-24 so sigma_max stays finite.
@@ -604,6 +611,14 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         var cleanSpan = cleanBatch.AsSpan();
         var noiseSpan = noiseBatch.AsSpan();
         var resultSpan = result.AsWritableSpan();
+
+        if (UsesStandardForwardDiffusion && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            SchedulerTensorOps.AddNoiseBatchedFast(
+                AlphasCumulativeProduct, cleanSpan, noiseSpan, resultSpan, timesteps, perElement);
+            return result;
+        }
+
         for (int b = 0; b < batchSize; b++)
         {
             var cleanVec = new Vector<T>(perElement);
@@ -633,10 +648,7 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
         var sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
         var sqrtOneMinusAlphaCumprod = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
 
-        // Vectorized operations using IEngine for GPU acceleration
-        var signalPart = Engine.Multiply(originalSample, sqrtAlphaCumprod);
-        var noisePart = Engine.Multiply(noise, sqrtOneMinusAlphaCumprod);
-        return Engine.Add(signalPart, noisePart);
+        return SchedulerTensorOps.LinearCombine2(originalSample, sqrtAlphaCumprod, noise, sqrtOneMinusAlphaCumprod);
     }
 
     /// <summary>

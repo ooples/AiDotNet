@@ -525,29 +525,70 @@ public partial class HeterogeneousGraphLayer<T> : LayerBase<T>, IGraphConvolutio
             output = Engine.TensorAdd(output, convOutput);
         }
 
-        // Add self-loops and biases. Each node's [batch, outputFeatures] term is stacked along the node
-        // axis and added on the tape, so the self-loop weights and biases receive gradient.
-        var selfTerms = new Tensor<T>[processNumNodes];
-        for (int i = 0; i < processNumNodes; i++)
-        {
-            string nodeType = _nodeTypeMap[i];
-            var selfWeights = _selfLoopWeights[nodeType];
-            var bias = _biases[nodeType];
-            int inFeatures = _metadata.NodeTypeFeatures[nodeType];
-
-            // Extract input for this node across all batches
-            var nodeInput = ExtractNodeInput(processInput, batchSize, i, inFeatures);
-
-            // Apply self-loop transformation: nodeInput @ selfWeights
-            var selfOutput = Engine.TensorMatMul(nodeInput, selfWeights); // [batch, outputFeatures]
-
-            // Broadcast bias across batch
-            var biasBroadcast = BroadcastBias(bias, batchSize);
-
-            selfTerms[i] = Engine.TensorAdd(selfOutput, biasBroadcast);
-        }
+        // Add self-loops and biases grouped by node type (1 batched matmul per distinct node type
+        // instead of processNumNodes separate per-node slices, matmuls, bias tiles, and TensorStack).
         if (processNumNodes > 0 && batchSize > 0 && _outputFeatures > 0)
-            output = Engine.TensorAdd(output, Engine.TensorStack(selfTerms, 1));
+        {
+            string firstType = _nodeTypeMap[0];
+            bool allSameType = true;
+            for (int i = 1; i < processNumNodes; i++)
+            {
+                if (_nodeTypeMap[i] != firstType)
+                {
+                    allSameType = false;
+                    break;
+                }
+            }
+
+            if (allSameType)
+            {
+                var selfWeights = _selfLoopWeights[firstType];
+                var bias = _biases[firstType];
+                int inFeatures = _metadata.NodeTypeFeatures[firstType];
+                var typeInput = processInput.Shape[2] == inFeatures
+                    ? processInput
+                    : ExtractInputFeatures(processInput, batchSize, processNumNodes, inFeatures);
+                var selfOut = BatchedMatMul3Dx2D(typeInput, selfWeights, batchSize, processNumNodes, inFeatures, _outputFeatures);
+                selfOut = Engine.TensorAdd(selfOut, Engine.Reshape(bias, [1, 1, _outputFeatures]));
+                output = Engine.TensorAdd(output, selfOut);
+            }
+            else
+            {
+                var typeGroups = new Dictionary<string, List<int>>();
+                for (int i = 0; i < processNumNodes; i++)
+                {
+                    string nt = _nodeTypeMap[i];
+                    if (!typeGroups.TryGetValue(nt, out var list))
+                    {
+                        list = new List<int>();
+                        typeGroups[nt] = list;
+                    }
+                    list.Add(i);
+                }
+
+                var selfAccum = new Tensor<T>([batchSize, processNumNodes, _outputFeatures]);
+                foreach (var kvp in typeGroups)
+                {
+                    string nt = kvp.Key;
+                    var indices = kvp.Value;
+                    int count = indices.Count;
+                    var idxTensor = new Tensor<int>(indices.ToArray(), [count]);
+                    var selfWeights = _selfLoopWeights[nt];
+                    var bias = _biases[nt];
+                    int inFeatures = _metadata.NodeTypeFeatures[nt];
+
+                    var gathered = Engine.TensorGather(processInput, idxTensor, axis: 1); // [B, count, F_in_total]
+                    var typeInput = gathered.Shape[2] == inFeatures
+                        ? gathered
+                        : ExtractInputFeatures(gathered, batchSize, count, inFeatures);
+                    var typeOut = BatchedMatMul3Dx2D(typeInput, selfWeights, batchSize, count, inFeatures, _outputFeatures);
+                    typeOut = Engine.TensorAdd(typeOut, Engine.Reshape(bias, [1, 1, _outputFeatures]));
+                    selfAccum = Engine.TensorScatterAdd(selfAccum, idxTensor, typeOut, axis: 1);
+                }
+
+                output = Engine.TensorAdd(output, selfAccum);
+            }
+        }
 
         var result = ApplyActivation(output);
 

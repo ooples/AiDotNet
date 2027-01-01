@@ -163,14 +163,43 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
     /// </summary>
     private Vector<T> HeunPredictorStep(Vector<T> modelOutput, int timestep, Vector<T> sample, T sigma, T sigmaNext)
     {
-        Vector<T> predOriginal = ConvertToPredOriginal(modelOutput, sample, sigma, timestep);
-        predOriginal = ClipSampleIfNeeded(predOriginal);
-
-        // d1 = (x_t - pred_x_0) / sigma_t
-        var d1 = Engine.Divide(Engine.Subtract(sample, predOriginal), sigma);
         T dt = NumOps.Subtract(sigmaNext, sigma);
+        bool isLast = NumOps.Equals(sigmaNext, NumOps.Zero);
 
-        if (NumOps.Equals(sigmaNext, NumOps.Zero))
+        Vector<T> d1;
+        if (!Config.ClipSample && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            switch (Config.PredictionType)
+            {
+                case DiffusionPredictionType.Sample:
+                {
+                    T invSigma = NumOps.Divide(NumOps.One, sigma);
+                    d1 = SchedulerTensorOps.LinearCombine2(sample, invSigma, modelOutput, NumOps.Negate(invSigma));
+                    break;
+                }
+                case DiffusionPredictionType.VPrediction:
+                {
+                    T sigmaSqPlusOne = NumOps.Add(NumOps.Multiply(sigma, sigma), NumOps.One);
+                    d1 = SchedulerTensorOps.LinearCombine2(
+                        sample, NumOps.Divide(sigma, sigmaSqPlusOne),
+                        modelOutput, NumOps.Divide(NumOps.One, NumOps.Sqrt(sigmaSqPlusOne)));
+                    break;
+                }
+                default: // Epsilon: d1 = (sample - (sample - sigma * eps)) / sigma = eps
+                    d1 = modelOutput;
+                    break;
+            }
+        }
+        else
+        {
+            Vector<T> predOriginal = ConvertToPredOriginal(modelOutput, sample, sigma, timestep);
+            predOriginal = ClipSampleIfNeeded(predOriginal);
+
+            // d1 = (x_t - pred_x_0) / sigma_t
+            d1 = Engine.Divide(Engine.Subtract(sample, predOriginal), sigma);
+        }
+
+        if (isLast)
         {
             // The last step goes to sigma = 0 with plain Euler (there is no corrector entry after it).
             _prevDerivative = null;
@@ -183,7 +212,7 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
             _prevDt = dt;
         }
 
-        return Engine.Add(sample, Engine.Multiply(d1, dt));
+        return SchedulerTensorOps.LinearCombine2(sample, NumOps.One, d1, dt);
     }
 
     /// <summary>
@@ -196,18 +225,49 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
         var originalSample = _prevSample ?? throw new InvalidOperationException("Heun corrector called without a predictor.");
         T dt = _prevDt;
 
+        _prevDerivative = null;
+        _prevSample = null;
+
+        T halfDt = NumOps.Multiply(NumOps.FromDouble(0.5), dt);
+        if (!Config.ClipSample && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            switch (Config.PredictionType)
+            {
+                case DiffusionPredictionType.Sample:
+                {
+                    T cInterm = NumOps.Divide(halfDt, sigmaNext);
+                    return SchedulerTensorOps.LinearCombine4(
+                        originalSample, NumOps.One,
+                        d1, halfDt,
+                        sampleIntermediate, cInterm,
+                        modelOutput, NumOps.Negate(cInterm));
+                }
+                case DiffusionPredictionType.VPrediction:
+                {
+                    T sigmaSqPlusOne = NumOps.Add(NumOps.Multiply(sigmaNext, sigmaNext), NumOps.One);
+                    T cInterm = NumOps.Divide(NumOps.Multiply(halfDt, sigmaNext), sigmaSqPlusOne);
+                    T cModel = NumOps.Divide(halfDt, NumOps.Sqrt(sigmaSqPlusOne));
+                    return SchedulerTensorOps.LinearCombine4(
+                        originalSample, NumOps.One,
+                        d1, halfDt,
+                        sampleIntermediate, cInterm,
+                        modelOutput, cModel);
+                }
+                default: // Epsilon: d2 = modelOutput
+                    return SchedulerTensorOps.LinearCombine3(
+                        originalSample, NumOps.One,
+                        d1, halfDt,
+                        modelOutput, halfDt);
+            }
+        }
+
         Vector<T> predOriginal2 = ConvertToPredOriginal(modelOutput, sampleIntermediate, sigmaNext, timestep);
         predOriginal2 = ClipSampleIfNeeded(predOriginal2);
 
         // d2 = (x_intermediate - pred_x0_2) / sigma_next
         var d2 = Engine.Divide(Engine.Subtract(sampleIntermediate, predOriginal2), sigmaNext);
 
-        _prevDerivative = null;
-        _prevSample = null;
-
-        var half = NumOps.FromDouble(0.5);
-        var dAvg = Engine.Multiply(Engine.Add(d1, d2), half);
-        return Engine.Add(originalSample, Engine.Multiply(dAvg, dt));
+        return SchedulerTensorOps.LinearCombine3(originalSample, NumOps.One, d1, halfDt, d2, halfDt);
     }
 
     /// <summary>

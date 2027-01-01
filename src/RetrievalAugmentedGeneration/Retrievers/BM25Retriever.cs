@@ -17,6 +17,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
     [PipelineStage(PipelineStage.Retrieval)]
     public class BM25Retriever<T> : RetrieverBase<T>
     {
+        private static readonly char[] TokenSeparators = { ' ', '\t', '\n', '\r', ',', '.', '!', '?' };
         private readonly IDocumentStore<T> _documentStore;
         private readonly T _k1;
         private readonly T _b;
@@ -66,66 +67,91 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
         /// occurrence. The Robertson-Sparck Jones idf without the 1 + turns negative once a term is in more than
         /// half the documents, which ranks the documents that contain a query term below the ones that do not.
         /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("Sparse Okapi BM25 scoring in double precision with conversion to T")]
         internal T[] ScoreDocuments(List<string> queryTerms, List<List<string>> documentTerms)
         {
             int documents = documentTerms.Count;
-            var vocabulary = queryTerms.Distinct().ToList();
-            int terms = vocabulary.Count;
             if (documents == 0)
                 return Array.Empty<T>();
+
+            var termIndex = new Dictionary<string, int>(queryTerms.Count, StringComparer.Ordinal);
+            var queryCountsList = new List<int>(queryTerms.Count);
+            for (int i = 0; i < queryTerms.Count; i++)
+            {
+                var term = queryTerms[i];
+                if (termIndex.TryGetValue(term, out var idx))
+                {
+                    queryCountsList[idx]++;
+                }
+                else
+                {
+                    termIndex[term] = queryCountsList.Count;
+                    queryCountsList.Add(1);
+                }
+            }
+
+            int terms = queryCountsList.Count;
             if (terms == 0)
                 return new T[documents];
 
-            var termIndex = vocabulary.Select((term, i) => (term, i)).ToDictionary(x => x.term, x => x.i);
             var termCounts = new int[documents * terms];
             var documentFrequency = new int[terms];
             var lengths = new int[documents];
+            long totalLength = 0;
             for (int d = 0; d < documents; d++)
             {
-                lengths[d] = documentTerms[d].Count;
-                foreach (var term in documentTerms[d])
+                var docTerms = documentTerms[d];
+                int len = docTerms.Count;
+                lengths[d] = len;
+                totalLength += len;
+                int rowOff = d * terms;
+                for (int i = 0; i < len; i++)
                 {
-                    if (termIndex.TryGetValue(term, out var t))
+                    if (termIndex.TryGetValue(docTerms[i], out var t))
                     {
-                        if (termCounts[d * terms + t]++ == 0)
+                        if (termCounts[rowOff + t]++ == 0)
                             documentFrequency[t]++;
                     }
                 }
             }
 
-            var queryCounts = new int[terms];
-            foreach (var term in queryTerms)
-                queryCounts[termIndex[term]]++;
+            double k1 = NumOps.ToDouble(_k1);
+            double b = NumOps.ToDouble(_b);
+            double k1Plus1 = k1 + 1.0;
+            double oneMinusB = 1.0 - b;
+            double avgdl = (double)totalLength / documents;
+            if (avgdl <= 0.0)
+                avgdl = 1.0;
 
-            // idf_t = ln(1 + (N - df + 0.5) / (df + 0.5)) (Lucene BM25Similarity), skipped (0) for terms no
-            // document contains.
-            var half = NumOps.FromDouble(0.5);
-            var df = new Tensor<int>(documentFrequency, [terms]).Cast<T>();
-            var idf = Engine.TensorLog(Engine.TensorAddScalar(Engine.TensorDivide(
-                Engine.ScalarMinusTensor(NumOps.Add(NumOps.FromDouble(documents), half), df),
-                Engine.TensorAddScalar(df, half)), NumOps.One));
-            idf = Engine.TensorWhere(Engine.TensorGreaterThan(df, NumOps.Zero), idf, new Tensor<T>([terms]));
-            var termWeights = Engine.TensorMultiply(idf, new Tensor<int>(queryCounts, [terms]).Cast<T>());
+            var termWeights = new double[terms];
+            for (int t = 0; t < terms; t++)
+            {
+                int df = documentFrequency[t];
+                if (df > 0)
+                {
+                    double idf = Math.Log(1.0 + (documents - df + 0.5) / (df + 0.5));
+                    termWeights[t] = idf * queryCountsList[t];
+                }
+            }
 
-            // Length normalisation k1 (1 - b + b dl / avgdl); avgdl falls back to 1 for an all-empty corpus.
-            var dl = new Tensor<int>(lengths, [documents]).Cast<T>();
-            var avgdl = Engine.TensorMean(dl);
-            if (!NumOps.GreaterThan(avgdl, NumOps.Zero))
-                avgdl = NumOps.One;
-            var lengthNorm = Engine.TensorMultiplyScalar(
-                Engine.TensorAddScalar(
-                    Engine.TensorMultiplyScalar(Engine.TensorDivideScalar(dl, avgdl), _b), NumOps.Subtract(NumOps.One, _b)),
-                _k1);
+            var scores = new T[documents];
+            for (int d = 0; d < documents; d++)
+            {
+                double lengthNorm = k1 * (oneMinusB + b * lengths[d] / avgdl);
+                int rowOff = d * terms;
+                double sum = 0.0;
+                for (int t = 0; t < terms; t++)
+                {
+                    int tf = termCounts[rowOff + t];
+                    if (tf > 0)
+                    {
+                        sum += (tf * k1Plus1 / (tf + lengthNorm)) * termWeights[t];
+                    }
+                }
+                scores[d] = NumOps.FromDouble(sum);
+            }
 
-            // The denominator is tf + lengthNorm, which is 0 / 0 for an absent term when lengthNorm is 0 (k1 = 0,
-            // or b = 1 on an empty document). Absent terms saturate to 0, so divide them by 1 instead.
-            var tf = new Tensor<int>(termCounts, [documents, terms]).Cast<T>();
-            var denominator = Engine.TensorAdd(tf, Engine.TensorBroadcastTo(Engine.Reshape(lengthNorm, [documents, 1]), [documents, terms]));
-            denominator = Engine.TensorWhere(
-                Engine.TensorGreaterThan(tf, NumOps.Zero), denominator, Tensor<T>.CreateDefault([documents, terms], NumOps.One));
-            var saturation = Engine.TensorDivide(Engine.TensorMultiplyScalar(tf, NumOps.Add(_k1, NumOps.One)), denominator);
-
-            return Engine.TensorMatMul(saturation, Engine.Reshape(termWeights, [terms, 1])).ToArray();
+            return scores;
         }
 
         internal static List<string> Tokenize(string text)
@@ -133,9 +159,8 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
             if (string.IsNullOrWhiteSpace(text))
                 return new List<string>();
 
-            return text.ToLowerInvariant()
-                .Split(new[] { ' ', '\t', '\n', '\r', ',', '.', '!', '?' }, StringSplitOptions.RemoveEmptyEntries)
-                .ToList();
+            var parts = text.ToLowerInvariant().Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries);
+            return new List<string>(parts);
         }
 
         private bool MatchesFilters(Document<T> document, Dictionary<string, object> filters)
