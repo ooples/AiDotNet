@@ -50,6 +50,19 @@ public class PictureClassifierTests
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
     };
 
+    // MobileNetV3's own optimizer is the paper's: RMSProp at 0.1 for batches of 4096 (Howard et al. 2019, Sec. 6.1.1), fitted
+    // to each batch by the linear scaling rule. At these three pictures that is 0.1 x 3 / 4096 = 7.3e-5, and TensorFlow's mean
+    // square starts at 1, so for the first tens of steps a weight moves by about the rate times its gradient: 31 steps are
+    // nowhere near the paper's regime, which states no rate for small batches. The network is given Adam at Kingma and Ba's
+    // 1e-3 through its public constructor instead; its loss stays the default one this test is about.
+    private static NeuralNetworkBase<float> CreateForThreePictures(string name)
+        => name != "MobileNetV3" ? Create(name) : new MobileNetV3Network<float>(
+            new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: Classes),
+            optimizer: new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new AiDotNet.Models.Options.AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3 }),
+            options: new MobileNetV3Options { Variant = MobileNetV3Variant.Small, NumClasses = Classes });
+
     // One picture per class: noise around a channel that is bright for that class only.
     private static (Tensor<float> Images, Tensor<float> Labels) Batch(int side = Side)
     {
@@ -95,7 +108,7 @@ public class PictureClassifierTests
     [InlineData("Sparse")]
     public void Train_LowersTheDefaultLoss(string name)
     {
-        using var network = Create(name);
+        using var network = CreateForThreePictures(name);
         var (images, labels) = Batch(SideOf(name));
         network.Train(images, labels);
         double first = network.GetLastLoss(), last = first;
