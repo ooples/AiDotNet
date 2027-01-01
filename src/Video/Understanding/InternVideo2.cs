@@ -209,7 +209,7 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
         InternVideo2Options? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new MeanSquaredErrorLoss<T>())
+        : base(architecture: architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForRawScoreHead(architecture, new MeanSquaredErrorLoss<T>()))
     {
         _options = options ?? new InternVideo2Options();
         _options.Validate();
@@ -229,7 +229,7 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
         _patchSize = _options.PatchSize;
         _imageSize = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
 
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = LossFunction;
         var trainingOptimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
         if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
         else SetBaseTrainOptimizer(trainingOptimizer);
@@ -262,7 +262,7 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         InternVideo2Options? options = null)
-        : base(architecture: architecture, new MeanSquaredErrorLoss<T>())
+        : base(architecture: architecture, NeuralNetworkHelper<T>.GetDefaultLossForRawScoreHead(architecture, new MeanSquaredErrorLoss<T>()))
     {
         _options = options ?? new InternVideo2Options();
         Options = _options;
@@ -283,7 +283,7 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
         _numFrames = _options.NumFrames;
         _patchSize = _options.PatchSize;
         _imageSize = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
-        _lossFunction = new MeanSquaredErrorLoss<T>();
+        _lossFunction = LossFunction;
 
         try
         {

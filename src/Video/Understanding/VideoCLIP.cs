@@ -233,7 +233,7 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
         VideoCLIPVideoOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new MeanSquaredErrorLoss<T>())
+        : base(architecture: architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForRawScoreHead(architecture, new MeanSquaredErrorLoss<T>()))
     {
         _options = options ?? new VideoCLIPVideoOptions();
         _options.Validate();

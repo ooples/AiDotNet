@@ -185,7 +185,7 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
         AudioVisualCorrespondenceOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForRawScoreHead(architecture, new MeanSquaredErrorLoss<T>()), 1.0)
     {
         _options = options ?? new AudioVisualCorrespondenceOptions();
         _options.Validate();
@@ -206,7 +206,7 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
             {
                 InitialLearningRate = 5e-5,
             });
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = LossFunction;
 
         InitializeLayers();
         InitializePositionalEmbeddings();

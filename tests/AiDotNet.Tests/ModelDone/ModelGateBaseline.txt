@@ -1258,7 +1258,6 @@
 1	Defaults|AiDotNet.NER.TransformerBased.TinyBERTNER`1|Optimizer=AdamWOptimizer(InitialLearningRate=5E-05, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.NER.TransformerBased.XLMRoBERTaNER`1|Optimizer=AdamWOptimizer(InitialLearningRate=5E-06, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.AttentionNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False)
-1	Defaults|AiDotNet.NeuralNetworks.AudioVisualCorrespondenceNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.NeuralNetworks.AudioVisualEventLocalizationNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.AudioVisualEventLocalizationNetwork`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.NeuralNetworks.Autoencoder`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
