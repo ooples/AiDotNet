@@ -567,7 +567,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         // A fine-tuned BERT trains at LANG_LR 1e-5 (train_net.py build_optimizer: "text_encoder" keys), 1e-5 / 2e-4 of the base.
         var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: false, NoEmbeddingDecay: false,
             SamplingOffsetMultiplier: 0.1, LanguageMultiplier: 1e-5 / 2e-4);
-        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
+        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectShapedTrainableParameters(), _network.BackboneLayers,
             Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules()), _bert?.OwnedLayers));
     }
 
