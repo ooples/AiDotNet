@@ -122,7 +122,7 @@ public class BinaryCrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
         var softplus = Engine.Softplus(predicted);
         var xy = Engine.TensorMultiply(predicted, target);
         var perElement = Engine.TensorSubtract(softplus, xy);
-        var allAxes = Enumerable.Range(0, perElement.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(perElement.Shape.Length);
         return Engine.ReduceMean(perElement, allAxes, keepDims: false);
     }
 

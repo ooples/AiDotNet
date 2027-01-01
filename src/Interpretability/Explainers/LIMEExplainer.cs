@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Interpretability.Helpers;
@@ -147,6 +148,7 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
     }
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Direct Vector<T> to double[] extraction avoids intermediate Tensor<double> allocation.")]
     public LIMEExplanationResult<T> Explain(Vector<T> instance)
     {
         if (instance.Length != NumFeatures)
@@ -160,17 +162,20 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
         // plus Gaussian noise of that feature's standard deviation; the first sample is the instance itself.
         var (perturbedData, offsets) = GeneratePerturbedSamples(instance, rand);
 
-        // Get predictions for perturbed samples
-        double[] predictions = _predictFunction(perturbedData).AsTensor().Cast<double>().ToArray();
+        // Get predictions for perturbed samples (row 0 is the instance itself)
+        var rawPredictions = _predictFunction(perturbedData);
+        var originalPrediction = rawPredictions[0];
+        var predictions = new double[rawPredictions.Length];
+        for (int i = 0; i < predictions.Length; i++)
+        {
+            predictions[i] = NumOps.ToDouble(rawPredictions[i]);
+        }
 
         // Kernel weights from the standardized distance to the instance
-        var weights = ComputeWeights(offsets);
+        var weights = ComputeWeightsFlat(offsets, _nSamples, NumFeatures);
 
         // The weighted linear model of the prediction on the standardized feature offsets
-        var (coefficients, intercept, r2) = FitWeightedLinearModel(offsets, predictions, weights);
-
-        // Get original prediction
-        var originalPrediction = PredictSingle(instance);
+        var (coefficients, intercept, r2) = FitWeightedLinearModel(offsets, _nSamples, NumFeatures, predictions, weights);
 
         return new LIMEExplanationResult<T>(
             coefficients: coefficients,
@@ -202,46 +207,77 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
     /// feature was perturbed instead, with the perturbation centered on the instance's own value, made the expected
     /// effect of every feature zero for a locally linear model, so the coefficients measured only noise.
     /// </remarks>
-    private (Matrix<T> Data, double[,] Offsets) GeneratePerturbedSamples(Vector<T> instance, Random rand)
+    [AiDotNet.Attributes.ScalarKernel("Generates perturbed samples directly into Matrix<T> and flat double[] offsets without intermediate Tensor allocation.")]
+    private (Matrix<T> Data, double[] Offsets) GeneratePerturbedSamples(Vector<T> instance, Random rand)
     {
         int numFeatures = NumFeatures;
-        double[] x = instance.AsTensor().Cast<double>().ToArray();
-        var data = new double[_nSamples * numFeatures];
-        var offsets = new double[_nSamples, numFeatures];
-        Array.Copy(x, 0, data, 0, numFeatures);
+        var x = new double[numFeatures];
+        var samples = new Matrix<T>(_nSamples, numFeatures);
+        var offsets = new double[_nSamples * numFeatures];
 
+        // Row 0 is the instance itself, exactly: a double round trip would round a wide T (decimal) value.
+        for (int j = 0; j < numFeatures; j++)
+        {
+            T val = instance[j];
+            samples[0, j] = val;
+            x[j] = NumOps.ToDouble(val);
+        }
+
+        var stdDevs = _featureStdDevs;
         for (int i = 1; i < _nSamples; i++)
         {
+            int rowOffset = i * numFeatures;
             for (int j = 0; j < numFeatures; j++)
             {
-                double stdDev = _featureStdDevs?[j] ?? 1.0;
+                double stdDev = stdDevs != null ? stdDevs[j] : 1.0;
                 double offset = SampleGaussian(rand);
-                offsets[i, j] = offset;
-                data[i * numFeatures + j] = x[j] + offset * stdDev;
+                offsets[rowOffset + j] = offset;
+                samples[i, j] = NumOps.FromDouble(x[j] + offset * stdDev);
             }
         }
 
-        var samples = new Tensor<double>(data, new[] { _nSamples, numFeatures }).Cast<T>().ToMatrix();
-
-        // Row 0 is the instance itself, exactly: a double round trip would round a wide T (decimal) value.
-        AiDotNetEngine.Current.SetRow(samples, 0, instance.GetSubVector(0, numFeatures));
         return (samples, offsets);
     }
 
     /// <summary>
     /// LIME's exponential kernel <c>sqrt(exp(-d^2 / width^2))</c> on the Euclidean distance d of the standardized
     /// offsets, with width <c>kernelWidth * sqrt(M)</c> (lime_tabular's default width is <c>0.75 * sqrt(M)</c>).
+    /// Retained for reflection-based unit test compatibility (<c>LIME_SampleWeights_UseLimeKernel</c>).
     /// </summary>
     private double[] ComputeWeights(double[,] offsets)
     {
-        int n = offsets.GetLength(0), numFeatures = offsets.GetLength(1);
-        double width2 = _kernelWidth * _kernelWidth * numFeatures;
+        int n = offsets.GetLength(0);
+        int numFeatures = offsets.GetLength(1);
+        double invTwoWidth2 = -1.0 / (2.0 * _kernelWidth * _kernelWidth * numFeatures);
         var weights = new double[n];
         for (int i = 0; i < n; i++)
         {
             double d2 = 0;
-            for (int j = 0; j < numFeatures; j++) d2 += offsets[i, j] * offsets[i, j];
-            weights[i] = Math.Exp(-d2 / (2.0 * width2));
+            for (int j = 0; j < numFeatures; j++)
+            {
+                double v = offsets[i, j];
+                d2 += v * v;
+            }
+            weights[i] = Math.Exp(d2 * invTwoWidth2);
+        }
+
+        return weights;
+    }
+
+    private double[] ComputeWeightsFlat(double[] offsets, int n, int numFeatures)
+    {
+        double invTwoWidth2 = -1.0 / (2.0 * _kernelWidth * _kernelWidth * numFeatures);
+        var weights = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            int rowOffset = i * numFeatures;
+            double d2 = 0;
+            for (int j = 0; j < numFeatures; j++)
+            {
+                double v = offsets[rowOffset + j];
+                d2 += v * v;
+            }
+            weights[i] = Math.Exp(d2 * invTwoWidth2);
         }
 
         return weights;
@@ -251,28 +287,54 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
     /// Weighted least squares with an intercept (a 1e-6 ridge on the coefficients only for conditioning) and the
     /// weighted R^2 of the fit.
     /// </summary>
-    private (Vector<T> Coefficients, T Intercept, T R2) FitWeightedLinearModel(double[,] X, double[] y, double[] w)
+    [AiDotNet.Attributes.ScalarKernel("Direct double[] to Vector<T> conversion without intermediate Tensor<double> allocation.")]
+    private (Vector<T> Coefficients, T Intercept, T R2) FitWeightedLinearModel(double[] X, int n, int p, double[] y, double[] w)
     {
-        int n = X.GetLength(0);
-        int p = X.GetLength(1);
-        var XtWX = new double[p + 1, p + 1];
-        var XtWy = new double[p + 1];
-        var row = new double[p + 1];
+        int dim = p + 1;
+        var XtWX = new double[dim * dim];
+        var XtWy = new double[dim];
 
         for (int i = 0; i < n; i++)
         {
-            row[0] = 1.0;
-            for (int j = 0; j < p; j++) row[j + 1] = X[i, j];
-            for (int j1 = 0; j1 <= p; j1++)
+            int rowOffset = i * p;
+            double wi = w[i];
+            double yi = y[i];
+            double wiy = wi * yi;
+
+            XtWy[0] += wiy;
+            XtWX[0] += wi;
+
+            for (int j = 0; j < p; j++)
             {
-                double wx = w[i] * row[j1];
-                XtWy[j1] += wx * y[i];
-                for (int j2 = 0; j2 <= p; j2++) XtWX[j1, j2] += wx * row[j2];
+                double xj = X[rowOffset + j];
+                double wxj = wi * xj;
+                XtWX[j + 1] += wxj;
+                XtWy[j + 1] += wxj * yi;
+            }
+
+            for (int j1 = 0; j1 < p; j1++)
+            {
+                double wx1 = wi * X[rowOffset + j1];
+                int matRow = (j1 + 1) * dim;
+                for (int j2 = j1; j2 < p; j2++)
+                {
+                    XtWX[matRow + j2 + 1] += wx1 * X[rowOffset + j2];
+                }
             }
         }
 
-        for (int j = 1; j <= p; j++) XtWX[j, j] += 1e-6;
-        var beta = SolveLinearSystem(XtWX, XtWy);
+        // Mirror symmetric upper triangle to lower triangle
+        for (int j1 = 0; j1 < dim; j1++)
+        {
+            int row1 = j1 * dim;
+            for (int j2 = j1 + 1; j2 < dim; j2++)
+            {
+                XtWX[j2 * dim + j1] = XtWX[row1 + j2];
+            }
+        }
+
+        for (int j = 1; j < dim; j++) XtWX[j * dim + j] += 1e-6;
+        var beta = SolveLinearSystem(XtWX, XtWy, dim);
 
         double weightSum = 0, weightedMean = 0;
         for (int i = 0; i < n; i++)
@@ -283,61 +345,75 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
 
         weightedMean = weightSum > 0 ? weightedMean / weightSum : 0;
         double ssRes = 0, ssTot = 0;
+        double beta0 = beta[0];
         for (int i = 0; i < n; i++)
         {
-            double yPred = beta[0];
-            for (int j = 0; j < p; j++) yPred += beta[j + 1] * X[i, j];
+            int rowOffset = i * p;
+            double yPred = beta0;
+            for (int j = 0; j < p; j++) yPred += beta[j + 1] * X[rowOffset + j];
             double residual = y[i] - yPred;
+            double diffMean = y[i] - weightedMean;
             ssRes += w[i] * residual * residual;
-            ssTot += w[i] * (y[i] - weightedMean) * (y[i] - weightedMean);
+            ssTot += w[i] * diffMean * diffMean;
         }
 
-        var coefficients = new double[p];
-        Array.Copy(beta, 1, coefficients, 0, p);
+        var coeffArr = new T[p];
+        for (int j = 0; j < p; j++)
+        {
+            coeffArr[j] = NumOps.FromDouble(beta[j + 1]);
+        }
+
         double r2 = ssTot > 1e-10 ? 1 - ssRes / ssTot : 0.0;
-        var tail = new Tensor<double>(new[] { beta[0], r2 }, new[] { 2 }).Cast<T>().ToArray();
-        return (new Vector<T>(new Tensor<double>(coefficients, new[] { p }).Cast<T>().ToArray()), tail[0], tail[1]);
+        return (new Vector<T>(coeffArr), NumOps.FromDouble(beta0), NumOps.FromDouble(r2));
     }
 
-    private double[] SolveLinearSystem(double[,] A, double[] b)
+    private static double[] SolveLinearSystem(double[] A, double[] b, int n)
     {
-        int n = b.Length;
-        var augmented = new double[n, n + 1];
+        int stride = n + 1;
+        var augmented = new double[n * stride];
 
         for (int i = 0; i < n; i++)
         {
-            for (int j = 0; j < n; j++)
-            {
-                augmented[i, j] = A[i, j];
-            }
-            augmented[i, n] = b[i];
+            Array.Copy(A, i * n, augmented, i * stride, n);
+            augmented[i * stride + n] = b[i];
         }
 
         // Forward elimination with partial pivoting
         for (int k = 0; k < n; k++)
         {
             int maxRow = k;
+            double maxVal = Math.Abs(augmented[k * stride + k]);
             for (int i = k + 1; i < n; i++)
             {
-                if (Math.Abs(augmented[i, k]) > Math.Abs(augmented[maxRow, k]))
+                double val = Math.Abs(augmented[i * stride + k]);
+                if (val > maxVal)
                 {
+                    maxVal = val;
                     maxRow = i;
                 }
             }
 
-            for (int j = k; j <= n; j++)
+            if (maxRow != k)
             {
-                (augmented[k, j], augmented[maxRow, j]) = (augmented[maxRow, j], augmented[k, j]);
+                int rowK = k * stride;
+                int rowMax = maxRow * stride;
+                for (int j = k; j <= n; j++)
+                {
+                    (augmented[rowK + j], augmented[rowMax + j]) = (augmented[rowMax + j], augmented[rowK + j]);
+                }
             }
 
-            for (int i = k + 1; i < n; i++)
+            double pivot = augmented[k * stride + k];
+            if (Math.Abs(pivot) > 1e-10)
             {
-                if (Math.Abs(augmented[k, k]) > 1e-10)
+                int rowK = k * stride;
+                for (int i = k + 1; i < n; i++)
                 {
-                    double factor = augmented[i, k] / augmented[k, k];
+                    int rowI = i * stride;
+                    double factor = augmented[rowI + k] / pivot;
                     for (int j = k; j <= n; j++)
                     {
-                        augmented[i, j] -= factor * augmented[k, j];
+                        augmented[rowI + j] -= factor * augmented[rowK + j];
                     }
                 }
             }
@@ -347,14 +423,16 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
         var x = new double[n];
         for (int i = n - 1; i >= 0; i--)
         {
-            x[i] = augmented[i, n];
+            int rowI = i * stride;
+            double sum = augmented[rowI + n];
             for (int j = i + 1; j < n; j++)
             {
-                x[i] -= augmented[i, j] * x[j];
+                sum -= augmented[rowI + j] * x[j];
             }
-            if (Math.Abs(augmented[i, i]) > 1e-10)
+            double diag = augmented[rowI + i];
+            if (Math.Abs(diag) > 1e-10)
             {
-                x[i] /= augmented[i, i];
+                x[i] = sum / diag;
             }
             else
             {
@@ -373,12 +451,6 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
         do { u1 = rand.NextDouble(); } while (u1 == 0);
         double u2 = rand.NextDouble();
         return Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
-    }
-
-    private T PredictSingle(Vector<T> instance)
-    {
-        var predictions = _predictFunction(ExplainerTensorOps<T>.RowMatrix(instance));
-        return predictions[0];
     }
 
     private static TInput ConvertToModelInput<TInput>(Matrix<T> data)

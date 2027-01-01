@@ -127,15 +127,52 @@ public class GroupKFoldCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T
     /// </remarks>
     private IEnumerable<(int[] trainIndices, int[] validationIndices)> CreateFolds(TInput X, TOutput y, int[] groups)
     {
-        var uniqueGroups = groups.Distinct().ToArray();
-        var groupIndices = uniqueGroups.Select(g => groups.Select((v, i) => (v, i)).Where(t => t.v == g).Select(t => t.i).ToArray()).ToArray();
+        // Single O(N) pass preserving first-seen group order
+        var groupMap = new Dictionary<int, List<int>>();
+        var groupLists = new List<List<int>>();
+        for (int idx = 0; idx < groups.Length; idx++)
+        {
+            int g = groups[idx];
+            if (!groupMap.TryGetValue(g, out var list))
+            {
+                list = new List<int>();
+                groupMap[g] = list;
+                groupLists.Add(list);
+            }
+            list.Add(idx);
+        }
 
         int numberOfFolds = Options.NumberOfFolds;
+        int totalSamples = groups.Length;
+        int numGroups = groupLists.Count;
 
-        for (int i = 0; i < numberOfFolds; i++)
+        for (int fold = 0; fold < numberOfFolds; fold++)
         {
-            var testGroups = groupIndices.Where((_, index) => index % numberOfFolds == i).SelectMany(x => x).ToArray();
-            var trainGroups = groupIndices.Where((_, index) => index % numberOfFolds != i).SelectMany(x => x).ToArray();
+            int testCount = 0;
+            for (int g = fold; g < numGroups; g += numberOfFolds)
+            {
+                testCount += groupLists[g].Count;
+            }
+
+            var testGroups = new int[testCount];
+            var trainGroups = new int[totalSamples - testCount];
+            int testPos = 0;
+            int trainPos = 0;
+
+            for (int g = 0; g < numGroups; g++)
+            {
+                var list = groupLists[g];
+                if (g % numberOfFolds == fold)
+                {
+                    list.CopyTo(testGroups, testPos);
+                    testPos += list.Count;
+                }
+                else
+                {
+                    list.CopyTo(trainGroups, trainPos);
+                    trainPos += list.Count;
+                }
+            }
 
             yield return (trainGroups, testGroups);
         }

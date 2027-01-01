@@ -67,14 +67,26 @@ public class MonteCarloStrategy<T> : ICrossValidationStrategy<T>
             : RandomHelper.CreateSecureRandom();
 
         int validationSize = Math.Max(1, (int)(dataSize * _testSize));
-        var allIndices = Enumerable.Range(0, dataSize).ToArray();
+        int trainSize = dataSize - validationSize;
+        var indices = new int[dataSize];
+        for (int i = 0; i < dataSize; i++)
+        {
+            indices[i] = i;
+        }
 
         for (int iter = 0; iter < _nIterations; iter++)
         {
-            // Shuffle and split
-            var shuffled = allIndices.OrderBy(_ => random.Next()).ToArray();
-            var validationIndices = shuffled.Take(validationSize).ToArray();
-            var trainIndices = shuffled.Skip(validationSize).ToArray();
+            // In-place Fisher-Yates shuffle: O(N) with zero LINQ/closure allocations
+            for (int i = dataSize - 1; i > 0; i--)
+            {
+                int j = random.Next(i + 1);
+                (indices[i], indices[j]) = (indices[j], indices[i]);
+            }
+
+            var validationIndices = new int[validationSize];
+            var trainIndices = new int[trainSize];
+            Array.Copy(indices, 0, validationIndices, 0, validationSize);
+            Array.Copy(indices, validationSize, trainIndices, 0, trainSize);
 
             yield return (trainIndices, validationIndices);
         }
