@@ -342,7 +342,8 @@ public partial class CausalForest<T> : CausalModelBase<T>
     internal (Tensor<int> Structure, Tensor<int> Estimation) DrawTreeSamples(int n)
     {
         int size = TreeSampleSize(n);
-        var permutation = Enumerable.Range(0, n).ToArray();
+        var permutation = new int[n];
+        for (int i = 0; i < n; i++) permutation[i] = i;
         for (int i = 0; i < size; i++)
         {
             int j = i + _random.Next(n - i);
@@ -350,8 +351,13 @@ public partial class CausalForest<T> : CausalModelBase<T>
         }
 
         int splitPoint = _honest ? (int)(size * _honestFraction) : size;
-        var structure = new Tensor<int>(permutation.Take(splitPoint).ToArray(), new[] { splitPoint });
-        var estimation = new Tensor<int>(permutation.Skip(splitPoint).Take(size - splitPoint).ToArray(), new[] { size - splitPoint });
+        var structureArr = new int[splitPoint];
+        Array.Copy(permutation, 0, structureArr, 0, splitPoint);
+        int estLen = size - splitPoint;
+        var estimationArr = new int[estLen];
+        if (estLen > 0) Array.Copy(permutation, splitPoint, estimationArr, 0, estLen);
+        var structure = new Tensor<int>(structureArr, new[] { splitPoint });
+        var estimation = new Tensor<int>(estimationArr, new[] { estLen });
         return (structure, estimation);
     }
 
@@ -549,6 +555,15 @@ public partial class CausalForest<T> : CausalModelBase<T>
             Outcome = outcome.AsTensor().Cast<double>().ToArray();
             CenteredTreatment = centeredTreatment;
             CenteredOutcome = centeredOutcome;
+            FeatureBuf = new int[Columns];
+            YResBuf = new double[Rows];
+            WResBuf = new double[Rows];
+            TreatedBuf = new int[Rows];
+            ValuesBuf = new double[Rows];
+            OrderBuf = new int[Rows];
+            SortedBuf = new double[Rows];
+            PartLeftBuf = new int[Rows];
+            PartRightBuf = new int[Rows];
         }
 
         public int Rows { get; }
@@ -569,6 +584,17 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
         /// <summary>[n] locally centered outcome residuals Y - m(X).</summary>
         public double[] CenteredOutcome { get; }
+
+        // Reusable scratch buffers for FindBestSplit / Partition to eliminate per-node allocations.
+        public int[] FeatureBuf { get; }
+        public double[] YResBuf { get; }
+        public double[] WResBuf { get; }
+        public int[] TreatedBuf { get; }
+        public double[] ValuesBuf { get; }
+        public int[] OrderBuf { get; }
+        public double[] SortedBuf { get; }
+        public int[] PartLeftBuf { get; }
+        public int[] PartRightBuf { get; }
 
         public double Value(int row, int feature) => Features[(row * Columns) + feature];
 
@@ -688,15 +714,22 @@ public partial class CausalForest<T> : CausalModelBase<T>
     private (int[] Left, int[] Right) Partition(TreeData data, int[] indices, int feature, T threshold)
     {
         double cut = NumOps.ToDouble(threshold);
-        var left = new List<int>(indices.Length);
-        var right = new List<int>(indices.Length);
-        foreach (int row in indices)
+        var leftBuf = data.PartLeftBuf;
+        var rightBuf = data.PartRightBuf;
+        int leftCount = 0;
+        int rightCount = 0;
+        for (int i = 0; i < indices.Length; i++)
         {
-            if (data.Value(row, feature) > cut) right.Add(row);
-            else left.Add(row);
+            int row = indices[i];
+            if (data.Value(row, feature) > cut) rightBuf[rightCount++] = row;
+            else leftBuf[leftCount++] = row;
         }
 
-        return (left.ToArray(), right.ToArray());
+        var left = leftCount == 0 ? Array.Empty<int>() : new int[leftCount];
+        if (leftCount > 0) Array.Copy(leftBuf, left, leftCount);
+        var right = rightCount == 0 ? Array.Empty<int>() : new int[rightCount];
+        if (rightCount > 0) Array.Copy(rightBuf, right, rightCount);
+        return (left, right);
     }
 
     /// <summary>
@@ -715,21 +748,30 @@ public partial class CausalForest<T> : CausalModelBase<T>
     {
         int m = indices.Length;
 
-        // Randomly select features to consider
-        var featureIndices = Enumerable.Range(0, NumFeatures).ToList();
-        Shuffle(featureIndices);
-        var selectedFeatures = featureIndices.Take(Math.Min(featuresPerSplit, NumFeatures)).ToArray();
-        int f = selectedFeatures.Length;
+        // Randomly select features to consider (exact same Fisher-Yates shuffle sequence as Shuffle(List))
+        var featureBuf = data.FeatureBuf;
+        for (int i = 0; i < NumFeatures; i++) featureBuf[i] = i;
+        for (int i = NumFeatures - 1; i > 0; i--)
+        {
+            int j = _random.Next(i + 1);
+            (featureBuf[i], featureBuf[j]) = (featureBuf[j], featureBuf[i]);
+        }
+
+        int f = Math.Min(featuresPerSplit, NumFeatures);
         if (m < 2 || f == 0)
             return (-1, NumOps.Zero, false);
 
         // Node locally-centered residuals scaled by peak outcome residual (nothing squared overflows).
         double peak = 0.0;
-        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.CenteredOutcome[row]));
+        for (int i = 0; i < m; i++)
+        {
+            double absY = Math.Abs(data.CenteredOutcome[indices[i]]);
+            if (absY > peak) peak = absY;
+        }
         if (!(peak > 0.0)) peak = 1.0;
-        var yRes = new double[m];
-        var wRes = new double[m];
-        var treated = new int[m];
+        var yRes = data.YResBuf;
+        var wRes = data.WResBuf;
+        var treated = data.TreatedBuf;
         int totalTreated = 0;
         double totalWY = 0.0, totalWW = 0.0;
         for (int i = 0; i < m; i++)
@@ -739,8 +781,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
             double wi = data.CenteredTreatment[rowIdx];
             yRes[i] = yi;
             wRes[i] = wi;
-            treated[i] = data.Treatment[rowIdx] == 1 ? 1 : 0;
-            totalTreated += treated[i];
+            int tr = data.Treatment[rowIdx] == 1 ? 1 : 0;
+            treated[i] = tr;
+            totalTreated += tr;
             totalWY += wi * yi;
             totalWW += wi * wi;
         }
@@ -753,12 +796,12 @@ public partial class CausalForest<T> : CausalModelBase<T>
         double bestGain = double.NegativeInfinity;
         int bestRow = -1;
         double bestLower = 0.0, bestUpper = 0.0;
-        var values = new double[m];
-        var order = new int[m];
-        var sorted = new double[m];
+        var values = data.ValuesBuf;
+        var order = data.OrderBuf;
+        var sorted = data.SortedBuf;
         for (int r = 0; r < f; r++)
         {
-            int feature = selectedFeatures[r];
+            int feature = featureBuf[r];
             for (int i = 0; i < m; i++)
             {
                 values[i] = data.Value(indices[i], feature);
@@ -766,11 +809,11 @@ public partial class CausalForest<T> : CausalModelBase<T>
             }
 
             // Ascending, NaN last, ties in position order: the engine's stable argsort.
-            Array.Sort(order, (a, b) =>
+            Array.Sort(order, 0, m, Comparer<int>.Create((a, b) =>
             {
                 int byValue = CompareNaNLast(values[a], values[b]);
                 return byValue != 0 ? byValue : a.CompareTo(b);
-            });
+            }));
             for (int i = 0; i < m; i++) sorted[i] = values[order[i]];
 
             // Left child after position i holds sorted rows 0..i
@@ -825,7 +868,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         T threshold = NumOps.Add(NumOps.Multiply(lower, half), NumOps.Multiply(upper, half));
         if (!NumOps.LessThan(threshold, upper))
             threshold = lower;
-        return (selectedFeatures[bestRow], threshold, true);
+        return (featureBuf[bestRow], threshold, true);
     }
 
     /// <summary>Ascending order with NaN after every number; -0 equals +0.</summary>

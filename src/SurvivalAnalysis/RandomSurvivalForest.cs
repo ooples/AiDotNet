@@ -187,14 +187,18 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             .GroupBy(row => timeRanks[row]).OrderBy(group => group.Key).Select(group => group.First()).ToArray();
         var trainedEventTimes = new Vector<T>(Array.ConvertAll(eventRows, row => observedTimes[row]));
 
-        var growing = new Growing(x, columns, timeRanks, eventFlags, Array.ConvertAll(eventRows, row => timeRanks[row]), random, maxFeatures);
+        var growing = new Growing(x, columns, timeRanks, eventFlags, Array.ConvertAll(eventRows, row => timeRanks[row]), random, maxFeatures, n);
         for (int t = 0; t < NumTrees; t++)
         {
             AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-            int[] rows = Enumerable.Range(0, n).ToArray();
+            var rows = new int[n];
             if (Bootstrap)
             {
                 for (int i = 0; i < n; i++) rows[i] = random.Next(n);
+            }
+            else
+            {
+                for (int i = 0; i < n; i++) rows[i] = i;
             }
 
             trees.Add(BuildTree(growing, rows));
@@ -250,7 +254,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         }
 
         var sorted = (T[])values.Clone();
-        int[] order = Enumerable.Range(0, values.Length).ToArray();
+        var order = new int[values.Length];
+        for (int i = 0; i < order.Length; i++) order[i] = i;
         Array.Sort(sorted, order, Comparer<T>.Create(Compare));
         var ranks = new double[values.Length];
         for (int i = 1; i < order.Length; i++)
@@ -264,7 +269,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <summary>The training data in columns and the leaves found so far.</summary>
     private sealed class Growing
     {
-        public Growing(Matrix<T> features, double[][] columns, double[] times, int[] events, double[] eventTimes, Random random, int maxFeatures)
+        public Growing(Matrix<T> features, double[][] columns, double[] times, int[] events, double[] eventTimes, Random random, int maxFeatures, int maxRows)
         {
             Features = features;
             Columns = columns;
@@ -273,6 +278,14 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             EventTimes = eventTimes;
             Random = random;
             MaxFeatures = maxFeatures;
+            FeatureKeys = new int[columns.Length];
+            FeatureOrder = new int[columns.Length];
+            ValuesBuf = new double[maxRows];
+            OrderBuf = new int[maxRows];
+            BestOrderBuf = new int[maxRows];
+            TimesBuf = new double[maxRows];
+            EventsBuf = new int[maxRows];
+            LeafStepsBuf = new int[maxRows];
         }
 
         /// <summary>The feature values, [rows, features].</summary>
@@ -290,6 +303,16 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 
         /// <summary>The ranks of the distinct event times of the whole training data, at which every leaf's curves are stored.</summary>
         public double[] EventTimes { get; }
+
+        // Reusable scratch buffers to eliminate per-node / per-feature allocations during tree building.
+        public int[] FeatureKeys { get; }
+        public int[] FeatureOrder { get; }
+        public double[] ValuesBuf { get; }
+        public int[] OrderBuf { get; }
+        public int[] BestOrderBuf { get; }
+        public double[] TimesBuf { get; }
+        public int[] EventsBuf { get; }
+        public int[] LeafStepsBuf { get; }
 
         /// <summary>Where the steps of each leaf begin, and the end of the last.</summary>
         public List<int> LeafStarts { get; } = new() { 0 };
@@ -334,31 +357,91 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         int n = rows.Length;
 
         // A node without events cannot be split by the log-rank statistic.
-        if (depth >= MaxDepth || n / 2 < MinSamplesLeaf || !Array.Exists(rows, row => growing.Events[row] != 0))
+        bool hasEvent = false;
+        for (int i = 0; i < n; i++)
+        {
+            if (growing.Events[rows[i]] != 0)
+            {
+                hasEvent = true;
+                break;
+            }
+        }
+
+        if (depth >= MaxDepth || n / 2 < MinSamplesLeaf || !hasEvent)
         {
             MakeLeaf(growing, node, rows);
             return null;
         }
 
-        int[] features = Enumerable.Range(0, growing.Columns.Length).OrderBy(_ => growing.Random.Next()).Take(growing.MaxFeatures).ToArray();
+        // Exact same RNG sequence and stable tie-breaking as Enumerable.Range(0, p).OrderBy(_ => Random.Next()).Take(MaxFeatures)
+        int numFeatures = growing.Columns.Length;
+        var featureKeys = growing.FeatureKeys;
+        var featureOrder = growing.FeatureOrder;
+        for (int f = 0; f < numFeatures; f++)
+        {
+            featureKeys[f] = growing.Random.Next();
+            featureOrder[f] = f;
+        }
+
+        Array.Sort(featureOrder, (a, b) =>
+        {
+            int c = featureKeys[a].CompareTo(featureKeys[b]);
+            return c != 0 ? c : a.CompareTo(b);
+        });
+
+        // Precompute node-level survival counts/hazards ONCE for all candidate features at this node.
+        var nodeTimes = new double[n];
+        var nodeEvents = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int r = rows[i];
+            nodeTimes[i] = growing.Times[r];
+            nodeEvents[i] = growing.Events[r];
+        }
+
+        var nodeCtx = LogRankSplitRule.PrepareNode(nodeTimes, nodeEvents);
+        if (!nodeCtx.HasVariance)
+        {
+            MakeLeaf(growing, node, rows);
+            return null;
+        }
+
+        var valuesBuf = growing.ValuesBuf;
+        var orderBuf = growing.OrderBuf;
+        var bestOrderBuf = growing.BestOrderBuf;
+        var timesBuf = growing.TimesBuf;
+        var eventsBuf = growing.EventsBuf;
+
         LogRankSplit? best = null;
         int bestFeature = -1;
-        int[] bestOrder = rows;
-        foreach (int feature in features)
+        int takeFeatures = growing.MaxFeatures;
+        for (int fi = 0; fi < takeFeatures; fi++)
         {
+            int feature = featureOrder[fi];
             double[] column = growing.Columns[feature];
-            double[] values = Array.ConvertAll(rows, row => column[row]);
-            var order = (int[])rows.Clone();
-            Array.Sort(values, order);
-            var split = LogRankSplitRule.FindBest(values, Array.ConvertAll(order, row => growing.Times[row]),
-                Array.ConvertAll(order, row => growing.Events[row]), MinSamplesLeaf);
+            for (int i = 0; i < n; i++)
+            {
+                int r = rows[i];
+                valuesBuf[i] = column[r];
+                orderBuf[i] = r;
+            }
+
+            Array.Sort(valuesBuf, orderBuf, 0, n);
+            for (int i = 0; i < n; i++)
+            {
+                int r = orderBuf[i];
+                timesBuf[i] = growing.Times[r];
+                eventsBuf[i] = growing.Events[r];
+            }
+
+            var split = LogRankSplitRule.FindBest(nodeCtx, valuesBuf, timesBuf, eventsBuf, n, MinSamplesLeaf);
 
             // The first of equally good features wins; the share allows for rounding.
             if (split is LogRankSplit found && (best is not LogRankSplit current || found.Statistic > current.Statistic * (1 + 1e-10)))
             {
                 best = split;
                 bestFeature = feature;
-                bestOrder = order;
+                Array.Copy(orderBuf, bestOrderBuf, n);
             }
         }
 
@@ -370,8 +453,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 
         // The midpoint, halved before adding so that it stays in range. It can round to the value on the right, or be
         // unusable next to a missing or infinite one; the value on the left then separates the same rows.
-        T left = growing.Features[bestOrder[chosen.LeftCount - 1], bestFeature];
-        T right = growing.Features[bestOrder[chosen.LeftCount], bestFeature];
+        T left = growing.Features[bestOrderBuf[chosen.LeftCount - 1], bestFeature];
+        T right = growing.Features[bestOrderBuf[chosen.LeftCount], bestFeature];
         T two = NumOps.FromDouble(2.0);
         T threshold = NumOps.Add(NumOps.Divide(left, two), NumOps.Divide(right, two));
         if (!NumOps.GreaterThanOrEquals(threshold, left) || !NumOps.LessThan(threshold, right))
@@ -381,8 +464,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 
         var leftRows = new int[chosen.LeftCount];
         var rightRows = new int[n - chosen.LeftCount];
-        Array.Copy(bestOrder, leftRows, leftRows.Length);
-        Array.Copy(bestOrder, leftRows.Length, rightRows, 0, rightRows.Length);
+        Array.Copy(bestOrderBuf, leftRows, leftRows.Length);
+        Array.Copy(bestOrderBuf, leftRows.Length, rightRows, 0, rightRows.Length);
         node.IsLeaf = false;
         node.SplitFeature = bestFeature;
         node.SplitThreshold = threshold;
@@ -437,12 +520,42 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         if (growing.EventTimes.Length == 0) return;
 
         // The curves change only at the leaf's own event times.
-        double[] times = Array.ConvertAll(rows, row => growing.Times[row]);
-        int[] steps = rows.Where(row => growing.Events[row] != 0)
-            .Select(row => Array.BinarySearch(growing.EventTimes, growing.Times[row])).Distinct().OrderBy(step => step).ToArray();
-        var (hazard, survival) = SurvivalForestCurves.Leaf(times, Array.ConvertAll(rows, row => growing.Events[row]),
-            Array.ConvertAll(steps, step => growing.EventTimes[step]));
-        growing.StepTimes.AddRange(steps);
+        int n = rows.Length;
+        var times = new double[n];
+        var events = new int[n];
+        var stepsBuf = growing.LeafStepsBuf;
+        int stepCount = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int r = rows[i];
+            double t = growing.Times[r];
+            int ev = growing.Events[r];
+            times[i] = t;
+            events[i] = ev;
+            if (ev != 0)
+            {
+                stepsBuf[stepCount++] = Array.BinarySearch(growing.EventTimes, t);
+            }
+        }
+
+        int uniqueSteps = 0;
+        if (stepCount > 0)
+        {
+            Array.Sort(stepsBuf, 0, stepCount);
+            uniqueSteps = 1;
+            for (int i = 1; i < stepCount; i++)
+            {
+                if (stepsBuf[i] != stepsBuf[uniqueSteps - 1])
+                {
+                    stepsBuf[uniqueSteps++] = stepsBuf[i];
+                }
+            }
+        }
+
+        var leafEventTimes = new double[uniqueSteps];
+        for (int i = 0; i < uniqueSteps; i++) leafEventTimes[i] = growing.EventTimes[stepsBuf[i]];
+        var (hazard, survival) = SurvivalForestCurves.Leaf(times, events, leafEventTimes);
+        for (int i = 0; i < uniqueSteps; i++) growing.StepTimes.Add(stepsBuf[i]);
         growing.StepHazards.AddRange(hazard);
         growing.StepSurvival.AddRange(survival);
         growing.LeafStarts.Add(growing.StepTimes.Count);

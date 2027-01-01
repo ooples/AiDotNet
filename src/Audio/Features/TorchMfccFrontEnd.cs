@@ -69,6 +69,80 @@ internal sealed class TorchMfccFrontEnd<T>
 
         engine.STFT(x, _fftSize, _hopLength, _window, center: true, out var magnitude, out _);
         int bins = (_fftSize / 2) + 1, frames = magnitude.Length / bins;
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            var powerFast = new Tensor<T>(new[] { frames, bins });
+            if (typeof(T) == typeof(float))
+            {
+                var mSpan = ((Tensor<float>)(object)magnitude).Data.Span;
+                var pSpan = ((Tensor<float>)(object)powerFast).Data.Span;
+                for (int b = 0; b < bins; b++)
+                {
+                    int srcRow = b * frames;
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float v = mSpan[srcRow + f];
+                        pSpan[f * bins + b] = v * v;
+                    }
+                }
+            }
+            else
+            {
+                var mSpan = ((Tensor<double>)(object)magnitude).Data.Span;
+                var pSpan = ((Tensor<double>)(object)powerFast).Data.Span;
+                for (int b = 0; b < bins; b++)
+                {
+                    int srcRow = b * frames;
+                    for (int f = 0; f < frames; f++)
+                    {
+                        double v = mSpan[srcRow + f];
+                        pSpan[f * bins + b] = v * v;
+                    }
+                }
+            }
+
+            var melFast = engine.TensorMatMul(powerFast, _filterbank);
+            if (typeof(T) == typeof(float))
+            {
+                const float logGuardF = (float)LogGuard;
+                var melSpan = ((Tensor<float>)(object)melFast).Data.Span;
+                for (int i = 0; i < melSpan.Length; i++)
+                    melSpan[i] = (float)Math.Log(melSpan[i] + logGuardF);
+            }
+            else
+            {
+                var melSpan = ((Tensor<double>)(object)melFast).Data.Span;
+                for (int i = 0; i < melSpan.Length; i++)
+                    melSpan[i] = Math.Log(melSpan[i] + LogGuard);
+            }
+
+            var mfccFast = engine.TensorMatMul(melFast, _cosines);
+            var outFast = new Tensor<T>(new[] { 1, _coefficients, frames });
+            if (typeof(T) == typeof(float))
+            {
+                var sSpan = ((Tensor<float>)(object)mfccFast).Data.Span;
+                var dSpan = ((Tensor<float>)(object)outFast).Data.Span;
+                for (int c = 0; c < _coefficients; c++)
+                {
+                    int dstRow = c * frames;
+                    for (int f = 0; f < frames; f++)
+                        dSpan[dstRow + f] = sSpan[f * _coefficients + c];
+                }
+            }
+            else
+            {
+                var sSpan = ((Tensor<double>)(object)mfccFast).Data.Span;
+                var dSpan = ((Tensor<double>)(object)outFast).Data.Span;
+                for (int c = 0; c < _coefficients; c++)
+                {
+                    int dstRow = c * frames;
+                    for (int f = 0; f < frames; f++)
+                        dSpan[dstRow + f] = sSpan[f * _coefficients + c];
+                }
+            }
+            return outFast;
+        }
+
         var power = engine.TensorTranspose(engine.Reshape(engine.TensorMultiply(magnitude, magnitude), new[] { bins, frames }));
         var mel = engine.TensorLog(engine.TensorAddScalar(engine.TensorMatMul(power, _filterbank), NumOps.FromDouble(LogGuard)));
         return engine.Reshape(engine.TensorTranspose(engine.TensorMatMul(mel, _cosines)), new[] { 1, _coefficients, frames });

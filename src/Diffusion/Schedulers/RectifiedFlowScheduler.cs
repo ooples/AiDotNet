@@ -44,6 +44,6 @@ public sealed class RectifiedFlowScheduler<T> : NoiseSchedulerBase<T>
     {
         // Rectified flow: x_{t-dt} = x_t - dt * v(x_t, t), with dt the gap to the next scheduled time
         double dt = SchedulerTensorOps.FlowStepSize(Timesteps, timestep, TrainTimesteps, 1.0 / Math.Max(1, Timesteps.Length));
-        return Engine.Subtract(sample, Engine.Multiply(modelOutput, NumOps.FromDouble(dt)));
+        return SchedulerTensorOps.LinearCombine2(sample, NumOps.One, modelOutput, NumOps.FromDouble(-dt));
     }
 }

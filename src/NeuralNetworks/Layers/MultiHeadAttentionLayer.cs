@@ -1429,10 +1429,9 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         for (int i = 0; i < seqQ; i++)
         {
             int lastAllowed = Math.Min(keyOffset + i, seqKv - 1);
-            int rowBase = i * seqKv;
-            for (int j = 0; j <= lastAllowed; j++)
+            if (lastAllowed >= 0)
             {
-                plane[rowBase + j] = true;
+                plane.AsSpan(i * seqKv, lastAllowed + 1).Fill(true);
             }
         }
 
@@ -1503,19 +1502,17 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         {
             // Key j is in the future of query i when j > (seqKv - seqQ) + i.
             int keyOffset = seqKv - seqQ;
-            var maskValues = new double[seqQ * seqKv];
+            var negInf = NumOps.FromDouble(double.NegativeInfinity);
+            plane = new Tensor<T>([1, seqQ, seqKv]);
+            var planeSpan = plane.AsWritableSpan();
             for (int qi = 0; qi < seqQ; qi++)
             {
-                int lastAllowed = keyOffset + qi;
-                int rowStart = qi * seqKv;
-                for (int kj = lastAllowed + 1; kj < seqKv; kj++)
+                int firstMasked = Math.Max(0, keyOffset + qi + 1);
+                if (firstMasked < seqKv)
                 {
-                    if (kj >= 0)
-                        maskValues[rowStart + kj] = double.NegativeInfinity;
+                    planeSpan.Slice(qi * seqKv + firstMasked, seqKv - firstMasked).Fill(negInf);
                 }
             }
-
-            plane = new Tensor<double>(maskValues, [1, seqQ, seqKv]).Cast<T>();
             planes = 1;
         }
         else

@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.Metrics;
@@ -70,49 +73,85 @@ public static class RankingMetrics<T>
 
         int cutoff = (k <= 0 || k > n) ? n : k;
 
-        var engine = AiDotNetEngine.Current;
-        var relevance = trueRelevance.AsTensor();
-        var gain = useExponentialGain
-            ? engine.TensorAddScalar(engine.TensorExp2(relevance), NumOps.FromDouble(-1.0))
-            : relevance;
+        ref double predRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(predictedScores.AsSpan()));
+        ref double relRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(trueRelevance.AsSpan()));
 
-        // Discount 1 / log2(rank + 1) for ranks 1..cutoff and zero beyond the cutoff, plus its
-        // cumulative sum with a leading zero so any rank range sums by two lookups.
-        // Linspace needs two points, so a cutoff of 1 builds its single rank position (2) directly.
-        var rankPositions = cutoff == 1
-            ? Tensor<T>.CreateDefault(new[] { 1 }, NumOps.FromDouble(2.0))
-            : engine.TensorLinspace(NumOps.FromDouble(2.0), NumOps.FromDouble(cutoff + 1.0), cutoff);
-        var discounts = engine.TensorReciprocal(engine.TensorLog2(rankPositions));
-        if (cutoff < n)
+        var pool = ArrayPool<double>.Shared;
+        double[] gains = pool.Rent(n);
+        double[] idealGains = pool.Rent(n);
+        double[] scores = pool.Rent(n);
+        double[] cumDiscounts = pool.Rent(n + 1);
+        try
         {
-            discounts = engine.TensorConcatenate(new[] { discounts, Tensor<T>.CreateDefault(new[] { n - cutoff }, NumOps.Zero) }, 0);
+            for (int i = 0; i < n; i++)
+            {
+                double rVal = Unsafe.Add(ref relRef, i);
+                double g = useExponentialGain ? Math.Pow(2.0, rVal) - 1.0 : rVal;
+                gains[i] = g;
+                idealGains[i] = g;
+                scores[i] = Unsafe.Add(ref predRef, i);
+            }
+
+            double ln2 = Math.Log(2.0);
+            cumDiscounts[0] = 0.0;
+            double running = 0.0;
+            for (int r = 1; r <= cutoff; r++)
+            {
+                running += ln2 / Math.Log(r + 1.0);
+                cumDiscounts[r] = running;
+            }
+            for (int r = cutoff + 1; r <= n; r++)
+            {
+                cumDiscounts[r] = running;
+            }
+
+            // Ideal DCG: gains in descending order.
+            Array.Sort(idealGains, 0, n);
+            double idcg = 0.0;
+            for (int r = 0; r < cutoff; r++)
+            {
+                double disc = cumDiscounts[r + 1] - cumDiscounts[r];
+                idcg += idealGains[n - 1 - r] * disc;
+            }
+            if (idcg == 0.0) return NumOps.Zero;
+
+            // DCG with tied predicted scores averaged (scikit-learn ndcg_score ignore_ties=False).
+            Array.Sort(scores, gains, 0, n);
+            double dcg = 0.0;
+            int rankStart = 0;
+            int idx = n - 1;
+            while (idx >= 0)
+            {
+                double s = scores[idx];
+                double groupGainSum = gains[idx];
+                int count = 1;
+                idx--;
+                while (idx >= 0 && scores[idx] == s)
+                {
+                    groupGainSum += gains[idx];
+                    count++;
+                    idx--;
+                }
+
+                int rankEnd = rankStart + count;
+                double groupDiscount = cumDiscounts[rankEnd] - cumDiscounts[rankStart];
+                if (groupDiscount != 0.0)
+                {
+                    dcg += (groupGainSum / count) * groupDiscount;
+                }
+
+                rankStart = rankEnd;
+                if (rankStart >= cutoff) break;
+            }
+
+            return NumOps.FromDouble(dcg / idcg);
         }
-
-        var cumulativeDiscounts = engine.TensorConcatenate(
-            new[] { Tensor<T>.CreateDefault(new[] { 1 }, NumOps.Zero), engine.TensorCumSum(discounts, 0) }, 0);
-
-        // Ideal DCG: gains in descending order (tied relevances have equal gains, so order within ties is irrelevant).
-        var idealGains = engine.TensorSort(gain, -1, descending: true).Values;
-        T idcg = engine.TensorSum(engine.TensorMultiply(idealGains, discounts));
-        if (NumOps.Equals(idcg, NumOps.Zero)) return NumOps.Zero;
-
-        // DCG with tied predicted scores averaged, as scikit-learn's ndcg_score (ignore_ties=False):
-        // every tie group contributes mean(gain over the group) * sum(discounts over the ranks it spans).
-        var (_, inverse, counts) = engine.TensorUniqueWithInfo(predictedScores.AsTensor(), sorted: true, returnInverse: true, returnCounts: true);
-        if (inverse is null || counts is null)
-            throw new InvalidOperationException("Unique with inverse and counts returned no inverse or counts.");
-
-        // Unique values are ascending; ranks run in descending score order.
-        var countsDescending = engine.TensorFlip(counts, new[] { 0 });
-        var groupEnds = engine.TensorCumSum(countsDescending, 0);
-        var groupStarts = engine.TensorSubtract(groupEnds, countsDescending);
-        var groupDiscounts = engine.TensorFlip(
-            engine.TensorSubtract(engine.TensorGather(cumulativeDiscounts, groupEnds, 0), engine.TensorGather(cumulativeDiscounts, groupStarts, 0)),
-            new[] { 0 });
-
-        var groupMeanGains = engine.TensorDivide(engine.ScatterAdd(gain, inverse, 0, counts.Length), counts.Cast<T>());
-        T dcg = engine.TensorSum(engine.TensorMultiply(groupMeanGains, groupDiscounts));
-
-        return NumOps.Divide(dcg, idcg);
+        finally
+        {
+            pool.Return(gains);
+            pool.Return(idealGains);
+            pool.Return(scores);
+            pool.Return(cumDiscounts);
+        }
     }
 }

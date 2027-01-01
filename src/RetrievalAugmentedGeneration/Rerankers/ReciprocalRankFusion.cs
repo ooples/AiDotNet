@@ -42,16 +42,16 @@ namespace AiDotNet.RetrievalAugmentedGeneration.RerankingStrategies
         {
             var (index, scores) = ReciprocalRankScores(new[] { documents });
 
-            var reranked = documents
-                .OrderByDescending(d => scores[index[d.Id]])
-                .ToList();
-
-            foreach (var doc in reranked)
+            var reranked = new List<Document<T>>(documents.Count);
+            for (int i = 0; i < documents.Count; i++)
             {
+                var doc = documents[i];
                 doc.RelevanceScore = scores[index[doc.Id]];
                 doc.HasRelevanceScore = true;
+                reranked.Add(doc);
             }
 
+            reranked.Sort((a, b) => Comparer<T>.Default.Compare(b.RelevanceScore, a.RelevanceScore));
             return reranked;
         }
 
@@ -61,44 +61,63 @@ namespace AiDotNet.RetrievalAugmentedGeneration.RerankingStrategies
         /// <param name="rankingLists">Multiple lists of ranked documents.</param>
         /// <param name="topK">The number of top documents to return.</param>
         /// <returns>A fused and reranked list of documents.</returns>
+        [AiDotNet.Attributes.ScalarKernel("Single-pass RRF score accumulation and conversion to T")]
         public List<Document<T>> FuseRankings(List<List<Document<T>>> rankingLists, int topK)
         {
             if (rankingLists == null || rankingLists.Count == 0)
                 throw new ArgumentException("Ranking lists cannot be null or empty", nameof(rankingLists));
             if (topK <= 0) throw new ArgumentOutOfRangeException(nameof(topK));
 
-            var allDocs = new Dictionary<string, Document<T>>();
-            foreach (var doc in rankingLists.SelectMany(list => list))
+            var index = new Dictionary<string, int>(StringComparer.Ordinal);
+            var uniqueDocs = new List<Document<T>>();
+            var scoreAccum = new List<double>();
+            double kDouble = _k;
+
+            for (int l = 0; l < rankingLists.Count; l++)
             {
-                if (!allDocs.ContainsKey(doc.Id))
-                    allDocs[doc.Id] = doc;
+                var rankingList = rankingLists[l];
+                for (int rank = 0; rank < rankingList.Count; rank++)
+                {
+                    var doc = rankingList[rank];
+                    if (!index.TryGetValue(doc.Id, out var position))
+                    {
+                        position = uniqueDocs.Count;
+                        index[doc.Id] = position;
+                        uniqueDocs.Add(doc);
+                        scoreAccum.Add(0.0);
+                    }
+
+                    scoreAccum[position] += 1.0 / (kDouble + rank + 1);
+                }
             }
 
-            var (index, scores) = ReciprocalRankScores(rankingLists);
-
-            var reranked = allDocs.Values
-                .OrderByDescending(d => scores[index[d.Id]])
-                .Take(topK)
-                .ToList();
-
-            foreach (var doc in reranked)
+            for (int i = 0; i < uniqueDocs.Count; i++)
             {
-                doc.RelevanceScore = scores[index[doc.Id]];
-                doc.HasRelevanceScore = true;
+                uniqueDocs[i].RelevanceScore = NumOps.FromDouble(scoreAccum[i]);
+                uniqueDocs[i].HasRelevanceScore = true;
             }
 
-            return reranked;
+            uniqueDocs.Sort((a, b) => Comparer<T>.Default.Compare(b.RelevanceScore, a.RelevanceScore));
+
+            if (uniqueDocs.Count > topK)
+            {
+                uniqueDocs.RemoveRange(topK, uniqueDocs.Count - topK);
+            }
+
+            return uniqueDocs;
         }
 
         /// <summary>
         /// RRF(d) = Σ_lists 1 / (k + r(d)) with r the 1-based rank (Cormack, Clarke and Buettcher 2009).
         /// </summary>
         /// <returns>Each document id's position in the score array, and the fused scores.</returns>
+        [AiDotNet.Attributes.ScalarKernel("Single-pass RRF score accumulation and conversion to T")]
         private (Dictionary<string, int> Index, T[] Scores) ReciprocalRankScores(IEnumerable<IList<Document<T>>> rankingLists)
         {
-            var index = new Dictionary<string, int>();
-            var occurrences = new List<int>();
-            var ranks = new List<int>();
+            var index = new Dictionary<string, int>(StringComparer.Ordinal);
+            var scoreAccum = new List<double>();
+            double kDouble = _k;
+
             foreach (var rankingList in rankingLists)
             {
                 for (int rank = 0; rank < rankingList.Count; rank++)
@@ -106,24 +125,26 @@ namespace AiDotNet.RetrievalAugmentedGeneration.RerankingStrategies
                     var id = rankingList[rank].Id;
                     if (!index.TryGetValue(id, out var position))
                     {
-                        position = index.Count;
+                        position = scoreAccum.Count;
                         index[id] = position;
+                        scoreAccum.Add(0.0);
                     }
 
-                    occurrences.Add(position);
-                    ranks.Add(rank + 1);
+                    scoreAccum[position] += 1.0 / (kDouble + rank + 1);
                 }
             }
 
-            int m = ranks.Count;
-            if (m == 0)
+            int uniqueCount = scoreAccum.Count;
+            if (uniqueCount == 0)
                 return (index, Array.Empty<T>());
 
-            var denominators = Engine.TensorAddScalar(new Tensor<int>(ranks.ToArray(), [m]).Cast<T>(), NumOps.FromDouble(_k));
-            var contributions = Engine.TensorDivide(Tensor<T>.CreateDefault([m], NumOps.One), denominators);
-            // Segmented sum per document: linear in the occurrences, no [occurrences x documents] membership matrix.
-            var totals = Engine.ScatterAdd(contributions, new Tensor<int>(occurrences.ToArray(), [m]), 0, index.Count);
-            return (index, totals.ToArray());
+            var result = new T[uniqueCount];
+            for (int i = 0; i < uniqueCount; i++)
+            {
+                result[i] = NumOps.FromDouble(scoreAccum[i]);
+            }
+
+            return (index, result);
         }
     }
 }

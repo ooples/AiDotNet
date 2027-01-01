@@ -3161,15 +3161,66 @@ public static class StatisticsHelper<T>
     /// are related to each other.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("SIMD fast-path for double/float; generic fallback for custom numeric types")]
     public static T CalculatePearsonCorrelation(Vector<T> x, Vector<T> y)
     {
-        var n = _numOps.FromDouble(x.Length);
+        int len = x.Length;
+        if (Engine is CpuEngine && len == y.Length && len > 0)
+        {
+            var xSpan = x.AsSpan();
+            var ySpan = y.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                var (sx, sy, sxy, sx2, sy2) = SimdPearsonSumsDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan)),
+                    len);
+                double nd = len;
+                double num = nd * sxy - sx * sy;
+                double denX = Math.Sqrt(nd * sx2 - sx * sx);
+                double denY = Math.Sqrt(nd * sy2 - sy * sy);
+                double res = num / (denX * denY);
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var (sx, sy, sxy, sx2, sy2) = SimdPearsonSumsFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan)),
+                    len);
+                float nf = len;
+                float num = nf * sxy - sx * sy;
+                float denX = (float)Math.Sqrt(nf * sx2 - sx * sx);
+                float denY = (float)Math.Sqrt(nf * sy2 - sy * sy);
+                float res = num / (denX * denY);
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
 
-        var sumX = x.Aggregate(_numOps.Zero, _numOps.Add);
-        var sumY = y.Aggregate(_numOps.Zero, _numOps.Add);
-        var sumXY = x.Zip(y, _numOps.Multiply).Aggregate(_numOps.Zero, _numOps.Add);
-        var sumXSquare = x.Select(_numOps.Square).Aggregate(_numOps.Zero, _numOps.Add);
-        var sumYSquare = y.Select(_numOps.Square).Aggregate(_numOps.Zero, _numOps.Add);
+        var n = _numOps.FromDouble(len);
+        T sumX = _numOps.Zero;
+        T sumY = _numOps.Zero;
+        T sumXY = _numOps.Zero;
+        T sumXSquare = _numOps.Zero;
+        T sumYSquare = _numOps.Zero;
+        int paired = Math.Min(len, y.Length);
+
+        for (int i = 0; i < len; i++)
+        {
+            T xi = x[i];
+            sumX = _numOps.Add(sumX, xi);
+            sumXSquare = _numOps.Add(sumXSquare, _numOps.Square(xi));
+        }
+        for (int i = 0; i < y.Length; i++)
+        {
+            T yi = y[i];
+            sumY = _numOps.Add(sumY, yi);
+            sumYSquare = _numOps.Add(sumYSquare, _numOps.Square(yi));
+        }
+        for (int i = 0; i < paired; i++)
+        {
+            sumXY = _numOps.Add(sumXY, _numOps.Multiply(x[i], y[i]));
+        }
 
         var numerator = _numOps.Subtract(_numOps.Multiply(n, sumXY), _numOps.Multiply(sumX, sumY));
         var denominatorX = _numOps.Sqrt(_numOps.Subtract(_numOps.Multiply(n, sumXSquare), _numOps.Square(sumX)));
@@ -3780,10 +3831,50 @@ public static class StatisticsHelper<T>
     /// contains outliers.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("SIMD fast-path for double/float; generic fallback for custom numeric types")]
     public static T CalculateMedianAbsoluteError(Vector<T> actual, Vector<T> predicted)
     {
-        var absoluteErrors = actual.Subtract(predicted).Select(_numOps.Abs).OrderBy(x => x).ToArray();
-        int n = absoluteErrors.Length;
+        int n = actual.Length;
+        if (Engine is CpuEngine && n == predicted.Length && n > 0)
+        {
+            var aSpan = actual.AsSpan();
+            var pSpan = predicted.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                var absErrors = new double[n];
+                SimdAbsDiffDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                    ref absErrors[0],
+                    n);
+                Array.Sort(absErrors);
+                double med = (n & 1) == 0
+                    ? (absErrors[(n >> 1) - 1] + absErrors[n >> 1]) * 0.5
+                    : absErrors[n >> 1];
+                return Unsafe.As<double, T>(ref med);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var absErrors = new float[n];
+                SimdAbsDiffFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                    ref absErrors[0],
+                    n);
+                Array.Sort(absErrors);
+                float med = (n & 1) == 0
+                    ? (absErrors[(n >> 1) - 1] + absErrors[n >> 1]) * 0.5f
+                    : absErrors[n >> 1];
+                return Unsafe.As<float, T>(ref med);
+            }
+        }
+
+        var absoluteErrors = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            absoluteErrors[i] = _numOps.Abs(_numOps.Subtract(actual[i], predicted[i]));
+        }
+        Array.Sort(absoluteErrors);
 
         return n % 2 == 0
             ? _numOps.Divide(_numOps.Add(absoluteErrors[n / 2 - 1], absoluteErrors[n / 2]), _numOps.FromDouble(2))
@@ -3808,9 +3899,45 @@ public static class StatisticsHelper<T>
     /// of your problem.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("SIMD fast-path for double/float; generic fallback for custom numeric types")]
     public static T CalculateMaxError(Vector<T> actual, Vector<T> predicted)
     {
-        return actual.Subtract(predicted).Select(_numOps.Abs).Max();
+        int n = actual.Length;
+        if (Engine is CpuEngine && n == predicted.Length && n > 0)
+        {
+            var aSpan = actual.AsSpan();
+            var pSpan = predicted.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                double maxErr = SimdMaxAbsDiffDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                    n);
+                return Unsafe.As<double, T>(ref maxErr);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float maxErr = SimdMaxAbsDiffFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                    n);
+                return Unsafe.As<float, T>(ref maxErr);
+            }
+        }
+
+        if (n == 0)
+            throw new InvalidOperationException("Sequence contains no elements.");
+
+        T max = _numOps.Abs(_numOps.Subtract(actual[0], predicted[0]));
+        for (int i = 1; i < n; i++)
+        {
+            T err = _numOps.Abs(_numOps.Subtract(actual[i], predicted[i]));
+            if (_numOps.GreaterThan(err, max))
+            {
+                max = err;
+            }
+        }
+        return max;
     }
 
     /// <summary>
@@ -5462,44 +5589,63 @@ public static class StatisticsHelper<T>
     /// is rare but important to identify correctly.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Sorted-order trapezoid accumulation requires sequential state")]
     public static T CalculatePrecisionRecallAUC(Vector<T> actual, Vector<T> predicted)
     {
         if (actual.Length != predicted.Length)
             throw new ArgumentException("Actual and predicted vectors must have the same length.");
 
-        var sortedPairs = actual.Zip(predicted, (a, p) => new { Actual = a, Predicted = p })
-                                .OrderByDescending(pair => pair.Predicted)
-                                .ToList();
+        int n = actual.Length;
+        if (n == 0)
+            return _numOps.Zero;
 
-        T totalPositives = _numOps.FromDouble(actual.Where(a => _numOps.GreaterThan(a, _numOps.Zero)).Length);
-        T totalNegatives = _numOps.Subtract(_numOps.FromDouble(actual.Length), totalPositives);
+        int totalPositives = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (_numOps.GreaterThan(actual[i], _numOps.Zero))
+                totalPositives++;
+        }
 
-        if (_numOps.Equals(totalPositives, _numOps.Zero) || _numOps.Equals(totalNegatives, _numOps.Zero))
+        if (totalPositives == 0 || totalPositives == n)
         {
             // Return 0 for regression data or data without both classes
             // AUC is a classification metric and is not meaningful for regression
             return _numOps.Zero;
         }
 
-        // Walking the predictions from highest to lowest: tp and fp counts after each step give
-        // recall = tp / P and precision = tp / (tp + fp); the area is the trapezoid sum over the steps,
-        // starting from (recall 0, precision 1).
-        int n = sortedPairs.Count;
-        var isPositive = Engine.TensorGreaterThan(AsTensor(sortedPairs.Select(pair => pair.Actual)), _numOps.Zero);
-        // Running counts in int and their ratios in double: a 0/1 running sum in a narrow T such as Half
-        // stops growing at 2048.
-        var truePositives = Engine.TensorCumSum(isPositive.Cast<int>(), 0).Cast<double>();
-        var seen = Engine.TensorArange<double>(1, n + 1, 1);
-        var recall = Engine.TensorDivideScalar(truePositives, (double)Engine.TensorCountNonzero(isPositive)).Cast<T>();
-        var precision = Engine.TensorDivide(truePositives, seen).Cast<T>();
+        var keys = new T[n];
+        var vals = new T[n];
+        predicted.AsSpan().CopyTo(keys);
+        actual.AsSpan().CopyTo(vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
+        {
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
 
-        var prevRecall = Engine.TensorConcatenate(new[] { Tensor<T>.FromScalar(_numOps.Zero).Reshape(new[] { 1 }), Engine.TensorNarrow(recall, 0, 0, n - 1) }, 0);
-        var prevPrecision = Engine.TensorConcatenate(new[] { Tensor<T>.FromScalar(_numOps.One).Reshape(new[] { 1 }), Engine.TensorNarrow(precision, 0, 0, n - 1) }, 0);
-        var deltaRecall = Engine.TensorSubtract(recall, prevRecall);
-        var avgPrecision = Engine.TensorDivideScalar(Engine.TensorAdd(precision, prevPrecision), _numOps.FromDouble(2.0));
-        T auc = Engine.TensorSum(Engine.TensorMultiply(deltaRecall, avgPrecision));
+        // Walk from highest predicted score to lowest; accumulate trapezoid area in double
+        // starting from (recall = 0, precision = 1).
+        double invPositives = 1.0 / totalPositives;
+        double prevRecall = 0.0;
+        double prevPrecision = 1.0;
+        double auc = 0.0;
+        int tp = 0;
 
-        return auc;
+        for (int i = 0, seen = 1; i < n; i++, seen++)
+        {
+            if (_numOps.GreaterThan(vals[order[i]], _numOps.Zero))
+                tp++;
+
+            double recall = tp * invPositives;
+            double precision = (double)tp / seen;
+            auc += (recall - prevRecall) * 0.5 * (precision + prevPrecision);
+            prevRecall = recall;
+            prevPrecision = precision;
+        }
+
+        return _numOps.FromDouble(auc);
     }
 
     /// <summary>
@@ -5806,10 +5952,10 @@ public static class StatisticsHelper<T>
         if (x.Length != y.Length)
             throw new ArgumentException("Vectors must have the same length");
 
-        var xRanks = CalculateRanks(x.ToList());
-        var yRanks = CalculateRanks(y.ToList());
+        var xRanks = CalculateRanksVector(x);
+        var yRanks = CalculateRanksVector(y);
 
-        return CalculatePearsonCorrelationCoefficient(new Vector<T>(xRanks), new Vector<T>(yRanks));
+        return CalculatePearsonCorrelationCoefficient(xRanks, yRanks);
     }
 
     /// <summary>
@@ -5929,27 +6075,62 @@ public static class StatisticsHelper<T>
     /// focus on the relative ordering of values rather than their exact magnitudes.
     /// </para>
     /// </remarks>
-    private static List<T> CalculateRanks(IEnumerable<T> values)
+    [AiDotNet.Attributes.ScalarKernel("Tie-group rank averaging requires sequential scan over sorted values")]
+    private static Vector<T> CalculateRanksVector(Vector<T> values)
     {
-        var sortedValues = values.Select((value, index) => new { Value = value, Index = index })
-                                 .OrderBy(x => x.Value)
-                                 .ToList();
+        int n = values.Length;
+        if (n == 0)
+            return new Vector<T>(0);
 
-        var ranks = new List<T>(new T[sortedValues.Count]);
+        var sortedValues = new T[n];
+        values.AsSpan().CopyTo(sortedValues);
+        var indices = new int[n];
+        for (int i = 0; i < n; i++)
+            indices[i] = i;
 
-        for (int i = 0; i < sortedValues.Count; i++)
+        Array.Sort(sortedValues, indices);
+
+        var ranks = new T[n];
+        T two = _numOps.FromDouble(2);
+        for (int i = 0; i < n; i++)
         {
             int start = i;
-            while (i < sortedValues.Count - 1 && _numOps.Equals(sortedValues[i].Value, sortedValues[i + 1].Value))
+            while (i < n - 1 && _numOps.Equals(sortedValues[i], sortedValues[i + 1]))
                 i++;
 
-            T rank = _numOps.Divide(_numOps.FromDouble(start + i + 2), _numOps.FromDouble(2));
-
+            T rank = _numOps.Divide(_numOps.FromDouble(start + i + 2), two);
             for (int j = start; j <= i; j++)
-                ranks[sortedValues[j].Index] = rank;
+                ranks[indices[j]] = rank;
         }
 
-        return ranks;
+        return new Vector<T>(ranks);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Tie-group rank averaging requires sequential scan over sorted values")]
+    private static List<T> CalculateRanks(IEnumerable<T> values)
+    {
+        T[] sortedValues = values is T[] arr ? (T[])arr.Clone() : values.ToArray();
+        int n = sortedValues.Length;
+        var indices = new int[n];
+        for (int i = 0; i < n; i++)
+            indices[i] = i;
+
+        Array.Sort(sortedValues, indices);
+
+        var ranks = new T[n];
+        T two = _numOps.FromDouble(2);
+        for (int i = 0; i < n; i++)
+        {
+            int start = i;
+            while (i < n - 1 && _numOps.Equals(sortedValues[i], sortedValues[i + 1]))
+                i++;
+
+            T rank = _numOps.Divide(_numOps.FromDouble(start + i + 2), two);
+            for (int j = start; j <= i; j++)
+                ranks[indices[j]] = rank;
+        }
+
+        return new List<T>(ranks);
     }
 
     /// <summary>
@@ -6152,6 +6333,29 @@ public static class StatisticsHelper<T>
     {
         if (v1.Length != v2.Length)
             throw new ArgumentException("Vectors must have the same length");
+
+        int n = v1.Length;
+        if (Engine is CpuEngine && n > 0)
+        {
+            var s1 = v1.AsSpan();
+            var s2 = v2.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                double res = SimdCosineSimilarityDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(s1)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(s2)),
+                    n);
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float res = SimdCosineSimilarityFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(s1)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(s2)),
+                    n);
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
 
         // Use SIMD-optimized path through IVectorizedOperations (6-16x faster for float/double)
         return _numOps.CosineSimilarity(v1.ToArray(), v2.ToArray());
@@ -6367,57 +6571,63 @@ public static class StatisticsHelper<T>
     /// estimate probabilities.
     /// </para>
     /// </remarks>
+    private readonly struct ValueKey : IEquatable<ValueKey>
+    {
+        public readonly T Value;
+        public ValueKey(T value) => Value = value;
+        public bool Equals(ValueKey other) => EqualityComparer<T>.Default.Equals(Value, other.Value);
+        public override bool Equals(object? obj) => obj is ValueKey other && Equals(other);
+        public override int GetHashCode() => Value is null ? 0 : EqualityComparer<T>.Default.GetHashCode(Value);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Discrete frequency counting via hash table")]
     public static T CalculateMutualInformation(Vector<T> x, Vector<T> y)
     {
         if (x.Length != y.Length)
             throw new ArgumentException("Vectors must have the same length");
 
         int n = x.Length;
-        var jointCounts = new Dictionary<string, int>();
-        var xCounts = new Dictionary<string, int>();
-        var yCounts = new Dictionary<string, int>();
+        if (n == 0)
+            return _numOps.Zero;
 
-        // Count occurrences
+        var xSpan = x.AsSpan();
+        var ySpan = y.AsSpan();
+        var jointCounts = new Dictionary<(ValueKey, ValueKey), int>();
+        var xCounts = new Dictionary<ValueKey, int>();
+        var yCounts = new Dictionary<ValueKey, int>();
+
+        // Count occurrences without string formatting allocations
         for (int i = 0; i < n; i++)
         {
-            var xKey = x[i]?.ToString() ?? string.Empty;
-            var yKey = y[i]?.ToString() ?? string.Empty;
-            string jointKey = $"{xKey},{yKey}";
+            var xi = new ValueKey(xSpan[i]);
+            var yi = new ValueKey(ySpan[i]);
+            var jointKey = (xi, yi);
 
-            if (!jointCounts.ContainsKey(jointKey))
-                jointCounts[jointKey] = 0;
-            jointCounts[jointKey]++;
-
-            if (!xCounts.ContainsKey(xKey))
-                xCounts[xKey] = 0;
-            xCounts[xKey]++;
-
-            if (!yCounts.ContainsKey(yKey))
-                yCounts[yKey] = 0;
-            yCounts[yKey]++;
+            jointCounts[jointKey] = jointCounts.TryGetValue(jointKey, out int jc) ? jc + 1 : 1;
+            xCounts[xi] = xCounts.TryGetValue(xi, out int xc) ? xc + 1 : 1;
+            yCounts[yi] = yCounts.TryGetValue(yi, out int yc) ? yc + 1 : 1;
         }
 
-        T mi = _numOps.Zero;
-        T nDouble = _numOps.FromDouble(n);
+        double mi = 0.0;
+        double invN = 1.0 / n;
 
         foreach (var jointEntry in jointCounts)
         {
-            string[] keys = jointEntry.Key.Split(',');
-            string xKey = keys[0];
-            string yKey = keys[1];
+            int jc = jointEntry.Value;
+            int xc = xCounts[jointEntry.Key.Item1];
+            int yc = yCounts[jointEntry.Key.Item2];
 
-            T pxy = _numOps.Divide(_numOps.FromDouble(jointEntry.Value), nDouble);
-            T px = _numOps.Divide(_numOps.FromDouble(xCounts[xKey]), nDouble);
-            T py = _numOps.Divide(_numOps.FromDouble(yCounts[yKey]), nDouble);
+            double pxy = jc * invN;
+            double px = xc * invN;
+            double py = yc * invN;
 
-            if (!_numOps.Equals(pxy, _numOps.Zero) && !_numOps.Equals(px, _numOps.Zero) && !_numOps.Equals(py, _numOps.Zero))
+            if (pxy > 0.0 && px > 0.0 && py > 0.0)
             {
-                T term = _numOps.Multiply(pxy, _numOps.Log(_numOps.Divide(pxy, _numOps.Multiply(px, py))));
-                mi = _numOps.Add(mi, term);
+                mi += pxy * Math.Log(pxy / (px * py));
             }
         }
 
-        return mi;
+        return _numOps.FromDouble(mi);
     }
 
     /// <summary>
@@ -6496,22 +6706,30 @@ public static class StatisticsHelper<T>
     /// information-theoretic measures like mutual information and variation of information.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Discrete frequency counting via hash table")]
     private static T CalculateEntropy(Vector<T> x)
     {
         int n = x.Length;
-        T nInverse = _numOps.Divide(_numOps.One, _numOps.FromDouble(n));
-
-        // Probability of each distinct value (grouped by its string form, first-occurrence order).
-        var counts = x.GroupBy(xi => xi?.ToString() ?? string.Empty)
-                      .Select(group => (T)_numOps.FromDouble(group.Count()))
-                      .ToList();
-        if (counts.Count == 0)
-        {
+        if (n == 0)
             return _numOps.Zero;
+
+        var xSpan = x.AsSpan();
+        var counts = new Dictionary<ValueKey, int>();
+        for (int i = 0; i < n; i++)
+        {
+            var xi = new ValueKey(xSpan[i]);
+            counts[xi] = counts.TryGetValue(xi, out int c) ? c + 1 : 1;
         }
 
-        var prob = Engine.TensorMultiplyScalar(AsTensor(counts), nInverse);
-        return _numOps.Negate(Engine.TensorSum(Engine.TensorMultiply(prob, Engine.TensorLog(prob))));
+        double invN = 1.0 / n;
+        double entropy = 0.0;
+        foreach (int count in counts.Values)
+        {
+            double p = count * invN;
+            entropy -= p * Math.Log(p);
+        }
+
+        return _numOps.FromDouble(entropy);
     }
 
     /// <summary>
@@ -7085,29 +7303,38 @@ public static class StatisticsHelper<T>
     /// higher in the ranking.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Sorted-order ranking accumulation requires sequential state")]
     public static T CalculateMeanAveragePrecision(Vector<T> actual, Vector<T> predicted, int k)
     {
-        var sortedPairs = actual.Zip(predicted, (a, p) => (Actual: a, Predicted: p))
-                                .OrderByDescending(pair => pair.Predicted)
-                                .Take(k)
-                                .ToList();
+        int n = Math.Min(actual.Length, predicted.Length);
+        int topK = Math.Min(k, n);
+        if (topK <= 0)
+            return _numOps.Divide(_numOps.Zero, _numOps.Zero);
 
-        T sum = _numOps.Zero;
-        T relevantCount = _numOps.Zero;
-
-        if (sortedPairs.Count > 0)
+        var keys = new T[n];
+        var vals = new T[n];
+        predicted.AsSpan().Slice(0, n).CopyTo(keys);
+        actual.AsSpan().Slice(0, n).CopyTo(vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
         {
-            // Precision at each relevant rank: (relevant items so far) / (rank + 1).
-            var relevant = Engine.TensorGreaterThan(AsTensor(sortedPairs.Select(pair => pair.Actual)), _numOps.Zero);
-            // Running count in int and ratio in double: a 0/1 running sum or a rank in a narrow T such as
-            // Half stops being exact at 2048.
-            var precisionAtRank = Engine.TensorDivide(Engine.TensorCumSum(relevant.Cast<int>(), 0).Cast<double>(),
-                Engine.TensorArange<double>(1, sortedPairs.Count + 1, 1)).Cast<T>();
-            sum = Engine.TensorSum(Engine.TensorMultiply(relevant, precisionAtRank));
-            relevantCount = Count(relevant);
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
+
+        double sum = 0.0;
+        int relevantCount = 0;
+        for (int i = 0, rank = 1; i < topK; i++, rank++)
+        {
+            if (_numOps.GreaterThan(vals[order[i]], _numOps.Zero))
+            {
+                relevantCount++;
+                sum += (double)relevantCount / rank;
+            }
         }
 
-        return _numOps.Divide(sum, relevantCount);
+        return _numOps.Divide(_numOps.FromDouble(sum), _numOps.FromDouble(relevantCount));
     }
 
     /// <summary>
@@ -7131,26 +7358,44 @@ public static class StatisticsHelper<T>
     /// position of relevant items.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Sorted-order ranking accumulation requires sequential state")]
     public static T CalculateNDCG(Vector<T> actual, Vector<T> predicted, int k)
     {
-        var sortedPairs = actual.Zip(predicted, (a, p) => (Actual: a, Predicted: p))
-                                .OrderByDescending(pair => pair.Predicted)
-                                .Take(k)
-                                .ToList();
+        int n = Math.Min(actual.Length, predicted.Length);
+        int topK = Math.Min(k, n);
+        if (topK <= 0)
+            return _numOps.Divide(_numOps.Zero, _numOps.Zero);
 
-        T dcg = _numOps.Zero;
-        T idcg = _numOps.Zero;
-
-        if (sortedPairs.Count > 0)
+        var keys = new T[n];
+        var vals = new T[n];
+        predicted.AsSpan().Slice(0, n).CopyTo(keys);
+        actual.AsSpan().Slice(0, n).CopyTo(vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
         {
-            var discounts = RankDiscounts(sortedPairs.Count);
-            dcg = Engine.TensorSum(Engine.TensorMultiply(AsTensor(sortedPairs.Select(pair => pair.Actual)), discounts));
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
 
-            var idealOrder = sortedPairs.OrderByDescending(pair => pair.Actual).Select(pair => pair.Actual);
-            idcg = Engine.TensorSum(Engine.TensorMultiply(AsTensor(idealOrder), discounts));
+        var topActual = new double[topK];
+        double dcg = 0.0;
+        double invLog2 = 1.0 / Math.Log(2.0);
+        for (int i = 0; i < topK; i++)
+        {
+            double rel = _numOps.ToDouble(vals[order[i]]);
+            topActual[i] = rel;
+            dcg += rel / (Math.Log(i + 2.0) * invLog2);
         }
 
-        return _numOps.Divide(dcg, idcg);
+        Array.Sort(topActual);
+        double idcg = 0.0;
+        for (int i = 0, idx = topK - 1; i < topK; i++, idx--)
+        {
+            idcg += topActual[idx] / (Math.Log(i + 2.0) * invLog2);
+        }
+
+        return _numOps.Divide(_numOps.FromDouble(dcg), _numOps.FromDouble(idcg));
     }
 
     /// <summary>
@@ -7173,23 +7418,31 @@ public static class StatisticsHelper<T>
     /// satisfy the user's information need.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Sorted-order first-relevant-rank scan")]
     public static T CalculateMeanReciprocalRank(Vector<T> actual, Vector<T> predicted)
     {
-        var sortedPairs = actual.Zip(predicted, (a, p) => (Actual: a, Predicted: p))
-                                .OrderByDescending(pair => pair.Predicted)
-                                .ToList();
-
-        if (sortedPairs.Count == 0)
-        {
+        int n = Math.Min(actual.Length, predicted.Length);
+        if (n == 0)
             return _numOps.Zero;
-        }
 
-        // First relevant rank (TensorNonzero lists coordinates in row-major order).
-        var relevantRanks = Engine.TensorNonzero(
-            Engine.TensorGreaterThan(AsTensor(sortedPairs.Select(pair => pair.Actual)), _numOps.Zero));
-        if (relevantRanks.Shape[0] > 0)
+        var keys = new T[n];
+        var vals = new T[n];
+        predicted.AsSpan().Slice(0, n).CopyTo(keys);
+        actual.AsSpan().Slice(0, n).CopyTo(vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
         {
-            return _numOps.Divide(_numOps.One, _numOps.FromDouble(relevantRanks.GetFlat(0) + 1));
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
+
+        for (int i = 0, rank = 1; i < n; i++, rank++)
+        {
+            if (_numOps.GreaterThan(vals[order[i]], _numOps.Zero))
+            {
+                return _numOps.Divide(_numOps.One, _numOps.FromDouble(rank));
+            }
         }
 
         return _numOps.Zero;
@@ -8085,6 +8338,258 @@ public static class StatisticsHelper<T>
         long fp = predPos - tp;
         long tn = n - actPos - fp;
         return (tp, tn, fp, fn);
+    }
+
+    private static (double SumX, double SumY, double SumXY, double SumX2, double SumY2) SimdPearsonSumsDouble(ref double x, ref double y, int n)
+    {
+        double sx = 0.0, sy = 0.0, sxy = 0.0, sx2 = 0.0, sy2 = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vSx = System.Numerics.Vector<double>.Zero;
+            var vSy = System.Numerics.Vector<double>.Zero;
+            var vSxy = System.Numerics.Vector<double>.Zero;
+            var vSx2 = System.Numerics.Vector<double>.Zero;
+            var vSy2 = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var vx = LoadVecDouble(ref x, i);
+                var vy = LoadVecDouble(ref y, i);
+                vSx += vx;
+                vSy += vy;
+                vSxy += vx * vy;
+                vSx2 += vx * vx;
+                vSy2 += vy * vy;
+            }
+            var ones = System.Numerics.Vector<double>.One;
+            sx = SimdVector.Dot(vSx, ones);
+            sy = SimdVector.Dot(vSy, ones);
+            sxy = SimdVector.Dot(vSxy, ones);
+            sx2 = SimdVector.Dot(vSx2, ones);
+            sy2 = SimdVector.Dot(vSy2, ones);
+        }
+        for (; i < n; i++)
+        {
+            double xi = Unsafe.Add(ref x, i);
+            double yi = Unsafe.Add(ref y, i);
+            sx += xi;
+            sy += yi;
+            sxy += xi * yi;
+            sx2 += xi * xi;
+            sy2 += yi * yi;
+        }
+        return (sx, sy, sxy, sx2, sy2);
+    }
+
+    private static (float SumX, float SumY, float SumXY, float SumX2, float SumY2) SimdPearsonSumsFloat(ref float x, ref float y, int n)
+    {
+        float sx = 0f, sy = 0f, sxy = 0f, sx2 = 0f, sy2 = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vSx = System.Numerics.Vector<float>.Zero;
+            var vSy = System.Numerics.Vector<float>.Zero;
+            var vSxy = System.Numerics.Vector<float>.Zero;
+            var vSx2 = System.Numerics.Vector<float>.Zero;
+            var vSy2 = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var vx = LoadVecFloat(ref x, i);
+                var vy = LoadVecFloat(ref y, i);
+                vSx += vx;
+                vSy += vy;
+                vSxy += vx * vy;
+                vSx2 += vx * vx;
+                vSy2 += vy * vy;
+            }
+            var ones = System.Numerics.Vector<float>.One;
+            sx = SimdVector.Dot(vSx, ones);
+            sy = SimdVector.Dot(vSy, ones);
+            sxy = SimdVector.Dot(vSxy, ones);
+            sx2 = SimdVector.Dot(vSx2, ones);
+            sy2 = SimdVector.Dot(vSy2, ones);
+        }
+        for (; i < n; i++)
+        {
+            float xi = Unsafe.Add(ref x, i);
+            float yi = Unsafe.Add(ref y, i);
+            sx += xi;
+            sy += yi;
+            sxy += xi * yi;
+            sx2 += xi * xi;
+            sy2 += yi * yi;
+        }
+        return (sx, sy, sxy, sx2, sy2);
+    }
+
+    private static void SimdAbsDiffDouble(ref double a, ref double b, ref double dst, int n)
+    {
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var diff = SimdVector.Abs(LoadVecDouble(ref a, i) - LoadVecDouble(ref b, i));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, i)), diff);
+            }
+        }
+        for (; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) = Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+        }
+    }
+
+    private static void SimdAbsDiffFloat(ref float a, ref float b, ref float dst, int n)
+    {
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var diff = SimdVector.Abs(LoadVecFloat(ref a, i) - LoadVecFloat(ref b, i));
+                Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, i)), diff);
+            }
+        }
+        for (; i < n; i++)
+        {
+            Unsafe.Add(ref dst, i) = Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+        }
+    }
+
+    private static double SimdMaxAbsDiffDouble(ref double a, ref double b, int n)
+    {
+        double max = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vMax = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var diff = SimdVector.Abs(LoadVecDouble(ref a, i) - LoadVecDouble(ref b, i));
+                vMax = SimdVector.Max(vMax, diff);
+            }
+            for (int lane = 0; lane < width; lane++)
+            {
+                double v = vMax[lane];
+                if (v > max || double.IsNaN(v)) max = v;
+            }
+        }
+        for (; i < n; i++)
+        {
+            double d = Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+            if (d > max || double.IsNaN(d)) max = d;
+        }
+        return max;
+    }
+
+    private static float SimdMaxAbsDiffFloat(ref float a, ref float b, int n)
+    {
+        float max = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vMax = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var diff = SimdVector.Abs(LoadVecFloat(ref a, i) - LoadVecFloat(ref b, i));
+                vMax = SimdVector.Max(vMax, diff);
+            }
+            for (int lane = 0; lane < width; lane++)
+            {
+                float v = vMax[lane];
+                if (v > max || float.IsNaN(v)) max = v;
+            }
+        }
+        for (; i < n; i++)
+        {
+            float d = Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+            if (d > max || float.IsNaN(d)) max = d;
+        }
+        return max;
+    }
+
+    private static double SimdCosineSimilarityDouble(ref double a, ref double b, int n)
+    {
+        double dot = 0.0, normA = 0.0, normB = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vDot = System.Numerics.Vector<double>.Zero;
+            var vNormA = System.Numerics.Vector<double>.Zero;
+            var vNormB = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var va = LoadVecDouble(ref a, i);
+                var vb = LoadVecDouble(ref b, i);
+                vDot += va * vb;
+                vNormA += va * va;
+                vNormB += vb * vb;
+            }
+            var ones = System.Numerics.Vector<double>.One;
+            dot = SimdVector.Dot(vDot, ones);
+            normA = SimdVector.Dot(vNormA, ones);
+            normB = SimdVector.Dot(vNormB, ones);
+        }
+        for (; i < n; i++)
+        {
+            double ai = Unsafe.Add(ref a, i);
+            double bi = Unsafe.Add(ref b, i);
+            dot += ai * bi;
+            normA += ai * ai;
+            normB += bi * bi;
+        }
+        double denom = Math.Sqrt(normA) * Math.Sqrt(normB);
+        return denom == 0.0 ? 0.0 : dot / denom;
+    }
+
+    private static float SimdCosineSimilarityFloat(ref float a, ref float b, int n)
+    {
+        float dot = 0f, normA = 0f, normB = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vDot = System.Numerics.Vector<float>.Zero;
+            var vNormA = System.Numerics.Vector<float>.Zero;
+            var vNormB = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var va = LoadVecFloat(ref a, i);
+                var vb = LoadVecFloat(ref b, i);
+                vDot += va * vb;
+                vNormA += va * va;
+                vNormB += vb * vb;
+            }
+            var ones = System.Numerics.Vector<float>.One;
+            dot = SimdVector.Dot(vDot, ones);
+            normA = SimdVector.Dot(vNormA, ones);
+            normB = SimdVector.Dot(vNormB, ones);
+        }
+        for (; i < n; i++)
+        {
+            float ai = Unsafe.Add(ref a, i);
+            float bi = Unsafe.Add(ref b, i);
+            dot += ai * bi;
+            normA += ai * ai;
+            normB += bi * bi;
+        }
+        float denom = (float)(Math.Sqrt(normA) * Math.Sqrt(normB));
+        return denom == 0f ? 0f : dot / denom;
     }
 
     #endregion
