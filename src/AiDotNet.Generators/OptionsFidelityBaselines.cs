@@ -574,7 +574,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Generative.BLIP3Options.UseInterleavedData",
             "AiDotNet.VisionLanguage.Generative.CoCaOptions.CaptionWeight",
             "AiDotNet.VisionLanguage.Generative.CoCaOptions.ContrastiveWeight",
-            "AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ModelPath",
             "AiDotNet.VisionLanguage.Generative.KOSMOS2Options.EnableGroundingTokens",
             "AiDotNet.VisionLanguage.Generative.KOSMOS2Options.NumLocationBins",
             "AiDotNet.VisionLanguage.Grounding.GroundingVLMOptions.BoxDimension",

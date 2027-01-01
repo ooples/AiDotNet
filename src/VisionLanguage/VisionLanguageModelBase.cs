@@ -497,7 +497,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     {
         switch (Options)
         {
-            case Generative.GenerativeVLMOptions gen:
+            case Generative.GenerativeVLMCoreOptions gen:
                 mean = gen.ImageMean;
                 std = gen.ImageStd;
                 return true;

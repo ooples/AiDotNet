@@ -29,7 +29,7 @@ public enum SeedTTSTrainingComponent
 /// certified by these options or by loading an AiDotNet-format checkpoint.
 /// </para>
 /// </remarks>
-public class SeedTTSOptions : CodecTtsOptions
+public class SeedTTSOptions : CodebookTtsOptions
 {
     /// <summary>The causal token language model's depth, forwarded to <see cref="CodecTtsOptions.NumLLMLayers"/>.</summary>
     public override int NumEncoderLayers { get => NumLLMLayers; set => NumLLMLayers = value; }

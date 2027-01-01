@@ -95,6 +95,10 @@ public class MetaVoice1BOptions : VoiceCloningOptions
     /// <summary>EnCodec RVQ hierarchies predicted by the first stage (paper: the first two).</summary>
     public int FirstStageCodebooks { get; set; } = 2;
 
+    /// <summary>Gets or sets the codebook vocabulary size: the codes in each EnCodec codebook. Defaults to 1024.</summary>
+    [AiDotNet.Attributes.NotScaled("the codec's codes per codebook, which it must equal")]
+    public int CodebookSize { get; set; } = 1024;
+
     /// <summary>EnCodec continuous-latent width (summed RVQ codebook embedding dim); the vocoder's
     /// input channel count.</summary>
     public int CodecLatentDim { get; set; } = 128;

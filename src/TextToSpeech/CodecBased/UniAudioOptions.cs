@@ -6,7 +6,7 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// and 8-layer local causal Transformer with 12 heads, top-30 sampling at temperature 0.8, and a three-second
 /// speaker prompt. <see cref="OfficialV1"/> selects the different axes in the released checkpoint's config.yaml.
 /// </remarks>
-public class UniAudioOptions : CodecTtsOptions
+public class UniAudioOptions : CodebookTtsOptions
 {
     private bool _codecGeometryReady;
     private int[]? _ratiosBeforeDeserialization;

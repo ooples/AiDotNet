@@ -16372,9 +16372,7 @@ AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.LearningRate.get -> d
 *REMOVED*AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double
 AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double?
 *REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.get -> double
-AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.get -> double?
 *REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.get -> double
-AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.get -> double?
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.TextToSpeech.get -> AiDotNet.Configuration.YamlTypeSection?
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.TextToSpeech.set -> void
@@ -25165,8 +25163,6 @@ override AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Options.VocabSize.get -> int
 override AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Options.VocabSize.set -> void
 virtual AiDotNet.Audio.Codecs.NeuralAudioCodecOptions.Channels.get -> int
 virtual AiDotNet.Audio.Codecs.NeuralAudioCodecOptions.Channels.set -> void
-virtual AiDotNet.TextToSpeech.CodecBased.CodecTtsOptions.CodebookSize.get -> int
-virtual AiDotNet.TextToSpeech.CodecBased.CodecTtsOptions.CodebookSize.set -> void
 virtual AiDotNet.TextToSpeech.CodecBased.CodecTtsOptions.NumCodebooks.get -> int
 virtual AiDotNet.TextToSpeech.CodecBased.CodecTtsOptions.NumCodebooks.set -> void
 virtual AiDotNet.TextToSpeech.CodecBased.VallEModelOptions.PrependBos.get -> bool
@@ -37096,3 +37092,75 @@ override AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.DeclaredSu
 AiDotNet.LoRA.Adapters.LoRAAdapterBase<T>.Dropout.get -> double
 AiDotNet.LoRA.DefaultLoRAConfiguration<T>.Dropout.get -> double
 AiDotNet.LoRA.DefaultLoRAConfiguration<T>.Dropout.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DecoderDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DecoderDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ImageMean.get -> double[]!
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ImageMean.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ImageSize.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ImageSize.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ImageStd.get -> double[]!
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ImageStd.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxGenerationLength.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxSequenceLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxSequenceLength.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ModelPath.get -> string?
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.ModelPath.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumDecoderLayers.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumDecoderLayers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumHeads.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumVisionLayers.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumVisionLayers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.OnnxOptions.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VisionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VisionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VocabSize.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VocabSize.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.CodecBased.CodebookTtsOptions
+AiDotNet.TextToSpeech.CodecBased.CodebookTtsOptions.CodebookTtsOptions() -> void
+AiDotNet.TextToSpeech.CodecBased.CodebookTtsOptions.CodebookTtsOptions(AiDotNet.TextToSpeech.CodecBased.CodebookTtsOptions! other) -> void
+AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.CodebookSize.get -> int
+AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.CodebookSize.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.DecoderDim.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.DecoderDim.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.DropoutRate.get -> double
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.DropoutRate.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.GenerativeVLMCoreOptions() -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.GenerativeVLMCoreOptions(AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions! other) -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ImageMean.get -> double[]!
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ImageMean.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ImageSize.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ImageSize.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ImageStd.get -> double[]!
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ImageStd.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.LearningRate.get -> double?
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.LearningRate.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ModelPath.get -> string?
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.ModelPath.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumHeads.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumHeads.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumVisionLayers.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumVisionLayers.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.OnnxOptions.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VisionDim.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VisionDim.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VocabSize.set -> void
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.WeightDecay.get -> double?
+AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.WeightDecay.set -> void
+virtual AiDotNet.TextToSpeech.CodecBased.CodebookTtsOptions.CodebookSize.get -> int
+virtual AiDotNet.TextToSpeech.CodecBased.CodebookTtsOptions.CodebookSize.set -> void

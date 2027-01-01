@@ -9,7 +9,7 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// speaker-conditioned 24 kHz HiFi-GAN decoder. The paper reports 6,681 text symbols; the released
 /// <c>vocab.json</c> and checkpoint both have 6,681 embedding rows.
 /// </remarks>
-public class XTTSv2Options : CodecTtsOptions
+public class XTTSv2Options : CodebookTtsOptions
 {
     /// <summary>The GPT is decoder-only; use ConditioningBlocks for the reference encoder.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("XTTS GPT is decoder-only and requires NumEncoderLayers=0; native contracts reject other values. ConditioningBlocks controls the separate reference encoder.")]

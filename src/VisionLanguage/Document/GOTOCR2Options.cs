@@ -1,7 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Tokenization.Interfaces;
-using AiDotNet.VisionLanguage.Encoders;
 using AiDotNet.VisionLanguage.Generative;
 
 namespace AiDotNet.VisionLanguage.Document;
@@ -22,43 +21,31 @@ namespace AiDotNet.VisionLanguage.Document;
 /// These are the defaults of HF <c>GotOcr2Config</c>.
 /// </para>
 /// <para>
-/// The inherited options mean the following here: <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VisionDim"/>,
-/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumVisionLayers"/> and <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumHeads"/> describe the
-/// ViTDet encoder. <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DecoderDim"/> and
-/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumDecoderLayers"/> describe the Qwen decoder.
-/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxSequenceLength"/> bounds the full prompt plus answer.
+/// The inherited options mean the following here: <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VisionDim"/>,
+/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumVisionLayers"/> and <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumHeads"/> describe the
+/// ViTDet encoder. <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.DecoderDim"/> and
+/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumDecoderLayers"/> describe the Qwen decoder.
+/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxSequenceLength"/> bounds the full prompt plus answer.
 /// </para>
 /// <para>
 /// The settings of <see cref="DocumentVLMOptions"/> do not apply: GOT-OCR2 never uses another OCR step, it reads any number of
-/// pages that fits in the context, and <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxGenerationLength"/>
+/// pages that fits in the context, and <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxGenerationLength"/>
 /// bounds the answer.
 /// </para>
+/// <para>
+/// There is no architecture type to choose: GOT-OCR2 has one causal decoder whose prompt holds the image tokens, and no
+/// cross-attention (Wei et al., 2024). The options therefore derive from
+/// <see cref="GenerativeVLMCoreOptions"/>, which has no <c>ArchitectureType</c>.
+/// </para>
 /// </remarks>
-public class GOTOCR2Options : GenerativeVLMOptions
+public class GOTOCR2Options : GenerativeVLMCoreOptions
 {
     /// <summary>Copies every option from <paramref name="other"/>.</summary>
     public GOTOCR2Options(GOTOCR2Options other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
-        Seed = other.Seed;
-        ImageSize = other.ImageSize;
-        VisionDim = other.VisionDim;
-        DecoderDim = other.DecoderDim;
-        NumVisionLayers = other.NumVisionLayers;
-        NumDecoderLayers = other.NumDecoderLayers;
-        NumHeads = other.NumHeads;
-        VocabSize = other.VocabSize;
-        MaxSequenceLength = other.MaxSequenceLength;
-        MaxGenerationLength = other.MaxGenerationLength;
-        DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
-        ImageMean = other.ImageMean;
-        ImageStd = other.ImageStd;
-        ModelPath = other.ModelPath;
-        OnnxOptions = other.OnnxOptions;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
         PatchSize = other.PatchSize;
         VisionMlpDim = other.VisionMlpDim;
         WindowSize = other.WindowSize;
@@ -88,8 +75,6 @@ public class GOTOCR2Options : GenerativeVLMOptions
         MaxSequenceLength = 32768;
         MaxGenerationLength = 4096;
         DropoutRate = 0;
-        // The image tokens fill slots of the prompt; the decoder has no cross-attention.
-        ArchitectureType = GenerativeArchitectureType.CausalMultimodal;
     }
 
     /// <summary>ViTDet patch size, also the encoder's stride. Defaults to 16.</summary>
@@ -185,7 +170,5 @@ public class GOTOCR2Options : GenerativeVLMOptions
             throw new ArgumentException("ImageStd needs three finite, positive values.", nameof(ImageStd));
         if (SystemPrompt is null)
             throw new ArgumentException("SystemPrompt must not be null; use an empty text for no system message.", nameof(SystemPrompt));
-        if (ArchitectureType != GenerativeArchitectureType.CausalMultimodal)
-            throw new ArgumentException("GOT-OCR2 is a causal multimodal model; its architecture type is fixed.", nameof(ArchitectureType));
     }
 }

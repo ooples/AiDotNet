@@ -89,7 +89,7 @@ public sealed class BarkStageOptions
 /// trained for one exact configuration, so the model validates all connected dimensions for you
 /// and reports the setting that is wrong.</para>
 /// </remarks>
-public class BarkOptions : CodecTtsOptions
+public class BarkOptions : CodebookTtsOptions
 {
     /// <summary>Creates the paper/checkpoint-faithful full configuration.</summary>
     public BarkOptions()

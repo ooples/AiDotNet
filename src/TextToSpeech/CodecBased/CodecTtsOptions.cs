@@ -6,6 +6,11 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// Base configuration options for codec-based TTS models.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The codebook size is not here: <see cref="CodebookTtsOptions"/> adds it for the models that predict codec tokens,
+/// and <see cref="AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions"/> declares its own. OpenVoice V2 has no
+/// codebook, so its options have no codebook size.
+/// </para>
 /// <para><b>For Beginners:</b> These options configure the CodecTts model. Default values follow the original paper settings.</para>
 /// </remarks>
 [DimensionDivisibility(nameof(LLMDim), nameof(NumHeads))]
@@ -24,7 +29,6 @@ public class CodecTtsOptions : TtsModelOptions
             throw new ArgumentNullException(nameof(other));
 
         NumCodebooks = other.NumCodebooks;
-        CodebookSize = other.CodebookSize;
         CodecFrameRate = other.CodecFrameRate;
         LLMDim = other.LLMDim;
         NumLLMLayers = other.NumLLMLayers;
@@ -35,11 +39,6 @@ public class CodecTtsOptions : TtsModelOptions
 
     /// <summary>Gets or sets the number of RVQ codebooks.</summary>
     public virtual int NumCodebooks { get; set; } = 8;
-
-    /// <summary>Gets or sets the codebook vocabulary size.</summary>
-    [AiDotNet.Attributes.NotScaled("the codec's codes per codebook, which it must equal")]
-    [AiDotNet.Attributes.OptionBehaviourExempt("OpenVoice V2 converts tone color with a convolutional encoder, an invertible flow and a HiFi-GAN decoder (Qin et al. 2023, Sec. 2.2). It has no quantizer, so there is no codebook to size; the option is inherited from the codec models' base.", ModelType = typeof(AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<>))]
-    public virtual int CodebookSize { get; set; } = 1024;
 
     /// <summary>Gets or sets the codec frame rate in Hz.</summary>
     public virtual int CodecFrameRate { get; set; } = 50;
