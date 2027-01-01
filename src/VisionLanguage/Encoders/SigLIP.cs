@@ -109,6 +109,16 @@ public partial class SigLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionL
     #region Constructors
 
     /// <summary>
+    /// The paper's loss when SigLIP classifies: each image is scored against every class independently with a sigmoid
+    /// (binary cross-entropy on the raw pair logits), the pairwise sigmoid loss of Zhai et al. 2023, Sec. 3.2. Null for
+    /// other tasks, which keep the base default.
+    /// </summary>
+    private static ILossFunction<T>? PairwiseSigmoidLossFor(NeuralNetworkArchitecture<T> architecture)
+        => architecture is not null && NeuralNetworkHelper<T>.IsClassificationTask(architecture.TaskType)
+            ? new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>()
+            : null;
+
+    /// <summary>
     /// Creates a SigLIP model in ONNX inference mode from a pre-trained model file.
     /// </summary>
     public SigLIP(
@@ -116,7 +126,7 @@ public partial class SigLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionL
         string imageEncoderModelPath,
         SigLIPOptions? options = null
     )
-        : base(architecture)
+        : base(architecture, PairwiseSigmoidLossFor(architecture))
     {
         _options = options ?? new SigLIPOptions();
         Options = _options;
@@ -159,7 +169,7 @@ public partial class SigLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionL
         SigLIPOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
-        : base(architecture)
+        : base(architecture, PairwiseSigmoidLossFor(architecture))
     {
         _options = options ?? new SigLIPOptions();
         Options = _options;

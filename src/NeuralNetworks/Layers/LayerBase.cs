@@ -4691,7 +4691,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // Always set training mode, regardless of SupportsTraining.
         // Layers like GaussianNoiseLayer and DropoutLayer need training mode
         // to control their behavior even though they have no trainable parameters.
+        bool leavingTraining = IsTrainingMode && !isTraining;
         IsTrainingMode = isTraining;
+        if (leavingTraining)
+            ReleaseInPlaceRewriteMarksOnBuffers();
         // Propagate to registered sub-layers so composite layers
         // (ResidualLayer, BasicBlock, BottleneckBlock, MultiHeadAttention,
         // etc.) put their internal Conv / BN / Dropout / Attention layers
@@ -4703,6 +4706,33 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         for (int i = 0; i < _registeredSubLayers.Count; i++)
         {
             _registeredSubLayers[i].SetTrainingMode(isTraining);
+        }
+    }
+
+    /// <summary>
+    /// Tells the tensor engine that this layer's registered buffers (for example BatchNorm's running
+    /// statistics) are no longer rewritten in place on every execution.
+    /// </summary>
+    /// <remarks>
+    /// A compiled training plan updates these buffers in place without a per-write notice, so it marks
+    /// their backing arrays as rewritten on every run. Inference plans then refuse to cache anything
+    /// computed from them (such as a convolution folded with its BatchNorm) and run the unfused steps.
+    /// The mark outlived training: a trained network predicted through the unfused path while a
+    /// saved-and-reloaded copy of it, whose buffers were never marked, predicted through the folded path,
+    /// so the two disagreed in the last bits. Once the layer leaves training mode nothing rewrites
+    /// these buffers, so the mark is cleared; clearing also advances the arrays' versions, so every cache
+    /// built from them is recomputed from the final values. Every later switch out of training mode
+    /// clears it again, so no inference cache keeps values a training run rewrote.
+    /// </remarks>
+    private void ReleaseInPlaceRewriteMarksOnBuffers()
+    {
+        lock (_bufferRegistrationLock)
+        {
+            for (int i = 0; i < _registeredBuffers.Count; i++)
+            {
+                if (_registeredBuffers[i].Tensor.GetBackingArrayForCacheLookupUnsafe() is { } backing)
+                    AiDotNet.Tensors.Engines.Simd.SimdGemm.NoteArrayReused(backing);
+            }
         }
     }
 
