@@ -111,6 +111,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         RetainLabelledTrainingRows(x);
         int n = x.Rows;
 
@@ -126,64 +127,175 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
             return;
         }
 
-        // Compute initial pairwise distance matrix
-        var distMatrix = ComputeDistanceMatrix(x);
+        // Compute initial pairwise distance matrix as a flat n x n double array (squared for Ward)
+        var dist = ComputeFlatDistanceMatrix(x);
 
-        // Track cluster sizes
-        var clusterSizes = new int[2 * n - 1];
+        // Reuse the n slots for active clusters: slot s holds dendrogram id clusterIds[s]
+        var clusterIds = new int[n];
+        var slotSizes = new int[n];
+        var activeSlots = new int[n];
         for (int i = 0; i < n; i++)
         {
-            clusterSizes[i] = 1;
+            clusterIds[i] = i;
+            slotSizes[i] = 1;
+            activeSlots[i] = i;
         }
+        int activeCount = n;
 
-        // Dendrogram storage
-        _dendrogram = new List<(int, int, T, int)>();
-
-        // Active clusters (using UnionFind-like structure)
-        var active = new HashSet<int>();
-        for (int i = 0; i < n; i++)
+        // Track each active slot's nearest neighbor for O(N^2) total merge time with zero per-step allocations
+        var nearestSlot = new int[n];
+        var nearestDist = new double[n];
+        for (int a = 0; a < n; a++)
         {
-            active.Add(i);
+            RecomputeNearest(dist, n, activeSlots, activeCount, a, nearestSlot, nearestDist);
         }
+
+        // Dendrogram storage (commit to _dendrogram only after merge loop completes so cancellation cannot expose partial state)
+        var rawMerges = new List<(int IdA, int IdB, double Dist, int Size)>(Math.Max(0, n - 1));
 
         int nextClusterId = n;
-
-        // Main loop: merge until desired number of clusters
         int targetClusters = _options.DistanceThreshold.HasValue ? 1 : _options.NumClusters;
+        double threshold = _options.DistanceThreshold ?? double.PositiveInfinity;
+        var linkage = _options.Linkage;
 
-        while (active.Count > targetClusters)
+        while (activeCount > targetClusters)
         {
-            // Find closest pair
-            var (minI, minJ, minDist) = FindClosestPair(distMatrix, active);
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
 
-            if (minI < 0 || minJ < 0)
+            // O(activeCount) scan for global closest pair
+            int bestSlotA = -1;
+            int bestSlotB = -1;
+            double minDist = double.PositiveInfinity;
+            for (int idx = 0; idx < activeCount; idx++)
             {
-                break; // No more pairs to merge
+                int s = activeSlots[idx];
+                double d = nearestDist[s];
+                if (d < minDist)
+                {
+                    minDist = d;
+                    bestSlotA = s;
+                    bestSlotB = nearestSlot[s];
+                }
             }
 
-            // Check distance threshold
-            if (ExceedsDistanceThreshold(minDist))
+            if (bestSlotA < 0 || bestSlotB < 0 || double.IsPositiveInfinity(minDist))
             {
                 break;
             }
 
-            // Record merge
-            int newSize = clusterSizes[minI] + clusterSizes[minJ];
-            _dendrogram.Add((minI, minJ, minDist, newSize));
-            clusterSizes[nextClusterId] = newSize;
+            if (_options.DistanceThreshold.HasValue && minDist > threshold)
+            {
+                break;
+            }
 
-            // Update distance matrix with Lance-Williams formula
-            UpdateDistanceMatrix(distMatrix, active, minI, minJ, nextClusterId, clusterSizes);
+            // Canonical order: keep smaller slot id as survivor
+            if (clusterIds[bestSlotA] > clusterIds[bestSlotB])
+            {
+                (bestSlotA, bestSlotB) = (bestSlotB, bestSlotA);
+            }
 
-            // Update active clusters
-            active.Remove(minI);
-            active.Remove(minJ);
-            active.Add(nextClusterId);
+            int idA = clusterIds[bestSlotA];
+            int idB = clusterIds[bestSlotB];
+            int sizeA = slotSizes[bestSlotA];
+            int sizeB = slotSizes[bestSlotB];
+            int newSize = sizeA + sizeB;
+            double dAB = dist[bestSlotA * n + bestSlotB];
 
-            nextClusterId++;
+            rawMerges.Add((idA, idB, minDist, newSize));
+
+            // Remove bestSlotB from activeSlots
+            for (int idx = 0; idx < activeCount; idx++)
+            {
+                if (activeSlots[idx] == bestSlotB)
+                {
+                    activeSlots[idx] = activeSlots[--activeCount];
+                    break;
+                }
+            }
+
+            clusterIds[bestSlotA] = nextClusterId++;
+            slotSizes[bestSlotA] = newSize;
+
+            // Lance-Williams update against every other active slot k, maintaining nearestSlot/nearestDist
+            int rowA = bestSlotA * n;
+            int rowB = bestSlotB * n;
+            double bestForA = double.PositiveInfinity;
+            int bestNeighborForA = -1;
+            double sizeAd = sizeA;
+            double sizeBd = sizeB;
+            double sizeABd = newSize;
+            double centroidTerm = linkage == LinkageMethod.Centroid
+                ? (sizeAd * sizeBd * dAB) / (sizeABd * sizeABd)
+                : 0.0;
+            double medianTerm = linkage == LinkageMethod.Median ? dAB * 0.25 : 0.0;
+
+            for (int idx = 0; idx < activeCount; idx++)
+            {
+                int k = activeSlots[idx];
+                if (k == bestSlotA)
+                {
+                    continue;
+                }
+
+                double dAK = dist[rowA + k];
+                double dBK = dist[rowB + k];
+                double newDist = linkage switch
+                {
+                    LinkageMethod.Complete => dAK > dBK ? dAK : dBK,
+                    LinkageMethod.Average => (sizeAd * dAK + sizeBd * dBK) / sizeABd,
+                    LinkageMethod.Weighted => 0.5 * (dAK + dBK),
+                    LinkageMethod.Ward => ((sizeAd + slotSizes[k]) * dAK + (sizeBd + slotSizes[k]) * dBK - slotSizes[k] * dAB) / (sizeABd + slotSizes[k]),
+                    LinkageMethod.Centroid => (sizeAd * dAK + sizeBd * dBK) / sizeABd - centroidTerm,
+                    LinkageMethod.Median => 0.5 * (dAK + dBK) - medianTerm,
+                    _ => dAK < dBK ? dAK : dBK
+                };
+
+                dist[rowA + k] = newDist;
+                dist[k * n + bestSlotA] = newDist;
+
+                if (newDist < bestForA)
+                {
+                    bestForA = newDist;
+                    bestNeighborForA = k;
+                }
+
+                int nk = nearestSlot[k];
+                if (nk == bestSlotA || nk == bestSlotB)
+                {
+                    RecomputeNearest(dist, n, activeSlots, activeCount, k, nearestSlot, nearestDist);
+                }
+                else if (newDist < nearestDist[k])
+                {
+                    nearestDist[k] = newDist;
+                    nearestSlot[k] = bestSlotA;
+                }
+            }
+
+            nearestSlot[bestSlotA] = bestNeighborForA;
+            nearestDist[bestSlotA] = bestForA;
+        }
+
+        var active = new HashSet<int>();
+        for (int idx = 0; idx < activeCount; idx++)
+        {
+            active.Add(clusterIds[activeSlots[idx]]);
+        }
+
+        var dendrogram = new List<(int, int, T, int)>(rawMerges.Count);
+        if (rawMerges.Count > 0)
+        {
+            var rawDists = new double[rawMerges.Count];
+            for (int m = 0; m < rawMerges.Count; m++) rawDists[m] = rawMerges[m].Dist;
+            var convertedDists = new Vector<double>(rawDists).AsTensor().Cast<T>().ToArray();
+            for (int m = 0; m < rawMerges.Count; m++)
+            {
+                var (mA, mB, _, mSize) = rawMerges[m];
+                dendrogram.Add((mA, mB, convertedDists[m], mSize));
+            }
         }
 
         // Assign final cluster labels
+        _dendrogram = dendrogram;
         Labels = AssignLabels(n, active);
         NumClusters = active.Count;
 
@@ -195,131 +307,131 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         IsTrained = true;
     }
 
-    /// <summary>True when a distance threshold is configured and the merge distance exceeds it.</summary>
-    private bool ExceedsDistanceThreshold(T distance)
-        => _options.DistanceThreshold.HasValue &&
-           NumOps.GreaterThan(distance, NumOps.FromDouble(_options.DistanceThreshold.Value));
-
-    private Matrix<T> ComputeDistanceMatrix(Matrix<T> x)
+    private double[] ComputeFlatDistanceMatrix(Matrix<T> x)
     {
         int n = x.Rows;
-        int size = 2 * n - 1;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        bool isWard = _options.Linkage == LinkageMethod.Ward;
 
-        // Pairwise distances (squared for Ward) between the points; entries for merged clusters start at infinity
-        var pairwise = Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-        if (_options.Linkage == LinkageMethod.Ward)
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && metric.GetType() == typeof(EuclideanDistance<T>))
         {
-            pairwise = Engine.TensorMultiply(pairwise, pairwise);
-        }
-
-        var distMatrix = Engine.TensorFullLike(Tensor<T>.CreateZeros(new[] { size, size }), NumOps.MaxValue).ToMatrix();
-        distMatrix.SetSubMatrix(0, 0, pairwise.ToMatrix());
-        return distMatrix;
-    }
-
-    private (int I, int J, T Dist) FindClosestPair(Matrix<T> distMatrix, HashSet<int> active)
-    {
-        // Scan pairs (ai < aj) in active-set order; the first strictly smallest distance wins
-        var activeList = active.ToArray();
-        int a = activeList.Length;
-        if (a < 2)
-        {
-            return (-1, -1, NumOps.MaxValue);
-        }
-
-        var sub = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(distMatrix, activeList)), activeList);
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(sub), 1);
-        var candidates = Engine.Reshape(Engine.TensorWhere(upper, sub, Engine.TensorFullLike(sub, NumOps.MaxValue)), new[] { a * a }).ToVector();
-        int best = ClusteringTensorOps.ArgMin(candidates);
-        T minDist = candidates[best];
-        if (!NumOps.LessThan(minDist, NumOps.MaxValue))
-        {
-            return (-1, -1, NumOps.MaxValue);
-        }
-
-        return (activeList[best / a], activeList[best % a], minDist);
-    }
-
-    private void UpdateDistanceMatrix(
-        Matrix<T> distMatrix,
-        HashSet<int> active,
-        int mergedI,
-        int mergedJ,
-        int newCluster,
-        int[] sizes)
-    {
-        int size = distMatrix.Rows;
-
-        // Lance-Williams update against every other active cluster k
-        var others = new int[size];
-        foreach (int k in active)
-        {
-            if (k != mergedI && k != mergedJ)
+            int d = x.Columns;
+            var fastDist = new double[n * n];
+            int vecWidth = System.Numerics.Vector<double>.Count;
+            for (int i = 0; i < n; i++)
             {
-                others[k] = 1;
+                int rowI = i * n;
+                fastDist[rowI + i] = double.PositiveInfinity;
+                var spanI = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(i));
+                for (int j = i + 1; j < n; j++)
+                {
+                    var spanJ = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(j));
+                    double sq = 0.0;
+                    int k = 0;
+                    if (d >= vecWidth)
+                    {
+                        var acc = System.Numerics.Vector<double>.Zero;
+                        for (; k <= d - vecWidth; k += vecWidth)
+                        {
+                            var diff = new System.Numerics.Vector<double>(spanI.Slice(k, vecWidth))
+                                     - new System.Numerics.Vector<double>(spanJ.Slice(k, vecWidth));
+                            acc += diff * diff;
+                        }
+                        sq = System.Numerics.Vector.Sum(acc);
+                    }
+                    for (; k < d; k++)
+                    {
+                        double diff = spanI[k] - spanJ[k];
+                        sq += diff * diff;
+                    }
+                    double val;
+                    if (isWard)
+                    {
+                        val = sq;
+                    }
+                    else if (double.IsInfinity(sq))
+                    {
+                        double maxAbs = 0.0;
+                        for (int m = 0; m < d; m++)
+                        {
+                            double abs = Math.Abs(spanI[m] - spanJ[m]);
+                            if (abs > maxAbs) maxAbs = abs;
+                        }
+                        if (maxAbs == 0.0 || double.IsInfinity(maxAbs))
+                        {
+                            val = maxAbs;
+                        }
+                        else
+                        {
+                            double scaledSq = 0.0;
+                            for (int m = 0; m < d; m++)
+                            {
+                                double s = (spanI[m] - spanJ[m]) / maxAbs;
+                                scaledSq += s * s;
+                            }
+                            val = maxAbs * Math.Sqrt(scaledSq);
+                        }
+                    }
+                    else
+                    {
+                        val = Math.Sqrt(sq);
+                    }
+                    fastDist[rowI + j] = val;
+                    fastDist[j * n + i] = val;
+                }
+            }
+            return fastDist;
+        }
+#endif
+
+        var pairwise = metric.ComputePairwise(x);
+        var dist = Tensor<T>.FromMatrix(pairwise).Contiguous().Cast<double>().ToArray();
+
+        for (int i = 0; i < n; i++)
+        {
+            int row = i * n;
+            dist[row + i] = double.PositiveInfinity;
+            if (isWard)
+            {
+                for (int j = i + 1; j < n; j++)
+                {
+                    double d = dist[row + j];
+                    d *= d;
+                    dist[row + j] = d;
+                    dist[j * n + i] = d;
+                }
             }
         }
 
-        var newRow = ComputeLinkageDistances(
-            distMatrix.GetRow(mergedI).AsTensor(),
-            distMatrix.GetRow(mergedJ).AsTensor(),
-            distMatrix[mergedI, mergedJ],
-            NumOps.FromDouble(sizes[mergedI]),
-            NumOps.FromDouble(sizes[mergedJ]),
-            ClusteringTensorOps.FromIntArray<T>(sizes).AsTensor());
-
-        var mask = ClusteringTensorOps.FromIntArray<T>(others).AsTensor();
-        var updated = Engine.TensorWhere(mask, newRow, distMatrix.GetRow(newCluster).AsTensor()).ToVector();
-        Engine.SetRow(distMatrix, newCluster, updated);
-
-        var column = Engine.TensorWhere(mask, newRow, distMatrix.GetColumn(newCluster).AsTensor()).ToVector();
-        Engine.SetColumn(distMatrix, newCluster, column);
+        return dist;
     }
 
-    private Tensor<T> ComputeLinkageDistances(
-        Tensor<T> dIK, Tensor<T> dJK, T dIJ,
-        T sizeI, T sizeJ, Tensor<T> sizeK)
+    private static void RecomputeNearest(
+        double[] dist,
+        int n,
+        int[] activeSlots,
+        int activeCount,
+        int slot,
+        int[] nearestSlot,
+        double[] nearestDist)
     {
-        T sizeIJ = NumOps.Add(sizeI, sizeJ);
-        Tensor<T> SizeWeighted() => Engine.TensorDivideScalar(
-            Engine.TensorAdd(Engine.TensorMultiplyScalar(dIK, sizeI), Engine.TensorMultiplyScalar(dJK, sizeJ)), sizeIJ);
-        Tensor<T> HalfSum() => Engine.TensorMultiplyScalar(Engine.TensorAdd(dIK, dJK), NumOps.FromDouble(0.5));
-
-        switch (_options.Linkage)
+        int row = slot * n;
+        double bestD = double.PositiveInfinity;
+        int bestK = -1;
+        for (int idx = 0; idx < activeCount; idx++)
         {
-            case LinkageMethod.Complete:
-                return Engine.TensorMax(dIK, dJK);
-
-            case LinkageMethod.Average:
-                return SizeWeighted();
-
-            case LinkageMethod.Weighted:
-                return HalfSum();
-
-            case LinkageMethod.Ward:
+            int k = activeSlots[idx];
+            if (k == slot) continue;
+            double d = dist[row + k];
+            if (d < bestD)
             {
-                // ((sI + sK) dIK + (sJ + sK) dJK - sK dIJ) / (sI + sJ + sK)
-                var numerator = Engine.TensorSubtract(
-                    Engine.TensorAdd(
-                        Engine.TensorMultiply(Engine.TensorAddScalar(sizeK, sizeI), dIK),
-                        Engine.TensorMultiply(Engine.TensorAddScalar(sizeK, sizeJ), dJK)),
-                    Engine.TensorMultiplyScalar(sizeK, dIJ));
-                return Engine.TensorDivide(numerator, Engine.TensorAddScalar(sizeK, sizeIJ));
+                bestD = d;
+                bestK = k;
             }
-
-            case LinkageMethod.Centroid:
-                return Engine.TensorSubtractScalar(
-                    SizeWeighted(),
-                    NumOps.Divide(NumOps.Multiply(NumOps.Multiply(sizeI, sizeJ), dIJ), NumOps.Multiply(sizeIJ, sizeIJ)));
-
-            case LinkageMethod.Median:
-                return Engine.TensorSubtractScalar(HalfSum(), NumOps.Divide(dIJ, NumOps.FromDouble(4.0)));
-
-            default:
-                // Single linkage
-                return Engine.TensorMin(dIK, dJK);
         }
+        nearestSlot[slot] = bestK;
+        nearestDist[slot] = bestD;
     }
 
     private Vector<T> AssignLabels(int n, HashSet<int> finalClusters)

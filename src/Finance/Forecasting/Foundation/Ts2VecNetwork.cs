@@ -110,7 +110,7 @@ internal sealed partial class Ts2VecNetwork<T> : PublishedNetworkLayer<T>, IShap
     internal Tensor<T> Encode(Tensor<T> series, Tensor<T>? mask, double dropout)
     {
         var x = Linear(series, "input_fc");
-        if (mask is not null) x = Engine.TensorMultiply(x, Engine.TensorBroadcastTo(mask, x.Shape.ToArray()));
+        if (mask is not null) x = Engine.TensorMultiply(x, mask);
         x = Engine.TensorPermute(x, new[] { 0, 2, 1 });
         for (int i = 0; i <= _numLayers; i++)
         {
@@ -127,7 +127,7 @@ internal sealed partial class Ts2VecNetwork<T> : PublishedNetworkLayer<T>, IShap
     {
         var y = Engine.Conv1D(x, Weight(name + ".weight"), 1, padding, dilation);
         var bias = Engine.Reshape(Weight(name + ".bias"), new[] { 1, y.Shape[1], 1 });
-        return Engine.TensorAdd(y, Engine.TensorBroadcastTo(bias, y.Shape.ToArray()));
+        return Engine.TensorAdd(y, bias);
     }
 
     /// <summary>
@@ -187,11 +187,10 @@ internal sealed partial class Ts2VecNetwork<T> : PublishedNetworkLayer<T>, IShap
             notItself[(i * size) + i] = -1e9; // leaves the entry's similarity to itself out of the softmax
             partner[(i * size) + ((i + n) % size)] = -1.0 / ((double)groups * size);
         }
-        var shape = new[] { groups, size, size };
         var similarity = engine.BatchMatMul(z, engine.TensorPermute(z, new[] { 0, 2, 1 }));
-        var logits = engine.TensorAdd(similarity, engine.TensorBroadcastTo(FromValues(notItself, 1, size, size), shape));
+        var logits = engine.TensorAdd(similarity, FromValues(notItself, 1, size, size));
         var picked = engine.TensorMultiply(engine.TensorLogSoftmax(logits, -1),
-            engine.TensorBroadcastTo(FromValues(partner, 1, size, size), shape));
+            FromValues(partner, 1, size, size));
         return engine.Reshape(engine.ReduceSum(picked, new[] { 0, 1, 2 }, false), new[] { 1 });
     }
 }

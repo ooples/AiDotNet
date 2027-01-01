@@ -128,6 +128,10 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
             _ => throw new NotSupportedException($"Unknown mel spectrogram type {MelType}."),
         };
 
+    /// <inheritdoc />
+    internal override int TargetFrames(int samples)
+        => MelType == MelSpectrogramType.BigVgan ? HiFiGanFrames(samples) : base.TargetFrames(samples);
+
     /// <summary>The mel spectrogram the model is trained on.</summary>
     private protected virtual MelSpectrogramType MelType => MelSpectrogramType.Vocos;
 

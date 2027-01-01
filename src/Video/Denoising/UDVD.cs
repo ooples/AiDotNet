@@ -403,93 +403,93 @@ public partial class UDVD<T> : VideoDenoisingBase<T>
     }
 
     /// <summary>
-    /// utils/post_processing.py: per pixel, Σx = AᵀA + 1e-5 I and E[x|y] = (Σx⁻¹ + σ⁻²I)⁻¹(Σx⁻¹μ + σ⁻²y).
+    /// utils/post_processing.py: per pixel, Σx = AᵀA + 1e-5 I and
+    /// E[x|y] = (Σx⁻¹ + σ⁻²I)⁻¹(Σx⁻¹μ + σ⁻²y) = μ + Σx (Σx + (σ² + 1e-5)I)⁻¹ (y - μ),
+    /// expressed entirely through Engine ops so JIT graph capture never crosses a host boundary.
     /// </summary>
     internal Tensor<T> PosteriorMean(Tensor<T> output, Tensor<T> noisy, double sigma)
     {
-        int n = output.Shape[0], c = Channels, h = output.Shape[2], w = output.Shape[3], plane = h * w;
-        int outC = output.Shape[1];
-        var o = ConversionsHelper.ToDoubles<T>(output.ToArray());
-        var y = ConversionsHelper.ToDoubles<T>(noisy.ToArray());
-        var r = new double[n * c * h * w];
-        double inv = 1.0 / (sigma * sigma + Epsilon);
-        var a = new double[c, c];
-        var m = new double[c, c];
-        var rhs = new double[c];
-        for (int b = 0; b < n; b++)
-            for (int p = 0; p < plane; p++)
-            {
-                Array.Clear(a, 0, a.Length);
-                int index = c;
-                for (int i = 0; i < c; i++)
-                    for (int j = 0; j < c - i; j++)
-                        a[i, j] = o[(b * outC + index++) * plane + p];
-                var cov = new double[c, c];
-                for (int i = 0; i < c; i++)
-                    for (int j = 0; j < c; j++)
-                    {
-                        double s = i == j ? Epsilon : 0;
-                        for (int k = 0; k < c; k++) s += a[k, i] * a[k, j];
-                        cov[i, j] = s;
-                    }
-                var precision = Invert(cov);
-                for (int i = 0; i < c; i++)
-                {
-                    double s = inv * y[(b * c + i) * plane + p];
-                    for (int j = 0; j < c; j++)
-                    {
-                        s += precision[i, j] * o[(b * outC + j) * plane + p];
-                        m[i, j] = precision[i, j] + (i == j ? inv : 0);
-                    }
-                    rhs[i] = s;
-                }
-                var mInverse = Invert(m);
-                for (int i = 0; i < c; i++)
-                {
-                    double s = 0;
-                    for (int j = 0; j < c; j++) s += mInverse[i, j] * rhs[j];
-                    r[(b * c + i) * plane + p] = s;
-                }
-            }
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(r), new[] { n, c, h, w });
-    }
+        int c = Channels;
+        Tensor<T> Plane(Tensor<T> t, int channel) => Engine.TensorNarrow(t, 1, channel, 1);
 
-    // Gauss-Jordan with partial pivoting on a small symmetric positive-definite matrix.
-    private static double[,] Invert(double[,] matrix)
-    {
-        int size = matrix.GetLength(0);
-        var work = (double[,])matrix.Clone();
-        var inverse = new double[size, size];
-        for (int i = 0; i < size; i++) inverse[i, i] = 1;
-        for (int col = 0; col < size; col++)
+        var a = new Tensor<T>?[c, c];
+        int index = c;
+        for (int i = 0; i < c; i++)
+            for (int j = 0; j < c - i; j++)
+                a[i, j] = Plane(output, index++);
+
+        var epsT = NumOps.FromDouble(Epsilon);
+        var sigmaEff2 = NumOps.FromDouble(sigma * sigma + Epsilon);
+        var sigmaX = new Tensor<T>[c, c];
+        var cov = new Tensor<T>[c, c];
+        for (int p = 0; p < c; p++)
         {
-            int pivot = col;
-            for (int row = col + 1; row < size; row++)
-                if (Math.Abs(work[row, col]) > Math.Abs(work[pivot, col])) pivot = row;
-            if (pivot != col)
-                for (int k = 0; k < size; k++)
-                {
-                    (work[col, k], work[pivot, k]) = (work[pivot, k], work[col, k]);
-                    (inverse[col, k], inverse[pivot, k]) = (inverse[pivot, k], inverse[col, k]);
-                }
-            double scale = work[col, col];
-            for (int k = 0; k < size; k++)
+            for (int q = 0; q <= p; q++)
             {
-                work[col, k] /= scale;
-                inverse[col, k] /= scale;
-            }
-            for (int row = 0; row < size; row++)
-            {
-                if (row == col) continue;
-                double factor = work[row, col];
-                for (int k = 0; k < size; k++)
+                Tensor<T>? sum = null;
+                for (int i = 0; i < c; i++)
                 {
-                    work[row, k] -= factor * work[col, k];
-                    inverse[row, k] -= factor * inverse[col, k];
+                    var aip = a[i, p];
+                    var aiq = a[i, q];
+                    if (aip is null || aiq is null) continue;
+                    var term = Engine.TensorMultiply(aip, aiq);
+                    sum = sum is null ? term : Engine.TensorAdd(sum, term);
                 }
+                var entry = sum ?? Engine.TensorMultiplyScalar(Plane(output, 0), NumOps.Zero);
+                var sx = p == q ? Engine.TensorAddScalar(entry, epsT) : entry;
+                sigmaX[p, q] = sx;
+                sigmaX[q, p] = sx;
+                cov[p, q] = p == q ? Engine.TensorAddScalar(sx, sigmaEff2) : sx;
             }
         }
-        return inverse;
+
+        // Cholesky factorization: cov = L L^T, forward solve L z = y - mu, backward solve L^T w = z.
+        var l = new Tensor<T>[c, c];
+        var z = new Tensor<T>[c];
+        for (int i = 0; i < c; i++)
+        {
+            for (int j = 0; j < i; j++)
+            {
+                var value = cov[i, j];
+                for (int k = 0; k < j; k++)
+                    value = Engine.TensorSubtract(value, Engine.TensorMultiply(l[i, k], l[j, k]));
+                l[i, j] = Engine.TensorDivide(value, l[j, j]);
+            }
+            var diagonal = cov[i, i];
+            for (int k = 0; k < i; k++)
+                diagonal = Engine.TensorSubtract(diagonal, Engine.TensorMultiply(l[i, k], l[i, k]));
+            // Clamp the Schur-complement diagonal strictly above zero so float32 cancellation
+            // under small NoiseLevel and large covariance factors cannot produce NaN/Inf.
+            var safeDiagonal = Engine.TensorAddScalar(
+                Engine.ReLU(Engine.TensorSubtractScalar(diagonal, epsT)),
+                epsT);
+            l[i, i] = Engine.TensorSqrt(safeDiagonal);
+
+            var residual = Engine.TensorSubtract(Plane(noisy, i), Plane(output, i));
+            for (int k = 0; k < i; k++)
+                residual = Engine.TensorSubtract(residual, Engine.TensorMultiply(l[i, k], z[k]));
+            z[i] = Engine.TensorDivide(residual, l[i, i]);
+        }
+
+        var w = new Tensor<T>[c];
+        for (int i = c - 1; i >= 0; i--)
+        {
+            var rhs = z[i];
+            for (int k = i + 1; k < c; k++)
+                rhs = Engine.TensorSubtract(rhs, Engine.TensorMultiply(l[k, i], w[k]));
+            w[i] = Engine.TensorDivide(rhs, l[i, i]);
+        }
+
+        var resultPlanes = new Tensor<T>[c];
+        for (int p = 0; p < c; p++)
+        {
+            var acc = Plane(output, p);
+            for (int q = 0; q < c; q++)
+                acc = Engine.TensorAdd(acc, Engine.TensorMultiply(sigmaX[p, q], w[q]));
+            resultPlanes[p] = acc;
+        }
+
+        return c == 1 ? resultPlanes[0] : Engine.TensorConcatenate(resultPlanes, 1);
     }
 
     /// <summary>Test hook: the network's per-pixel outputs for each frame's window.</summary>

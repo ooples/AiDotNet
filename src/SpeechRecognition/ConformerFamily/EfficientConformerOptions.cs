@@ -31,7 +31,7 @@ public class EfficientConformerOptions : ModelOptions
         InitialAttentionGroupSize = other.InitialAttentionGroupSize;
         DownsamplingFactor = other.DownsamplingFactor;
         NumMels = other.NumMels;
-        VocabSize = other.VocabSize;
+        _vocabSize = other._vocabSize;
         ModelPath = other.ModelPath;
         DropoutRate = other.DropoutRate;
         WarmupSteps = other.WarmupSteps;
@@ -69,8 +69,16 @@ public class EfficientConformerOptions : ModelOptions
     public int DownsamplingFactor { get; set; } = 8;
     /// <summary>Gets or sets the number of mel filterbank channels in the input features.</summary>
     public int NumMels { get; set; } = 80;
-    /// <summary>Gets or sets the number of output tokens the model predicts over.</summary>
-    public int VocabSize { get; set; } = 256;
+    /// <summary>Number of output tokens the model predicts over, blank (token 0) included.</summary>
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
+
+    private int? _vocabSize;
     /// <summary>Gets or sets the path of the pretrained ONNX model. The ONNX constructor sets it from its modelPath argument; setting it here does not load a model.</summary>
     public string? ModelPath { get; set; }
     /// <summary>Gets or sets the ONNX Runtime settings used when the model is loaded from an ONNX file.</summary>

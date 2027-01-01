@@ -206,6 +206,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// The final hidden state from the last forward pass.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Recurrent hidden state persisted across forward calls in stateful mode and graph replay")]
     private Tensor<T>? _lastHiddenState;
 
     /// <summary>
@@ -268,7 +269,12 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
     // Cached ones tensor for (1-z) computation — avoids per-timestep allocation
     [Scratch]
+    [KeepsActivation("Reusable constant ones tensor cached by shape to avoid per-timestep allocation")]
     private Tensor<T>? _cachedOnesForGate;
+
+    [Scratch]
+    [KeepsActivation("Reusable zero initial hidden state cached by batch size for non-stateful eager forward")]
+    private Tensor<T>? _cachedZeroHiddenState;
 
     /// <summary>
     /// Determines whether the layer returns the full sequence of hidden states or just the final state.
@@ -913,19 +919,25 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
         if (rank == 1)
         {
-            // 1D input [total] -> treat as single batch, single sequence step
+            // 1D input [total] -> treat as single batch, single sequence step.
+            // Keep the reshape/slice/pad on the engine so compiled plans read
+            // each step's live input rather than baking the first traced values.
             batchSize = 1;
             sequenceLength = 1;
             int totalSize = input.Shape[0];
-            int inferredInputSize = Math.Min(totalSize, _inputSize);
-
-            // Reshape to [1, 1, inputSize], padding if needed
-            var data = new T[_inputSize];
-            for (int i = 0; i < inferredInputSize && i < input.Length; i++)
+            if (totalSize == _inputSize)
             {
-                data[i] = input.Data.Span[i];
+                input3D = Engine.Reshape(input, [1, 1, _inputSize]);
             }
-            input3D = new Tensor<T>(new[] { 1, 1, _inputSize }, new Vector<T>(data));
+            else if (totalSize > _inputSize)
+            {
+                input3D = Engine.Reshape(Engine.TensorSlice(input, [0], [_inputSize]), [1, 1, _inputSize]);
+            }
+            else
+            {
+                var pad = new Tensor<T>([_inputSize - totalSize]);
+                input3D = Engine.Reshape(Engine.TensorConcatenate(new[] { input, pad }, axis: 0), [1, 1, _inputSize]);
+            }
         }
         else if (rank == 2)
         {
@@ -1095,11 +1107,8 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             }
         }
 
-        // Cache input only if training
-        if (IsTrainingMode)
-        {
-            _lastInput = input3D;
-        }
+        // Cache input only when needed for manual backward
+        SaveForBackward(ref _lastInput, input3D);
 
         // Standard non-streaming RNN semantics: every forward starts from a ZERO
         // initial hidden state. The previous code only allocated _lastHiddenState
@@ -1119,8 +1128,21 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             || _lastHiddenState is null
             || _lastHiddenState.Shape[0] != batchSize)
         {
-            // Non-pooled zero initial state: GraphMode captures h0 by reference across replays.
-            _lastHiddenState = TensorScope.Detach(new Tensor<T>([batchSize, _hiddenSize]));
+            if (!_stateful && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+            {
+                if (_cachedZeroHiddenState is null
+                    || _cachedZeroHiddenState.Shape[0] != batchSize
+                    || _cachedZeroHiddenState.Shape[1] != _hiddenSize)
+                {
+                    _cachedZeroHiddenState = TensorScope.Detach(new Tensor<T>([batchSize, _hiddenSize]));
+                }
+                _lastHiddenState = _cachedZeroHiddenState;
+            }
+            else
+            {
+                // Non-pooled zero initial state: GraphMode captures h0 by reference across replays.
+                _lastHiddenState = TensorScope.Detach(new Tensor<T>([batchSize, _hiddenSize]));
+            }
         }
 
         var inputCandidateBias = _bh;
@@ -1203,10 +1225,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         var UrT = Engine.TensorTranspose(_Ur);
         var UhT = Engine.TensorTranspose(_Uh);
 
+        int[] xtShape = [batchSize, _inputSize];
         for (int t = 0; t < sequenceLength; t++)
         {
             // Extract current time step input: slice axis 1 (sequence) at timestep t
-            var xt = Engine.Reshape(input3D.Slice(1, t, t + 1), [batchSize, _inputSize]);
+            var xt = Engine.Reshape(input3D.Slice(1, t, t + 1), xtShape);
 
             // GRU recurrence (Cho et al. 2014; PyTorch nn.GRU update convention).
             // Every step uses tape-connected Engine ops — gate/candidate activations
@@ -1229,7 +1252,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             var h_candidate = ActivateTape(hPre, _vectorActivation, _activation, gate: false);
 
             // Compute (1 - z) using cached ones tensor — avoids per-timestep allocation
-            if (_cachedOnesForGate == null || !_cachedOnesForGate._shape.SequenceEqual(z._shape))
+            if (_cachedOnesForGate == null
+                || _cachedOnesForGate._shape.Length != z._shape.Length
+                || (_cachedOnesForGate._shape.Length == 2
+                    ? (_cachedOnesForGate._shape[0] != z._shape[0] || _cachedOnesForGate._shape[1] != z._shape[1])
+                    : !_cachedOnesForGate._shape.AsSpan().SequenceEqual(z._shape)))
             {
                 _cachedOnesForGate = Tensor<T>.CreateDefault(z._shape, NumOps.One);
             }
@@ -1261,11 +1288,35 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             }
         }
 
+        if (lastZ is not null)
+        {
+            SaveForBackward(ref _lastZ, lastZ);
+        }
+        else
+        {
+            _lastZ = null;
+        }
+
+        if (lastR is not null)
+        {
+            SaveForBackward(ref _lastR, lastR);
+        }
+        else
+        {
+            _lastR = null;
+        }
+
+        if (lastH_candidate is not null)
+        {
+            SaveForBackward(ref _lastH, lastH_candidate);
+        }
+        else
+        {
+            _lastH = null;
+        }
+
         if (IsTrainingMode)
         {
-            _lastZ = lastZ;
-            _lastR = lastR;
-            _lastH = lastH_candidate;
             _lastHiddenState = _stateful ? PersistState(currentHiddenState) : currentHiddenState;
         }
         else if (_stateful)
@@ -1517,36 +1568,16 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            // Use Engine operations for parameter updates
-            var scaledWz = Engine.TensorMultiplyScalar(_dWz, learningRate);
-            var scaledWr = Engine.TensorMultiplyScalar(_dWr, learningRate);
-            var scaledWh = Engine.TensorMultiplyScalar(_dWh, learningRate);
-            var scaledUz = Engine.TensorMultiplyScalar(_dUz, learningRate);
-            var scaledUr = Engine.TensorMultiplyScalar(_dUr, learningRate);
-            var scaledUh = Engine.TensorMultiplyScalar(_dUh, learningRate);
-            var scaledBz = Engine.TensorMultiplyScalar(_dbz, learningRate);
-            var scaledBr = Engine.TensorMultiplyScalar(_dbr, learningRate);
-            var scaledBh = Engine.TensorMultiplyScalar(_dbh, learningRate);
-
-            Engine.TensorSubtractInPlace(_Wz, scaledWz);
-            Engine.TensorSubtractInPlace(_Wr, scaledWr);
-            Engine.TensorSubtractInPlace(_Wh, scaledWh);
-            Engine.TensorSubtractInPlace(_Uz, scaledUz);
-            Engine.TensorSubtractInPlace(_Ur, scaledUr);
-            Engine.TensorSubtractInPlace(_Uh, scaledUh);
-            Engine.TensorSubtractInPlace(_bz, scaledBz);
-            Engine.TensorSubtractInPlace(_br, scaledBr);
-            Engine.TensorSubtractInPlace(_bh, scaledBh);
-
-            Engine.InvalidatePersistentTensor(_Wz);
-            Engine.InvalidatePersistentTensor(_Wr);
-            Engine.InvalidatePersistentTensor(_Wh);
-            Engine.InvalidatePersistentTensor(_Uz);
-            Engine.InvalidatePersistentTensor(_Ur);
-            Engine.InvalidatePersistentTensor(_Uh);
-            Engine.InvalidatePersistentTensor(_bz);
-            Engine.InvalidatePersistentTensor(_br);
-            Engine.InvalidatePersistentTensor(_bh);
+            // Zero-allocation fused in-place SGD updates (eliminates 9 temporary scaled-gradient tensors per step)
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _Wz, _dWz, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _Wr, _dWr, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _Wh, _dWh, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _Uz, _dUz, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _Ur, _dUr, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _Uh, _dUh, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _bz, _dbz, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _br, _dbr, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _bh, _dbh, learningRate, NumOps);
         }
 
         // Invalidate stacked weight buffers since weights have been modified

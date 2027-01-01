@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AiDotNet.Helpers;
 using AiDotNet.Audio.Features;
 using EnginePadMode = AiDotNet.Tensors.Engines.PadMode;
@@ -21,6 +22,8 @@ namespace AiDotNet.TextToSpeech;
 public sealed class TacotronSpectrogram
 {
     private readonly double[,] _melBasis;
+    private readonly ConcurrentDictionary<Type, object> _hannWindowCache = new();
+    private readonly ConcurrentDictionary<Type, object> _melBasisTransposedCache = new();
 
     /// <summary>Creates the transform. Defaults are Tacotron 2 / FastSpeech 2's LJSpeech settings.</summary>
     public TacotronSpectrogram(int sampleRate = 22050, int fftSize = 1024, int hopLength = 256, int windowLength = 1024,
@@ -79,8 +82,8 @@ public sealed class TacotronSpectrogram
         int pad = FftSize / 2;
         if (audio.Length <= pad)
             throw new ArgumentException($"Reflect padding needs more than {pad} samples.", nameof(audio));
-        return EngineStft<T>.Magnitude(audio, FftSize, HopLength, EngineStft<T>.CenteredHann(FftSize, WindowLength),
-            EnginePadMode.Reflect);
+        var window = (Tensor<T>)_hannWindowCache.GetOrAdd(typeof(T), _ => EngineStft<T>.CenteredHann(FftSize, WindowLength));
+        return EngineStft<T>.Magnitude(audio, FftSize, HopLength, window, EnginePadMode.Reflect);
     }
 
     /// <summary>The log mel spectrogram of a recording, <c>[frames, melChannels]</c>.</summary>
@@ -95,7 +98,8 @@ public sealed class TacotronSpectrogram
         if (magnitude is null) throw new ArgumentNullException(nameof(magnitude));
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        var mel = engine.TensorMatMul(magnitude, engine.TensorTranspose(EngineStft<T>.Table(_melBasis)));
+        var basisT = (Tensor<T>)_melBasisTransposedCache.GetOrAdd(typeof(T), _ => engine.TensorTranspose(EngineStft<T>.Table(_melBasis)));
+        var mel = engine.TensorMatMul(magnitude, basisT);
         return engine.TensorLog(engine.TensorMax(mel, ops.FromDouble(ClipValue)));
     }
 

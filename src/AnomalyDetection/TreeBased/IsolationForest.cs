@@ -256,8 +256,13 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
 
         var values = ValuesWithoutInfinity(X);
         var random = RandomHelper.CreateSeededRandom(_randomSeed);
-        var builder = new ForestBuilder(values, d, (int)Math.Ceiling(Math.Log(samples) / Math.Log(2)), random,
-            Math.Max(1, (int)(_maxFeatures * d)));
+        int maxDepth = (int)Math.Ceiling(Math.Log(samples) / Math.Log(2));
+        const int MaxEstimatedTreeDepthShift = 20;
+        const long MaxEstimatedForestNodes = 1L << 22;
+        long maxNodesPerTree = Math.Min(2L * samples, 1L << Math.Min(maxDepth + 1, MaxEstimatedTreeDepthShift));
+        int estNodes = (int)Math.Min((long)_numTrees * maxNodesPerTree, MaxEstimatedForestNodes);
+        var builder = new ForestBuilder(values, d, maxDepth, random,
+            Math.Max(1, (int)(_maxFeatures * d)), estNodes);
         var roots = new int[_numTrees];
         var rows = new int[n];
         for (int i = 0; i < n; i++)
@@ -268,6 +273,7 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         var sample = new int[samples];
         for (int t = 0; t < roots.Length; t++)
         {
+            BuildCancellation.ThrowIfRequested();
             // The first steps of a Fisher-Yates shuffle draw the sample without replacement
             for (int i = 0; i < samples; i++)
             {
@@ -355,9 +361,36 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         return RowDistances.ToVector<T>(scores);
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Copies Matrix<T> to flat double[] via block copy for double and scalar fallback for other T.")]
     private static double[] ValuesWithoutInfinity(Matrix<T> X)
     {
-        var values = AnomalyTensorOps.ToDoubles(AnomalyTensorOps.ToTensor(X));
+        int rows = X.Rows;
+        int cols = X.Columns;
+        var values = new double[rows * cols];
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                var src = X.GetRowReadOnlySpan(r);
+                var dst = values.AsSpan(r * cols, cols);
+                System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), cols).CopyTo(dst);
+            }
+        }
+        else
+#endif
+        {
+            var numOps = MathHelper.GetNumericOperations<T>();
+            for (int r = 0; r < rows; r++)
+            {
+                var src = X.GetRowReadOnlySpan(r);
+                int offset = r * cols;
+                for (int c = 0; c < cols; c++) values[offset + c] = numOps.ToDouble(src[c]);
+            }
+        }
+
         foreach (double value in values)
         {
             if (double.IsInfinity(value))
@@ -407,20 +440,28 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         private readonly int[] _features;
         private readonly int _treeFeatures;
 
-        public List<int> SplitFeatures { get; } = new List<int>();
-        public List<double> SplitValues { get; } = new List<double>();
-        public List<int> LeftChildren { get; } = new List<int>();
-        public List<int> RightChildren { get; } = new List<int>();
-        public List<int> MissingChildren { get; } = new List<int>();
-        public List<double> PathLengths { get; } = new List<double>();
+        public List<int> SplitFeatures { get; }
+        public List<double> SplitValues { get; }
+        public List<int> LeftChildren { get; }
+        public List<int> RightChildren { get; }
+        public List<int> MissingChildren { get; }
+        public List<double> PathLengths { get; }
 
-        public ForestBuilder(double[] values, int d, int maxDepth, Random random, int treeFeatures)
+        private const int DefaultInitialNodeCapacity = 64;
+
+        public ForestBuilder(double[] values, int d, int maxDepth, Random random, int treeFeatures, int initialCapacity = DefaultInitialNodeCapacity)
         {
             _values = values;
             _d = d;
             _maxDepth = maxDepth;
             _random = random;
             _treeFeatures = treeFeatures;
+            SplitFeatures = new List<int>(initialCapacity);
+            SplitValues = new List<double>(initialCapacity);
+            LeftChildren = new List<int>(initialCapacity);
+            RightChildren = new List<int>(initialCapacity);
+            MissingChildren = new List<int>(initialCapacity);
+            PathLengths = new List<double>(initialCapacity);
             _features = new int[d];
             for (int j = 0; j < d; j++)
             {

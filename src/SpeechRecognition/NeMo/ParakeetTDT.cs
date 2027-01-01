@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 /// depthwise-separable convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A small LSTM remembers the words written so far and a joint network combines it with each audio frame to pick the next token or "nothing yet".</para>
 /// <para>
-/// The encoder is Fast Conformer at parakeet-tdt-0.6b's size: 8x depthwise-separable subsampling of 256 channels, 24 blocks, width 1024, 8 heads and a 9-wide depthwise kernel (Rekesh et al. 2023, section 3.1). The decoder is a TDT: a 640-unit LSTM prediction network and a 640-wide joint network whose output also predicts each emission's duration among 0 to 4 frames, trained with the TDT loss and decoded by skipping the predicted frames. SpecAugment masks the features in training (section 3.1). The decoder trains with the token-and-duration transducer loss and decodes greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The encoder is Fast Conformer at parakeet-tdt-0.6b's size: 8x depthwise-separable subsampling of 256 channels, 24 blocks, width 1024, 8 heads and a 9-wide depthwise kernel (Rekesh et al. 2023, section 3.1). The decoder is a TDT: a 640-unit LSTM prediction network and a 640-wide joint network whose output also predicts each emission's duration among 0 to 4 frames, trained with the TDT loss and decoded by skipping the predicted frames. SpecAugment masks the features in training (section 3.1). The decoder trains with the token-and-duration transducer loss and decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -51,7 +50,8 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
+    private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly ParakeetTDTOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -93,16 +93,17 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for ParakeetTDT.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -117,16 +118,24 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("ParakeetTDT does not support streaming.");
 
-    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    // Each token is its vocabulary entry; a token past the vocabulary list is SentencePiece's unknown sign "⁇".
     private string Text(List<int> tokens)
     {
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens)
         {
             if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
-            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration());
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();
@@ -153,7 +162,7 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     {
         var network = _network ?? throw new InvalidOperationException("No native network.");
         var joint = network.Joint(encoded, network.Predict(Array.Empty<int>()));
-        return Engine.Reshape(Engine.TensorSlice(joint, new[] { 0, 0, 0 }, new[] { encoded.Shape[0], 1, _options.VocabSize }), new[] { encoded.Shape[0], _options.VocabSize });
+        return Engine.Reshape(Engine.TensorSlice(joint, new[] { 0, 0, 0 }, new[] { encoded.Shape[0], 1, OutputFeatureWidth }), new[] { encoded.Shape[0], OutputFeatureWidth });
     }
 
     /// <inheritdoc/>
@@ -164,7 +173,7 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The transducer loss (Graves 2012) of the target labels over SpecAugmented features (Gulati et al. 2020, section 3.1).</remarks>

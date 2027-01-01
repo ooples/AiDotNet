@@ -260,6 +260,20 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         if (_denoiserOutput is not null) ResolveChain(new ILayer<T>[] { _denoiserOutput }, hidden);
     }
 
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        ExtractLayerReferences();
+        if (_denoiserOutput is not null)
+        {
+            var outShape = _denoiserOutput.GetOutputShape();
+            if (outShape.Length > 0 && outShape[outShape.Length - 1] > 0)
+            {
+                _dataWidth = outShape[outShape.Length - 1];
+            }
+        }
+    }
+
     /// <summary>
     /// Extracts private layer references from the unified Layers list.
     /// </summary>
@@ -524,6 +538,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
 
             _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
             _transformer.Fit(data, _columns);

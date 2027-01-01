@@ -94,13 +94,28 @@ internal static class Sam2SettingsValidation
             (o.MemoryAttentionFeedForwardDimension, nameof(ISam2Settings.MemoryAttentionFeedForwardDimension)), (o.MemoryFuserDimension, nameof(ISam2Settings.MemoryFuserDimension)),
         })
             if (value is <= 0) throw new ArgumentOutOfRangeException(name);
-        if (o.LearningRate <= 0 || o.ImageEncoderLearningRate < 0 || o.WeightDecay < 0 || o.MaxGradientNorm < 0)
-            throw new ArgumentOutOfRangeException(nameof(ISam2Settings.LearningRate), "Learning rates, weight decay and the clip must be non-negative.");
-        if (o.LayerDecay is <= 0 or > 1) throw new ArgumentOutOfRangeException(nameof(ISam2Settings.LayerDecay));
-        if (o.DropPath is < 0 or >= 1) throw new ArgumentOutOfRangeException(nameof(ISam2Settings.DropPath));
+        static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        static void NonNegative(double value, string name)
+        {
+            if (!Finite(value) || value < 0)
+                throw new ArgumentOutOfRangeException(name, "The value must be finite and non-negative.");
+        }
+        if (!Finite(o.LearningRate) || o.LearningRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(o.LearningRate), "The learning rate must be finite and positive.");
+        NonNegative(o.ImageEncoderLearningRate, nameof(o.ImageEncoderLearningRate));
+        NonNegative(o.WeightDecay, nameof(o.WeightDecay));
+        NonNegative(o.MaxGradientNorm, nameof(o.MaxGradientNorm));
+        if (o.LayerDecay is { } decay && !(decay > 0 && decay <= 1)) throw new ArgumentOutOfRangeException(nameof(o.LayerDecay));
+        if (o.DropPath is { } drop && !(drop >= 0 && drop < 1)) throw new ArgumentOutOfRangeException(nameof(o.DropPath));
         if (o.TrainingSteps <= 0 || o.WarmupSteps < 0) throw new ArgumentOutOfRangeException(nameof(ISam2Settings.TrainingSteps));
-        if (o.MaskFocalWeight < 0 || o.MaskDiceWeight < 0 || o.IouLossWeight < 0 || o.OcclusionLossWeight < 0 || o.CorrectionPoints < 0)
-            throw new ArgumentOutOfRangeException(nameof(ISam2Settings.MaskFocalWeight), "Loss weights and the click count cannot be negative.");
+        NonNegative(o.MaskFocalWeight, nameof(o.MaskFocalWeight));
+        NonNegative(o.MaskDiceWeight, nameof(o.MaskDiceWeight));
+        NonNegative(o.IouLossWeight, nameof(o.IouLossWeight));
+        NonNegative(o.OcclusionLossWeight, nameof(o.OcclusionLossWeight));
+        NonNegative(o.FocalGamma, nameof(o.FocalGamma));
+        if (!Finite(o.FocalAlpha) || o.FocalAlpha > 1)
+            throw new ArgumentOutOfRangeException(nameof(o.FocalAlpha), "Use a weight in [0, 1] or a finite negative value to disable class weighting.");
+        if (o.CorrectionPoints < 0) throw new ArgumentOutOfRangeException(nameof(o.CorrectionPoints));
     }
 }
 
@@ -113,13 +128,14 @@ internal sealed class Sam2Runtime<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
-    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
+    private IEngine _engine => Sam2Network<T>.ResolveEngine(_constructionEngine);
     private readonly ISam2Settings _settings;
     private readonly Sam2TrainingSettings _training;
     private readonly int _sizeIndex;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _userOptimizer;
     private readonly Sam2BankSettings? _bank;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private AdamWOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private Sam2Recipe? _maskRecipe;
 
     /// <param name="engine">The engine.</param>
     /// <param name="settings">The model's settings.</param>
@@ -403,6 +419,21 @@ internal sealed class Sam2Runtime<T>
         }
     }
 
+    // An independent image starts with an empty bank. Decode it once without encoding
+    // memory for a nonexistent next frame. The presence gate must replay on each image.
+    internal Tensor<T> IndependentImageLogits(Tensor<T> frame)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var (features, high0, high1) = EncodeVideoFrame(frame);
+        var (sparse, dense) = Network.EncodePrompts(null, null, null, null);
+        var (logits, _, presence) = Network.DecodeMasks(features, high0, high1, Network.DensePositional(), sparse, dense, false);
+        var present = _engine.TensorGreaterThan(presence, NumOps.Zero);
+        var absent = new Tensor<T>(logits.Shape.ToArray());
+        absent.AsWritableSpan().Fill(NumOps.FromDouble(-1024));
+        return _engine.TensorWhere(_engine.TensorBroadcastTo(_engine.Reshape(present, new[] { 1, 1, 1, 1 }),
+            logits.Shape.ToArray()), logits, absent);
+    }
+
     /// <summary>Segments one object through a set of images <c>[1, 3, H, W]</c> as a pseudo-video conditioned on a fresh
     /// self-sorting memory bank (Medical SAM 2), its draws seeded by <paramref name="seed"/>; every image's output.</summary>
     public Sam2FrameOutput<T>[] TrackImageSet(IReadOnlyList<Tensor<T>> images, IReadOnlyDictionary<int, Sam2Prompt<T>> prompts, int seed)
@@ -438,8 +469,9 @@ internal sealed class Sam2Runtime<T>
     {
         using var _arena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
+        bool primaryOnly = _training.AutomaticMaskTraining && points is null && labels is null && lowResLogits is null && !multimask;
         var (sparse, dense) = Network.EncodePrompts(points, labels, null, lowResLogits);
-        return Network.DecodeMasks(features.Embedding, features.HighRes0, features.HighRes1, Network.DensePositional(), sparse, dense, multimask);
+        return Network.DecodeMasks(features.Embedding, features.HighRes0, features.HighRes1, Network.DensePositional(), sparse, dense, multimask, primaryOnly);
     }
 
     // ------------------------------------------------------------------ training
@@ -475,10 +507,16 @@ internal sealed class Sam2Runtime<T>
         return new(_engine, Network, bank ? _training with { Bank = _bank } : _training);
     }
 
+    /// <summary>The optimizer used by the next training step, including its current schedule and moments.</summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> StepOptimizer => _optimizer ?? TrainingState().Optimizer;
+
     /// <summary>The trained parameters (read every step, as loading weights may replace them) and the optimizer: the
     /// recipe's AdamW unless one was given.</summary>
     private (List<Tensor<T>> Parameters, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer) TrainingState()
     {
+        if (_userOptimizer is not null)
+            return (Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList(), _userOptimizer);
+
         var recipe = new Sam2Recipe
         {
             LearningRate = _settings.LearningRate,
@@ -489,11 +527,29 @@ internal sealed class Sam2Runtime<T>
             Steps = _settings.TrainingSteps,
             WarmupSteps = _settings.WarmupSteps,
         };
-        _optimizer ??= _userOptimizer ?? Sam2Optimizer.Create(Network, Layers, recipe).Optimizer;
-        var parameters = _userOptimizer is null && _optimizer is AdamWOptimizer<T, Tensor<T>, Tensor<T>> paper
-            ? Sam2Optimizer.Refresh(paper, Network, Layers, recipe)
-            : Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList();
+        if (_optimizer is null)
+        {
+            var created = Sam2Optimizer.Create(Network, Layers, recipe);
+            _optimizer = created.Optimizer;
+            _maskRecipe = recipe;
+            return (created.Parameters, created.Optimizer);
+        }
+        var parameters = Sam2Optimizer.Refresh(_optimizer, Network, Layers, recipe, _maskRecipe);
+        _maskRecipe = recipe;
         return (parameters, _optimizer);
+    }
+
+    // Correction clicks draw a probability and a bounded pixel index. The memory bank
+    // draws probabilities too. If tracing declines after one of these draws, the
+    // eager retry must consume the same values and leave the generator advanced once.
+    private sealed class PromptDraws(Random source) : Random
+    {
+        public override double NextDouble()
+            => BitConverter.Int64BitsToDouble((long)Training.CompiledStepRandom<T>.StepCounter(
+                () => (ulong)BitConverter.DoubleToInt64Bits(source.NextDouble())));
+
+        public override int Next(int maxValue)
+            => (int)Training.CompiledStepRandom<T>.StepCounter(() => (ulong)source.Next(maxValue));
     }
 
     /// <summary>One training step (the caller sets training mode) on examples (frames and their masks, see
@@ -517,12 +573,28 @@ internal sealed class Sam2Runtime<T>
                 ? TrainingState() : (Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList(), configured);
         }
         Network.TrainingRandom = TrainingRandom;
+        Tensor<T> ExampleLoss(int i, Random random) => trainer.Loss(prepared[i].Images, prepared[i].Masks, plans[i], random);
+
+        // Each example carries its own prompt corrections and memory bank. The recipe's masked
+        // AdamW step needs the mean of their gradients, never all sets of activations at once.
+        // Draw plans in batch order above and clip, schedule and update only after averaging.
+        if (prepared.Count > 1 && ReferenceEquals(optimizer, _optimizer))
+            return Training.TapeTrainingStepper<T>.EagerAccumulatedObjectiveStep(
+                parameters, prepared.Count, i => ExampleLoss(i, TrainingRandom), optimizer, onGradients);
+
         Tensor<T> Objective()
         {
+            // A shape probe performs all corrective clicks too. It must not advance the
+            // training sequence before the actual update, including when capture declines.
+            var random = TrainingRandom;
+            if (Training.CompiledStepRandom<T>.AreDrawsSkipped)
+                random = new Random(_settings.Seed ?? 42);
+            else if (Training.CompiledStepRandom<T>.IsCapturingOrReplaying)
+                random = new PromptDraws(TrainingRandom);
             Tensor<T>? total = null;
             for (int i = 0; i < prepared.Count; i++)
             {
-                var loss = trainer.Loss(prepared[i].Images, prepared[i].Masks, plans[i], TrainingRandom);
+                var loss = ExampleLoss(i, random);
                 total = total is null ? loss : _engine.TensorAdd(total, loss);
             }
             return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / prepared.Count));

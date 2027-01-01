@@ -210,13 +210,19 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     private static readonly double[] NoDifferencing = { 1.0 };
 
     // The fitted coefficients in the form the shared ARMA recursion takes them.
-    private ArmaFit CurrentFit() => new ArmaFit
+    private ArmaFit CurrentFit()
     {
-        ArLags = Array.Empty<int>(),
-        Ar = Array.Empty<double>(),
-        MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
-        Ma = ArimaEstimation.ToDoubles(_maCoefficients),
-    };
+        int q = _maCoefficients.Length;
+        var maLags = q == 0 ? Array.Empty<int>() : new int[q];
+        for (int i = 0; i < q; i++) maLags[i] = i + 1;
+        return new ArmaFit
+        {
+            ArLags = Array.Empty<int>(),
+            Ar = Array.Empty<double>(),
+            MaLags = maLags,
+            Ma = ArimaEstimation.ToDoubles(_maCoefficients),
+        };
+    }
 
     /// <summary>
     /// Predicts the value one step past the end of the training series.

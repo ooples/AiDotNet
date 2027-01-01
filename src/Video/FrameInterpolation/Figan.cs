@@ -151,6 +151,8 @@ public partial class Figan<T> : FrameInterpolationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate,
                 }));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         InitializeLayers();
     }
@@ -205,9 +207,17 @@ public partial class Figan<T> : FrameInterpolationBase<T>
             int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int height = Architecture.InputHeight > 0 ? Architecture.InputHeight : _options.CropSize;
             int width = Architecture.InputWidth > 0 ? Architecture.InputWidth : _options.CropSize;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: channels, inputHeight: height, inputWidth: width,
-                numFeatures: _options.NumFeatures));
+            int bottleneckChannels = MathHelper.Clamp(
+                Math.Max(8, _options.NumFeatures) + Math.Max(1, _options.NumScales) * 4 + Math.Max(0, _options.CropSize / 16),
+                8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: channels, inputHeight: height, inputWidth: width,
+                    numFeatures: _options.NumFeatures),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.LayersPerModule),
+                kernelSize: _options.KernelSize,
+                leakyReluSlope: _options.LeakyReluSlope));
         }
 
         if (_discriminator.Count == 0) _discriminator.AddRange(BuildDiscriminator());

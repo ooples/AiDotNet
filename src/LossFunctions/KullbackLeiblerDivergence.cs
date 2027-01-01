@@ -129,6 +129,7 @@ public class KullbackLeiblerDivergence<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
+                if (p == 0.0) continue;
                 double q = Unsafe.Add(ref qRef, i);
                 double safeQ = Math.Abs(q) < eps ? (q < 0.0 ? -eps : eps) : q;
                 double ratio = p / safeQ;
@@ -144,6 +145,7 @@ public class KullbackLeiblerDivergence<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
+                if (p == 0.0) continue;
                 double q = Unsafe.Add(ref qRef, i);
                 double safeQ = Math.Abs(q) < eps ? (q < 0.0 ? -eps : eps) : q;
                 double ratio = p / safeQ;

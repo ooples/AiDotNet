@@ -7,7 +7,11 @@ using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Graph;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Options;
 
@@ -84,6 +88,7 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     private readonly ConvolutionalLayer<T> _maskHidden;
     private readonly ConvolutionalLayer<T> _maskOut;
     private bool _shapesProbed;
+    private bool _shapesProbing;
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -143,6 +148,10 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     /// <inheritdoc/>
     protected override bool SupportsBatchedEstimateFlow => true;
 
+    // Only the three recurrent values cross a refinement boundary in inference. Keeping
+    // the full unrolled backward workspace after fitting competes with loading a second result.
+    internal override bool ReleaseCpuTrainingWorkspaceAfterFit => NumIterations > 1;
+
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => EstimateFlowFromStackedPair(input);
 
@@ -169,15 +178,20 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     /// <inheritdoc/>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_shapesProbed) return;
-        _shapesProbed = true;
+        if (_shapesProbed || _shapesProbing) return;
+        _shapesProbing = true;
         int saved = NumIterations;
         NumIterations = 1;
         try
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
+            _shapesProbed = true;
         }
-        finally { NumIterations = saved; }
+        finally
+        {
+            NumIterations = saved;
+            _shapesProbing = false;
+        }
     }
 
     /// <inheritdoc/>
@@ -229,8 +243,15 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
         var flowNext = new Tensor<T>([batch, 2, h, w]);
         var flowPrev = new Tensor<T>([batch, 2, h, w]);
         Tensor<T>? upsampled = null;
+        // Keep both correlation pyramids, context and attention in the caller's
+        // arena. Only the decoder's intermediates die at a refinement boundary.
+        // Never rewind the caller's arena or detach a value kept by a trace.
+        using var scratch = NumIterations > 1 && InferenceRecycleActive && !IsTrainingMode && !Engine.SupportsGpu
+            && !GraphCaptureCompatibility.IsActive && !GraphMode.IsActive && !GradientRecording.IsRecording<T>()
+            && LayerForwardObserver<T>.Current is null ? TensorArena.Create() : null;
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var corrNext = FlowMatching<T>.CorrelationLookup(pyramidNext, flowNext, CorrelationRadius);
             var corrPrev = FlowMatching<T>.CorrelationLookup(pyramidPrev, flowPrev, CorrelationRadius);
             var flow = Engine.TensorConcatenate([flowNext, flowPrev], axis: 1);
@@ -252,9 +273,17 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
             flowPrev = Engine.TensorAdd(flowPrev, Engine.TensorNarrow(delta, 1, 2, 2));
             // The reference splits the mask as (previous, next).
             upsampled = FlowMatching<T>.ConvexUpsample(flowNext, Engine.TensorNarrow(mask, 1, maskPlanes, maskPlanes), UpsampleFactor);
+            if (scratch is not null && iter + 1 < NumIterations)
+            {
+                net = DetachFromArena(net);
+                flowNext = DetachFromArena(flowNext);
+                flowPrev = DetachFromArena(flowPrev);
+                scratch.Reset();
+            }
         }
 
-        return upsampled ?? throw new InvalidOperationException("VideoFlow needs at least one refinement iteration.");
+        if (upsampled is null) throw new InvalidOperationException("VideoFlow needs at least one refinement iteration.");
+        return scratch is null ? upsampled : DetachFromArena(upsampled);
     }
 
     /// <inheritdoc/>

@@ -216,17 +216,31 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
-        _trees.Clear();
         // System.Random is not thread-safe and the trees are grown in parallel: each tree's seed is drawn here, in
         // order, and the tree samples from its own generator. A seeded fit is then the same on every run.
         var treeSeeds = new List<int>(_options.NumberOfTrees);
         for (int i = 0; i < _options.NumberOfTrees; i++) treeSeeds.Add(_random.Next());
 
+        // Convert feature columns and targets once instead of once per tree.
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var target = DecisionTreeRegression<T>.ToDoubles(y);
+        for (int r = 0; r < target.Length; r++)
+        {
+            if (double.IsNaN(target[r]) || double.IsInfinity(target[r]))
+            {
+                throw new ArgumentException("Training targets must be finite.", nameof(y));
+            }
+        }
+        var allRows = new int[x.Rows];
+        for (int r = 0; r < allRows.Length; r++) allRows[r] = r;
+
         var treeTasks = treeSeeds.Select(treeSeed => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             var treeRandom = RandomHelper.CreateSeededRandom(treeSeed);
             // Extremely randomized trees: random thresholds, grown on the whole training set. This used to grow
             // ordinary best-split trees on bootstrap samples -- a random forest under another name.
@@ -237,7 +251,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
                 UseRandomThresholds = true
             };
 
-            tree.Train(x, y);
+            tree.TrainOnColumns(columns, target, allRows);
             return tree;
         }));
 
@@ -245,7 +259,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
 
         // The averaged importances were defined but never computed, so FeatureImportances stayed empty after a fit
         // and nothing recorded how many features the ensemble reads.
-        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -286,6 +300,27 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
+        // Fast path for hard-split double/float prediction using flat cache-friendly tree arrays.
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
+        {
+            var flatTrees = new DecisionTreeRegression<T>.FlatRegressionTree[_trees.Count];
+            bool allFlat = true;
+            for (int t = 0; t < _trees.Count; t++)
+            {
+                if (_trees[t].FeatureImportances.Length > 0 && input.Columns != _trees[t].FeatureImportances.Length) { allFlat = false; break; }
+                var flat = _trees[t].Flatten();
+                if (flat is null) { allFlat = false; break; }
+                flatTrees[t] = flat;
+            }
+
+            if (allFlat)
+            {
+                return await DecisionTreeRegression<T>.FlatRegressionTree.PredictEnsembleAsync(
+                    input, flatTrees, 0.0, 1.0 / flatTrees.Length, NumOps)
+                    .ConfigureAwait(false);
+            }
+        }
+
         // Predict sequentially for deterministic results.
         // Parallel execution can cause floating-point accumulation order differences.
         var predictions = new List<Vector<T>>(_trees.Count);
@@ -309,19 +344,35 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </summary>
     /// <param name="numFeatures">The number of features in the model.</param>
     /// <returns>A task representing the asynchronous calculation operation.</returns>
-    protected override async Task CalculateFeatureImportancesAsync(int numFeatures)
+    [AiDotNet.Attributes.ScalarKernel("Averages per-tree feature importances across a small feature vector without per-tree vector allocations.")]
+    protected override Task CalculateFeatureImportancesAsync(int numFeatures)
     {
-        var importanceTasks = _trees.Select(tree => new Func<Vector<T>>(() => tree.FeatureImportances));
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-
-        var engine = AiDotNetEngine.Current;
-        var sum = engine.FillZero<T>(numFeatures);
-        foreach (var imp in allImportances)
+        if (_trees.Count == 0 || numFeatures == 0)
         {
-            sum = engine.Add(sum, imp.Length == numFeatures ? imp : imp.GetSubVector(0, numFeatures));
+            FeatureImportances = new Vector<T>(numFeatures);
+            return Task.CompletedTask;
         }
 
-        FeatureImportances = engine.Divide(sum, NumOps.FromDouble(_trees.Count));
+        var sum = new double[numFeatures];
+        for (int t = 0; t < _trees.Count; t++)
+        {
+            var imp = _trees[t].FeatureImportances;
+            int len = Math.Min(numFeatures, imp.Length);
+            for (int f = 0; f < len; f++)
+            {
+                sum[f] += NumOps.ToDouble(imp[f]);
+            }
+        }
+
+        double invTrees = 1.0 / _trees.Count;
+        var result = new T[numFeatures];
+        for (int f = 0; f < numFeatures; f++)
+        {
+            result[f] = NumOps.FromDouble(sum[f] * invTrees);
+        }
+
+        FeatureImportances = new Vector<T>(result);
+        return Task.CompletedTask;
     }
 
     /// <summary>

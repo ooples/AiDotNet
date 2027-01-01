@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -133,6 +134,17 @@ public class HessenbergDecomposition<T> : MatrixDecompositionBase<T>
     /// <summary>Zeroes every entry below the first subdiagonal (rounding residue of the reduction).</summary>
     private Matrix<T> KeepUpperHessenberg(Matrix<T> matrix)
     {
+        if (typeof(T) == typeof(double))
+        {
+            int n = matrix.Rows;
+            var span = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsWritableSpan();
+            for (int i = 2; i < n; i++)
+            {
+                span.Slice(i * n, i - 1).Clear();
+            }
+            return matrix;
+        }
+
         return Engine.TensorTriu(Tensor<T>.FromMatrix(matrix), -1).ToMatrix();
     }
 

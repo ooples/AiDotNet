@@ -73,6 +73,8 @@ internal static class OptionSensitivityFixtureSetup
         => network is AiDotNet.TextToSpeech.EndToEnd.Kokoro<T> kokoro
             ? kokoro.ParameterCount
             : network is AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B<T> metaVoice ? MetaVoiceOptionFixture.ParameterCount(metaVoice)
+            : network is AiDotNet.VisionLanguage.Foundational.LXMERT<T> lxmert
+                ? lxmert.GetParameterChunks().Sum(chunk => (long)chunk.Length)
             : network.GetParameters().Length;
 
     internal static string ResolveEffectiveControlGroup<T>(INeuralNetworkModel<T> network, string option, int steps)
@@ -99,7 +101,11 @@ internal static class OptionSensitivityFixtureSetup
                 && option is "NumCollocationPointsPerScale" or "ManualScaleWeights" or "CouplingWeight" ? "multiscale-solve"
             : network is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>
                 && option is "NumQueries" or "NumLearnableQueries" or "ModelSize" ? "mqformer-published"
+            : network is AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO<T>
+                && option is "NumQueries" or "ModelSize" ? "maskdino-published"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+            : network is AiDotNet.NeuralRadianceFields.Models.InstantNGP<T> && NeuralRadianceFieldsOptionFixture.HandlesInstantNGP(option) ? "instantngp-" + option
+            : network is AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T> && NeuralRadianceFieldsOptionFixture.HandlesGaussianSplatting(option) ? "gaussiansplatting-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
             : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
@@ -123,6 +129,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T> && option == "LearningRate" ? "llama-omni-text-stage"
             : network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> && option == "LearningRate" ? "concerto-pretraining"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
+            : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "SoftDtwWarp" ? "natural-alignment-loss"
             : network is AiDotNet.TextToSpeech.Vocoders.WaveGlow<T> && option == "SegmentSamples" ? "waveglow-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.UnivNet<T> && option == "SegmentSize" ? "univnet-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.MelGAN<T> && option is "SegmentSize" or "SamplingSeed" ? "melgan-recording-crop"
@@ -139,6 +146,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T> or AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T> ? "infilling-" + option
             : network is AiDotNet.Video.Enhancement.Upscale4KAgent<T> && option == "RollbackThreshold" ? "4k-reflection"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T> && option == "StaticChunkSize" ? "cosy-streaming-flow"
+            : network is AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T> && option == "SampleRate" ? "cosy-recording-mel"
             : network is AiDotNet.TextToSpeech.CodecBased.UniAudio<T> ? "uniaudio-" + option
         : option == nameof(AiDotNet.Models.Options.ModelOptions.Seed) ? "model-options-seed"
             : network is AiDotNet.TextToSpeech.CodecBased.Voicebox<T> && option == "MaximumPhoneDuration" ? "voicebox-duration-cap"
@@ -239,7 +247,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.Vocoders.MultiBandMelGAN<T> && option is "SegmentSize" or "SamplingSeed" ? "multi-band-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.BigVGAN<T> && option == "SegmentSize" ? "bigvgan-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.MultiBandMelGAN<T> && option is "MelMean" or "MelScale" ? "vocoder-normalization"
-            : IsVocoderFrontendOption(option) && network is AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T>
+            : IsVocoderFrontendOption(network, option) && network is AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T>
                 or AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T> ? "vocoder-frontend"
             : network is AiDotNet.TextToSpeech.CodecBased.Voicebox<T> && option is "UseNativeEnglishFallback" or "SpectrogramMaskMinimum" ? "voicebox-" + option
 
@@ -301,6 +309,10 @@ internal static class OptionSensitivityFixtureSetup
         var task = ObserveTask(network, input, option, observe);
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));
+        if (network is AiDotNet.NeuralRadianceFields.Models.InstantNGP<T> ngp && NeuralRadianceFieldsOptionFixture.HandlesInstantNGP(option))
+            task = OptionSensitivityHarness.Combine(task, NeuralRadianceFieldsOptionFixture.ObserveInstantNGP(ngp, option));
+        if (network is AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T> gs && NeuralRadianceFieldsOptionFixture.HandlesGaussianSplatting(option))
+            task = OptionSensitivityHarness.Combine(task, NeuralRadianceFieldsOptionFixture.ObserveGaussianSplatting(gs, option));
 
         // The convolutions take any image size; these two set the size the model declares as its input.
         if (network is AiDotNet.NeuralNetworks.Pix2Pix<T> pix2Pix && option is "ImageHeight" or "ImageWidth")
@@ -338,6 +350,12 @@ internal static class OptionSensitivityFixtureSetup
             task = OptionSensitivityHarness.Combine(task,
                 OptionSensitivityHarness.Fingerprint(trajectory.ToArray().Select(ops.ToDouble)));
         }
+
+        // LXMERT's 146M FP32 values would require a second contiguous 586 MB vector
+        // here. Its chunks follow the same flat order, including the auxiliary streams.
+        if (network is AiDotNet.VisionLanguage.Foundational.LXMERT<T> lxmert)
+            return OptionSensitivityHarness.Combine(task,
+                OptionSensitivityHarness.FingerprintFlatParameters(lxmert.GetParameterChunks()));
 
         // Vector.Select materializes another full vector (and a double copy for float models).
         // Stream conversions so a paper-scale model needs only the existing parameter snapshot.
@@ -942,6 +960,15 @@ internal static class OptionSensitivityFixtureSetup
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> fastSpeech && option == "DurationScale")
             return ObserveDurationScale(fastSpeech);
+        // The warp penalty enters the alignment loss itself. Different alignment costs can
+        // have the same gradient when the same path is optimal.
+        if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> alignedSpeech && option == "SoftDtwWarp")
+        {
+            var settings = (AiDotNet.TextToSpeech.CodecBased.NaturalSpeechOptions)alignedSpeech.GetOptions();
+            var alignedSample = NaturalSpeechLossTests.Recording(input, settings);
+            var alignmentLoss = alignedSpeech.EvaluateTrainingObjective(alignedSample);
+            return OptionSensitivityHarness.Fingerprint(new[] { AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble(alignmentLoss) });
+        }
         if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> naturalFrontend && option == "AddBlank")
             // This is the actual text preprocessing path; Predict(Tensor) already receives phoneme IDs.
             // A punctuation token is phonemized without loading the optional eSpeak library.
@@ -951,6 +978,11 @@ internal static class OptionSensitivityFixtureSetup
             return UniAudioOptionFixture.ObserveFrontend(uniAudio);
         if (AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Handles(network, option))
             return AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Observe(network);
+        // Synthesis from untrained text can be entirely unvoiced. Use the same recording
+        // with both models to exercise the sample-rate dependent prompt and vocoder filters.
+        if (network is AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T> cosyFrontend && option == "SampleRate")
+            return OptionSensitivityHarness.Fingerprint(cosyFrontend.MelSpectrogram(ChatterboxFixture.Recording<T>())
+                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T> streamingCosy && option == "StaticChunkSize")
             return CosyVoiceStreamingOptionFixture.Observe(streamingCosy);
         if (network is AiDotNet.TextToSpeech.CodecBased.Voicebox<T> durationVoicebox && option == "MaximumPhoneDuration")
@@ -1647,17 +1679,17 @@ internal static class OptionSensitivityFixtureSetup
             var moshiOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
             return new Tensor<T>(new[] { ids.Length }, new Vector<T>(ids.Select(id => moshiOps.FromDouble(id)).ToArray()));
         }
-        if (network is AiDotNet.TextToSpeech.Vocoders.Vocos<T> vocos && !IsVocoderFrontendOption(option))
+        if (network is AiDotNet.TextToSpeech.Vocoders.Vocos<T> vocos && !IsVocoderFrontendOption(network, option))
         {
             var settings = (AiDotNet.TextToSpeech.Vocoders.VocosOptions)vocos.GetOptions();
             return MelFrames<T>(settings.MelChannels, 3);
         }
-        if (network is AiDotNet.TextToSpeech.Vocoders.WaveNet<T> waveNet && !IsVocoderFrontendOption(option))
+        if (network is AiDotNet.TextToSpeech.Vocoders.WaveNet<T> waveNet && !IsVocoderFrontendOption(network, option))
         {
             var settings = (AiDotNet.TextToSpeech.Vocoders.WaveNetOptions)waveNet.GetOptions();
             return MelFrames<T>(settings.MelChannels, 1);
         }
-        if (network is AiDotNet.TextToSpeech.Vocoders.WaveRNN<T> waveRnn && !IsVocoderFrontendOption(option))
+        if (network is AiDotNet.TextToSpeech.Vocoders.WaveRNN<T> waveRnn && !IsVocoderFrontendOption(network, option))
         {
             var settings = (AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions)waveRnn.GetOptions();
             return MelFrames<T>(settings.MelChannels, 2);
@@ -1671,11 +1703,14 @@ internal static class OptionSensitivityFixtureSetup
             return (Tensor<T>)typeof(AiDotNet.Audio.Speaker.CAMPlusPlus<T>).GetMethod("PreprocessAudio",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(cam, new object[] { camWaveform })!;
         }
-        if (IsVocoderFrontendOption(option) && network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> native
+        if (IsVocoderFrontendOption(network, option) && network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> native
             && native.GetOptions() is AiDotNet.TextToSpeech.Vocoders.VocoderOptions vocoder
             && network is AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T> or AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>)
         {
-            var recording = VocoderRecording<T>(vocoder);
+            // Keep the WaveNet recording identical across the control and every frontend perturbation.
+            // Deriving its length from the changed FFT would also change the number of synthesis frames.
+            var recording = network is AiDotNet.TextToSpeech.Vocoders.WaveNet<T>
+                ? VocoderRecording<T>(2048) : VocoderRecording<T>(vocoder);
             return network is AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T> segment
                 ? segment.ComputeMel(recording) : ((AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>)network).ComputeMel(recording);
         }
@@ -1737,12 +1772,15 @@ internal static class OptionSensitivityFixtureSetup
     private static bool IsIndexFlowOption(string option) => option is
         "LatentFusionProbability" or "ClassDropout" or "WavenetDropout" or "DitHeads";
 
-    private static bool IsVocoderFrontendOption(string option) => option is
-        "MelMinFrequency" or "MelMaxFrequency" or "WindowSize" or "MelMean" or "MelScale" or "EnergyMin" or "EnergyMax";
+    private static bool IsVocoderFrontendOption<T>(INeuralNetworkModel<T> network, string option) =>
+        (network is AiDotNet.TextToSpeech.Vocoders.WaveNet<T> && option is "SampleRate" or "FftSize")
+        || option is "MelMinFrequency" or "MelMaxFrequency" or "WindowSize" or "MelMean" or "MelScale" or "EnergyMin" or "EnergyMax";
 
     private static Tensor<T> VocoderRecording<T>(AiDotNet.TextToSpeech.Vocoders.VocoderOptions options)
+        => VocoderRecording<T>(Math.Max(2 * options.FftSize, 8 * options.HopSize));
+
+    private static Tensor<T> VocoderRecording<T>(int length)
     {
-        int length = Math.Max(2 * options.FftSize, 8 * options.HopSize);
         return AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(SineRamp<T>(length, 0.13, 0.4), CosineRamp<T>(length, 0.37, 0.2));
     }
 
@@ -2441,6 +2479,9 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions mixedQuery
             && option is nameof(mixedQuery.NumQueries) or nameof(mixedQuery.NumLearnableQueries) or nameof(mixedQuery.ModelSize))
             mixedQuery.ArchitectureOverride = null;
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions maskDino
+            && option is nameof(maskDino.NumQueries) or nameof(maskDino.ModelSize))
+            maskDino.ArchitectureOverride = null;
         if (options is AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions translation)
         {
             // These two describe the ResNet generator, and the epoch counts act once an epoch has ended.
@@ -2779,6 +2820,11 @@ internal static class OptionSensitivityFixtureSetup
         }
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.ISam2Settings)
         {
+            // Compare the initial interactive prompt with no prompt. Corrective clicks
+            // require an initial prompt, so neither arm can use the fixture's extra click.
+            if (options is AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options masks &&
+                option == nameof(masks.AutomaticMaskTraining))
+                masks.CorrectionPoints = 0;
             // DropPath and ImageSize default to null (the size preset's rate, the architecture's side); the generic
             // perturbations of null (1, 2) are out of range, so start each from an explicit value.
             if (option == "DropPath")

@@ -281,22 +281,34 @@ public partial class RepParameterizationLayer<T> : LayerBase<T>, IShapeContract
         }
 
         // Use Engine.TensorSlice to split mean and logvar
-        _lastMean = Engine.TensorSlice(processInput, [0, 0], [batchSize, latentSize]);
-        _lastLogVar = Engine.TensorSlice(processInput, [0, latentSize], [batchSize, latentSize]);
+        var mean = Engine.TensorSlice(processInput, [0, 0], [batchSize, latentSize]);
+        var logVar = Engine.TensorSlice(processInput, [0, latentSize], [batchSize, latentSize]);
+        if (IsTrainingMode && !InferenceMode.IsActive)
+        {
+            // Keep mean/logvar live during training forwards (including under GradientTape) so
+            // VariationalAutoencoder.ForwardForTraining can read LastMean/LastLogVariance for KL.
+            _lastMean = mean;
+            _lastLogVar = logVar;
+        }
+        else
+        {
+            SaveForBackward(ref _lastMean, mean);
+            SaveForBackward(ref _lastLogVar, logVar);
+        }
 
         Tensor<T> output;
         if (IsTrainingMode)
         {
             // z = mean + exp(0.5 * logvar) * epsilon, epsilon ~ N(0, I) (Kingma & Welling 2014, eq. 10). The noise
             // carries no gradient; mean and logvar receive theirs through the engine ops.
-            var stdDev = Engine.TensorExp(Engine.TensorMultiplyScalar(_lastLogVar, NumOps.FromDouble(0.5)));
-            output = Engine.TensorAdd(_lastMean, ScaleByStandardNormalNoise(stdDev));
+            var stdDev = Engine.TensorExp(Engine.TensorMultiplyScalar(logVar, NumOps.FromDouble(0.5)));
+            output = Engine.TensorAdd(mean, ScaleByStandardNormalNoise(stdDev));
         }
         else
         {
             // Deterministic inference uses the posterior mean (no sampling).
             _lastEpsilon = null;
-            output = _lastMean;
+            output = mean;
         }
 
         // Restore original shape for any-rank support (output is half the input size)
@@ -317,51 +329,14 @@ public partial class RepParameterizationLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// <paramref name="stdDev"/> times fresh standard-normal noise. Eagerly the noise is drawn here; while a
-    /// compiled graph is traced it is drawn each time the node replays, so every compiled step samples new noise as
-    /// the eager tape does (a noise tensor captured at trace time would replay the same sample forever). The
-    /// gradient with respect to <paramref name="stdDev"/> is the noise of that step.
+    /// <paramref name="stdDev"/> times fresh standard-normal noise routed through <see cref="AiDotNet.Training.CompiledStepRandom{T}"/>
+    /// so every compiled step samples fresh noise as the eager tape does and replay-agreement verification reuses the
+    /// same draw instead of advancing <see cref="LayerBase{T}.Random"/> an extra step.
     /// </summary>
     private Tensor<T> ScaleByStandardNormalNoise(Tensor<T> stdDev)
     {
-        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
-        {
-            _lastEpsilon = StandardNormal(stdDev._shape);
-            return Engine.TensorMultiply(stdDev, _lastEpsilon);
-        }
-
-        var scope = AiDotNet.Tensors.Engines.Compilation.GraphMode.Current
-            ?? throw new InvalidOperationException("GraphMode reported active without a scope.");
-        var captured = stdDev;
-        var stepNoise = new Tensor<T>?[1];
-        return scope.RecordUnary(
-            AiDotNet.Tensors.Engines.Compilation.LazyNodeType.Custom,
-            "VaeReparameterizationNoise",
-            stdDev,
-            stdDev._shape,
-            (replayEngine, result) =>
-            {
-                using var noGrad = new NoGradScope<T>();
-                var noise = StandardNormal(captured._shape);
-                stepNoise[0] = noise;
-                _lastEpsilon = noise;
-                var scaled = replayEngine.TensorMultiply(captured, noise);
-                AiDotNet.Tensors.Engines.DirectGpuTensorEngine.CopyResultInto(replayEngine, scaled, result);
-            },
-            (gradOutput, inputs, _, _, gradEngine, gradAccumulator) =>
-                DifferentiableOps.AccumulateGrad(
-                    gradAccumulator, inputs[0],
-                    gradEngine.TensorMultiply(gradOutput, stepNoise[0]
-                        ?? throw new InvalidOperationException("The reparameterization noise node was differentiated before it ran.")),
-                    gradEngine));
-    }
-
-    private Tensor<T> StandardNormal(int[] shape)
-    {
-        var noise = new Tensor<T>(shape);
-        var span = noise.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(Random.NextGaussian());
-        return noise;
+        _lastEpsilon = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(stdDev._shape, Random);
+        return Engine.TensorMultiply(stdDev, _lastEpsilon);
     }
 
     /// <summary>

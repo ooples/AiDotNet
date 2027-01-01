@@ -1330,6 +1330,66 @@ public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IModelWit
         return (weights, bias);
     }
 
+    /// <summary>
+    /// Solves the sample-weighted ridge problem <c>min_(w, b) (1/W) Σ w_i (y_i - b - x_i·w)² + λ ||w||²</c>,
+    /// where <c>W = Σ w_i</c>. Reduces to <see cref="FitRidgeRegression"/> when all weights are equal.
+    /// </summary>
+    private protected (Vector<T> Weights, T Bias) FitWeightedRidgeRegression(
+        Matrix<T> x, Vector<T> y, Vector<T> sampleWeights, double lambda)
+    {
+        int n = x.Rows;
+        int p = x.Columns;
+        if (n == 0)
+            throw new ArgumentException("Training data cannot be empty (n == 0).", nameof(x));
+        if (y.Length != n)
+            throw new ArgumentException($"Target length ({y.Length}) must match data rows ({n}).", nameof(y));
+        if (sampleWeights.Length != n)
+            throw new ArgumentException($"Weight length ({sampleWeights.Length}) must match data rows ({n}).", nameof(sampleWeights));
+        if (lambda < 0)
+            throw new ArgumentOutOfRangeException(nameof(lambda), "The L2 strength cannot be negative.");
+
+        var wTensor = sampleWeights.AsTensor();
+        var wDoubles = wTensor.Cast<double>().ToArray();
+        double totalWeightDouble = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double wi = wDoubles[i];
+            if (wi < 0 || double.IsNaN(wi) || double.IsInfinity(wi))
+                throw new ArgumentOutOfRangeException(nameof(sampleWeights), "Sample weights must be finite and non-negative.");
+            totalWeightDouble += wi;
+        }
+
+        if (!(totalWeightDouble > 0.0))
+            return FitRidgeRegression(x, y, lambda);
+
+        var normW = Engine.TensorDivideScalar(wTensor, NumOps.FromDouble(totalWeightDouble));
+        T targetMean = Engine.DotProduct(normW.ToVector(), y);
+        if (p == 0)
+            return (new Vector<T>(0), targetMean);
+
+        var features = Tensor<T>.FromMatrix(x);
+        var columnMean = Engine.TensorMatMul(Engine.Reshape(normW, new[] { 1, n }), features);
+        var centered = Engine.TensorSubtract(features, Engine.TensorBroadcastTo(columnMean, new[] { n, p }));
+        var centeredTarget = Engine.TensorSubtractScalar(y.AsTensor(), targetMean);
+
+        // Pre-scale so nothing squared can overflow a narrow T, weighted by sqrt(w_i / W).
+        var columnScale = ColumnScale(centered);
+        T targetScale = PeakMagnitude(centeredTarget);
+        var rootW = Engine.TensorSqrt(normW);
+        var rootWCol = Engine.TensorBroadcastTo(Engine.Reshape(rootW, new[] { n, 1 }), new[] { n, p });
+        var z = Engine.TensorMultiply(Engine.TensorDivide(centered, Engine.TensorBroadcastTo(columnScale, new[] { n, p })), rootWCol);
+        var t = Engine.Reshape(Engine.TensorMultiply(Engine.TensorDivideScalar(centeredTarget, targetScale), rootW), new[] { n, 1 });
+        var zTransposed = Engine.TensorTranspose(z);
+
+        var scale = Engine.Reshape(columnScale, new[] { p });
+        var ridge = Engine.TensorDiag(Engine.TensorMultiplyScalar(Engine.TensorReciprocal(Engine.TensorSquare(scale)), NumOps.FromDouble(lambda)));
+        var v = LinalgDispatch<T>.Solve(Engine.TensorAdd(Engine.TensorMatMul(zTransposed, z), ridge), Engine.TensorMatMul(zTransposed, t));
+
+        var weights = Engine.TensorMultiplyScalar(Engine.TensorDivide(Engine.Reshape(v, new[] { p }), scale), targetScale).ToVector();
+        T bias = NumOps.Subtract(targetMean, Engine.DotProduct(Engine.Reshape(columnMean, new[] { p }).ToVector(), weights));
+        return (weights, bias);
+    }
+
     /// <summary>Linear predictions <c>X·w + b</c>.</summary>
     private protected Vector<T> PredictLinear(Matrix<T> x, Vector<T> weights, T bias)
         => Engine.TensorAddScalar(Engine.MatrixVectorMultiply(x, weights).AsTensor(), bias).ToVector();

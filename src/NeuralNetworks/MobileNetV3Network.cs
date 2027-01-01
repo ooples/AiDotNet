@@ -52,13 +52,18 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Searching for MobileNetV3", "https://arxiv.org/abs/1905.02244", Year = 2019, Authors = "Andrew Howard, Mark Sandler, Grace Chu, Liang-Chieh Chen, Bo Chen, Mingxing Tan, Weijun Wang, Yukun Zhu, Ruoming Pang, Vijay Vasudevan, Quoc V. Le, Hartwig Adam")]
-[PaperOptimizer(OptimizerKind.RmsProp, Momentum = 0.9, WeightDecay = 1e-5,
+[PaperOptimizer(OptimizerKind.RmsProp, Momentum = 0.9, Rho = 0.9, Epsilon = 1e-3, WeightDecay = 1e-5,
+                VelocityIncludesLearningRate = true, MaxGradientNorm = 0,
                 LearningRate = 0.1, ReferenceBatchSize = 4096,
+                ExcludeBiasAndNormFromWeightDecay = true,
                 Schedule = LearningRateSchedulerType.Step, StepSize = 3, DecayRate = 0.99,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Howard et al. 2019, Sec. 6: RMSProp with 0.9 momentum, an initial learning rate of 0.1 at batch size 4096, a decay rate of 0.01 every 3 epochs, and l2 weight decay of 1e-5. The authors' training settings (tensorflow/models, slim/nets/mobilenet) multiply the rate by 0.99 every 3 epochs, so the 0.01 is the part taken off. This model does NOT currently train with RMSProp: our implementation drives the loss to infinity on this network at 1e-3 and at the 7.8e-4 the linear scaling rule produces, where Adam trains at the same rate. The optimizer built here is therefore Adam and the report says so, rather than the paper value being deleted to hide the difference.")]
+                Source = "Howard et al. 2019, Sec. 6: TensorFlow's RMSPropOptimizer with 0.9 momentum, an initial learning rate of 0.1 at batch size 4096, a decay rate of 0.01 every 3 epochs, and l2 weight decay of 1e-5. The authors' training settings (tensorflow/models, slim/nets/mobilenet) multiply the rate by 0.99 every 3 epochs, so the 0.01 is the part taken off. The paper states neither the decay of the mean square nor the epsilon; 0.9 and 1e-3 are those of the same group's MnasNet and EfficientNet training code, whose accumulator starts at 1 and which does not clip gradients.")]
 public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool FitsPaperRateToBatch => true;
+
     /// <inheritdoc/>
     private protected override bool RowsPredictIndependently(int sampleRank)
         => InferenceForwardDeclaredBy(typeof(MobileNetV3Network<T>)) && LayersKeepRowsApart(sampleRank);
@@ -136,11 +141,7 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
             InputType.ThreeDimensional,
             nameof(MobileNetV3Network<T>));
 
-        // Verified rather than built from the recipe: see the declaration above. The paper
-        // specifies RMSProp, our RMSProp diverges on this network, and the report states that
-        // difference instead of the declaration being trimmed to match what works.
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        _optimizer = optimizer ?? TensorFlowRmsProp.CreateFor(this);
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture);
 
         // Per Howard et al. ICCV 2019: ensure deterministic BLAS for reproducible
@@ -148,6 +149,48 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
         EnsureDeterministicBlas();
 
         InitializeLayers();
+    }
+
+    // Layout 1 has the paper's squeeze-and-excitation and batch norm. Earlier files would give other answers.
+    private const string LayoutEntry = "MobileNetV3Network.$layers";
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (Architecture.Layers is { Count: > 0 }) return;
+        state.DeclareLayoutVersion(LayoutEntry, 1, _ => { });
+        state.RefuseLayoutsBelow(LayoutEntry, 1, _ => SavedModelFormat.EarlierVersion(GetType(),
+            "Its squeeze-and-excitation and batch normalization differed from the published network.").Message);
+    }
+
+    /// <summary>Loads a torchvision MobileNetV3 state dict (<c>features.N</c>, <c>classifier.0</c> and <c>classifier.3</c>).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        var blocks = Layers.OfType<InvertedResidualBlock<T>>().ToList();
+        var convolutions = Layers.OfType<ConvolutionalLayer<T>>().ToList();
+        var norms = Layers.OfType<BatchNormalizationLayer<T>>().ToList();
+        if (convolutions.Count != 3 || norms.Count != 2 || Layers[^1] is not DenseLayer<T> head)
+            throw new InvalidOperationException("Weights can only be loaded into the generated MobileNetV3 layers.");
+
+        void Load(ConvolutionalLayer<T> conv, string weight, string? bias)
+            => TextToSpeech.CodecBased.TorchParameters.Conv2d(conv, source, weight, conv.GetFilters().Shape.ToArray(), bias);
+        void Stage(int index, string prefix)
+        {
+            Load(convolutions[index], prefix + ".0.weight", null);
+            TextToSpeech.CodecBased.TorchParameters.BatchNorm(norms[index], source, prefix + ".1.", convolutions[index].OutputDepth);
+        }
+
+        Stage(0, "features.0");
+        for (int i = 0; i < blocks.Count; i++) blocks[i].LoadTorchWeights(source, $"features.{i + 1}");
+        Stage(1, $"features.{blocks.Count + 1}");
+        int inputs = convolutions[1].OutputDepth, hidden = convolutions[2].OutputDepth;
+        // torchvision writes the first classifier layer as nn.Linear, this network as a convolution of one pixel.
+        var weights = source.Read("classifier.0.weight", new[] { hidden, inputs });
+        var biases = source.Read("classifier.0.bias", new[] { hidden });
+        var linear = AiDotNet.ModelLoading.TorchTensorSource.From((name, _) => name == "w" ? weights : biases);
+        TextToSpeech.CodecBased.TorchParameters.Conv2d(convolutions[2], linear, "w", new[] { hidden, inputs, 1, 1 }, "b");
+        TextToSpeech.CodecBased.TorchParameters.Linear(Engine, head, hidden, _options.NumClasses, source, "classifier.3.weight", "classifier.3.bias");
     }
 
     private static bool _determinismSet;
@@ -198,6 +241,8 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
         {
             // Use MobileNetV3-specific layer configuration
             Layers.AddRange(LayerHelper<T>.CreateDefaultMobileNetV3Layers(_options));
+            MobileNetInitialization.Initialize(Layers, _options.InputChannels, _options.InputHeight, _options.InputWidth, _options.NumClasses,
+                Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         }
 
         // Set eval mode: BN with constant spatial input in training mode normalizes to zero
@@ -293,7 +338,7 @@ public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
                 { "Variant", _options.Variant.ToString() },
                 { "WidthMultiplier", _options.Alpha },
                 { "NumClasses", _options.NumClasses },
-                { "InputShape", $"{_options.InputChannels}x{_options.InputHeight}x{_options.InputWidth}" },
+                { "InputShape", string.Join("x", _options.InputShape) },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },

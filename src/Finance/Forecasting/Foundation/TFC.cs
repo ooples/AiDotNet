@@ -118,12 +118,14 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
     /// consumed by <see cref="DenormalizeForecast"/>. Tensor-shaped [B, 1] so it broadcasts
     /// against the forecast. NULL when no forward has run yet.</summary>
     [Scratch]
+    [KeepsActivation("RevIN per-instance mean statistics required by DenormalizeForecast")]
     private Tensor<T>? _revinMeanTensor;
 
     /// <summary>Per-instance standard deviation captured by <see cref="ApplyInstanceNormalization"/>,
     /// consumed by <see cref="DenormalizeForecast"/>. Tensor-shaped [B, 1]. NULL when no forward
     /// has run yet.</summary>
     [Scratch]
+    [KeepsActivation("RevIN per-instance std statistics required by DenormalizeForecast")]
     private Tensor<T>? _revinStdTensor;
 
     #endregion
@@ -179,6 +181,8 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -204,6 +208,8 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);

@@ -125,8 +125,10 @@ public sealed class FinancialA2CActionProvenanceTests
         var labelledState = State(4, 9);
         var before = fixture.Agent.GetParameters().ToArray();
         fixture.Agent.Train(labelledState, OneHot(3, 2));
-        Assert.Equal(labelledState.ToArray(), Assert.Single(fixture.Actor.TrainingInputs));
-        Assert.Equal(labelledState.ToArray(), Assert.Single(fixture.Critic.TrainingInputs));
+        // A compiled step may run the forward again, so the count is not fixed. No run may see the pending state.
+        Assert.NotEmpty(fixture.Actor.TrainingInputs);
+        Assert.NotEmpty(fixture.Critic.TrainingInputs);
+        Assert.All(fixture.Actor.TrainingInputs.Concat(fixture.Critic.TrainingInputs), input => Assert.Equal(labelledState.ToArray(), input));
         Assert.False(before.SequenceEqual(fixture.Agent.GetParameters().ToArray()));
         Assert.Throws<InvalidOperationException>(() => fixture.Agent.StoreExperience(pendingState, unconsumed, 2.0, pendingState, true));
         Assert.Equal(0.0, fixture.Agent.Train());
@@ -253,8 +255,11 @@ public sealed class FinancialA2CActionProvenanceTests
         public FinancialA2CAgent<double> Agent { get; }
         public RecordingLayer Actor { get; } = new(3);
         public RecordingLayer Critic { get; } = new(1);
+        // The recording layer reads its input on the host. A compiled step refuses such a trace and runs the forward again.
+        private readonly AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions _outer = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
         public ProvenanceFixture(int batchSize = 1, int warmup = 0)
         {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(new() { EnableCompilation = false });
             var options = Options(A2C, 4, 3, seed: 14);
             options.BatchSize = batchSize;
             options.WarmupSteps = warmup;
@@ -271,6 +276,10 @@ public sealed class FinancialA2CActionProvenanceTests
             Actor.TrainingInputs.Clear();
             Critic.TrainingInputs.Clear();
         }
-        public void Dispose() => Agent.Dispose();
+        public void Dispose()
+        {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(_outer);
+            Agent.Dispose();
+        }
     }
 }

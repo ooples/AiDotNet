@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using Newtonsoft.Json;
 
 using AiDotNet.Attributes;
@@ -144,6 +145,7 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
 
         for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var currentSolution = SpawnIndividual(inputData.XTrain);
             var currentStepData = EvaluateSolution(currentSolution, inputData);
 

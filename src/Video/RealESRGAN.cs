@@ -720,10 +720,33 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
     private Tensor<T> Sharpened(Tensor<T> target)
     {
         // The mask works on images in [0, 1] and clips to them, so another scale would be cut off without a word.
-        var values = ConversionsHelper.ToDoubles<T>(target.ToArray());
-        if (values.Length > 0 && (values.Min() < -1e-6 || values.Max() > 1 + 1e-6))
-            throw new ArgumentException(
-                "RealESRGAN trains on images in [0, 1]; the target has values outside that range.", nameof(target));
+        var span = target.Data.Span;
+        if (typeof(T) == typeof(float))
+        {
+            ref float fRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                float v = System.Runtime.CompilerServices.Unsafe.Add(ref fRef, i);
+                if (v < -1e-6f || v > 1f + 1e-6f)
+                    throw new ArgumentException("RealESRGAN trains on images in [0, 1]; the target has values outside that range.", nameof(target));
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                double v = System.Runtime.CompilerServices.Unsafe.Add(ref dRef, i);
+                if (v < -1e-6 || v > 1.0 + 1e-6)
+                    throw new ArgumentException("RealESRGAN trains on images in [0, 1]; the target has values outside that range.", nameof(target));
+            }
+        }
+        else
+        {
+            var values = ConversionsHelper.ToDoubles<T>(span);
+            if (values.Length > 0 && (values.Min() < -1e-6 || values.Max() > 1 + 1e-6))
+                throw new ArgumentException("RealESRGAN trains on images in [0, 1]; the target has values outside that range.", nameof(target));
+        }
         return RealBasicVsrCore<T>.UnsharpMask(target, UnsharpWeight, UnsharpKernelSize, UnsharpThreshold);
     }
 

@@ -271,6 +271,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     // a boundary one layer short, so never restore the indices from model state.
     [Scratch] private int? _connectorLayer;
     [Scratch] private int _builtEncoderEnd;
+    private bool _normalizePredictImages = true;
 
     /// <summary>The first layer after the vision encoder and connector, or halfway through caller-supplied layers.</summary>
     private protected int EncoderLayerEnd => _builtEncoderEnd;
@@ -354,6 +355,24 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
             + $"ProjectionDim is now {saved}.");
     }
 
+    /// <inheritdoc/>
+    private protected override (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild()
+    {
+        // Default _normalizePredictImages to false before ModelStateEnvelope.ReadOwned runs:
+        // current checkpoints carry the serialized field and restore true during envelope read, while
+        // pre-normalization legacy checkpoints (e.g., 0.236.1) lack the field and intentionally stay false
+        // after Finish(true). Only a failed load (Finish(false)) rolls back to the pre-load value.
+        bool previous = _normalizePredictImages;
+        _normalizePredictImages = false;
+        return (
+            Prepare: static () => { },
+            Finish: committed =>
+            {
+                if (!committed)
+                    _normalizePredictImages = previous;
+            });
+    }
+
     /// <summary>
     /// The output of a loaded ONNX graph for an image, for models whose published language model is not implemented: they
     /// cannot answer in native mode, and a single-input graph never sees a prompt.
@@ -387,6 +406,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// <inheritdoc/>
     protected override string? TrainingUnavailableReason =>
         IsOnnxMode ? OnnxTrainingUnavailableReason : base.TrainingUnavailableReason;
+
+    /// <inheritdoc/>
+    private protected override double? DefaultBaseOptimizerLearningRate =>
+        Options is AiDotNet.Optimizers.IModelTrainingDefaults defaults ? defaults.LearningRate : null;
 
     /// <summary>
     /// Gets whether this model is running in ONNX inference mode.
@@ -435,6 +458,189 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected abstract Tensor<T> PreprocessImage(Tensor<T> image);
 
     /// <summary>
+    /// Applies <see cref="PreprocessImage"/> during prediction when this model is configured for 3D image inputs
+    /// and <paramref name="image"/> matches <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>.
+    /// Models whose native stack accepts post-patch-embedding token sequences forward non-image tensors unchanged.
+    /// </summary>
+    private protected Tensor<T> PreprocessPredictImage(Tensor<T> image)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (Architecture.InputType == InputType.ThreeDimensional)
+        {
+            int channels = ImageChannels;
+            if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
+                && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
+            {
+                return AdaptImageForTokenEncoder(PreprocessImage(image));
+            }
+        }
+
+        if (TryGetImageNormalizationStats(out var mean, out var std)
+            && !IsUntouchedDefaultNormalization(mean, std))
+        {
+            return NormalizePredictInput(image, mean, std);
+        }
+
+        return image;
+    }
+
+    private bool TryGetImageNormalizationStats(out double[]? mean, out double[]? std)
+    {
+        switch (Options)
+        {
+            case Generative.GenerativeVLMOptions gen:
+                mean = gen.ImageMean;
+                std = gen.ImageStd;
+                return true;
+            case Foundational.FoundationalVLMOptions found:
+                mean = found.ImageMean;
+                std = found.ImageStd;
+                return true;
+            case Encoders.VisionEncoderOptions enc:
+                mean = enc.ImageMean;
+                std = enc.ImageStd;
+                return true;
+            case Encoders.ContrastiveEncoderOptions cont:
+                mean = cont.ImageMean;
+                std = cont.ImageStd;
+                return true;
+            default:
+                mean = null;
+                std = null;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Converts a 4D image tensor <c>[B, C, H, W]</c> to a 3D spatial token sequence <c>[B, H*W, C]</c>
+    /// only when the model's own default stack (not caller-supplied <c>Architecture.Layers</c>) is
+    /// configured for 3D image inputs and starts with a linear token projection (<see cref="DenseLayer{T}"/>)
+    /// feeding transformer attention blocks (e.g. CoCa, GIT, PaLI), so <see cref="MultiHeadAttentionLayer{T}"/>
+    /// receives <c>[B, seqLen, embedDim]</c> instead of a rank-4 image tensor.
+    /// </summary>
+    private protected Tensor<T> AdaptImageForTokenEncoder(Tensor<T> tensor)
+    {
+        if (Architecture.InputType == InputType.ThreeDimensional
+            && Architecture.Layers is not { Count: > 0 }
+            && tensor.Rank == 4 && ImageChannels > 0 && tensor._shape[1] == ImageChannels
+            && Layers.Count > 1 && Layers[0] is DenseLayer<T>
+            && Layers.Any(layer => layer is MultiHeadAttentionLayer<T>))
+        {
+            int batch = tensor._shape[0];
+            int channels = tensor._shape[1];
+            int height = tensor._shape[2];
+            int width = tensor._shape[3];
+            var nhwc = Engine.TensorPermute(tensor, new[] { 0, 2, 3, 1 });
+            return Engine.Reshape(nhwc, new[] { batch, height * width, channels });
+        }
+
+        return tensor;
+    }
+
+    private static readonly double[] s_clipDefaultMean = [0.48145466, 0.4578275, 0.40821073];
+    private static readonly double[] s_clipDefaultStd = [0.26862954, 0.26130258, 0.27577711];
+    private static readonly double[] s_imageNetDefaultMean = [0.485, 0.456, 0.406];
+    private static readonly double[] s_imageNetDefaultStd = [0.229, 0.224, 0.225];
+
+    private static bool SequenceAlmostEqual(double[]? values, double[] expected)
+    {
+        if (values is null || values.Length != expected.Length)
+            return false;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (Math.Abs(values[i] - expected[i]) > 1e-12)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsUntouchedDefaultNormalization(double[]? mean, double[]? std)
+    {
+        bool defaultClip = (mean is null || SequenceAlmostEqual(mean, s_clipDefaultMean))
+            && (std is null || SequenceAlmostEqual(std, s_clipDefaultStd));
+        bool defaultImageNet = (mean is null || SequenceAlmostEqual(mean, s_imageNetDefaultMean))
+            && (std is null || SequenceAlmostEqual(std, s_imageNetDefaultStd));
+        return defaultClip || defaultImageNet;
+    }
+
+    /// <summary>
+    /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when this model is configured
+    /// for 3D image inputs (<see cref="InputType.ThreeDimensional"/>) and <paramref name="input"/> matches
+    /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Non-image tensors (such as
+    /// post-patch-embedding token sequences) are forwarded unchanged when <paramref name="mean"/> and
+    /// <paramref name="std"/> carry untouched CLIP/ImageNet defaults, and normalized feature-wise along the
+    /// last axis only when the caller explicitly configures custom statistics.
+    /// </summary>
+    private static readonly double[] s_clipMean = [0.48145466, 0.4578275, 0.40821073];
+    private static readonly double[] s_clipStd = [0.26862954, 0.26130258, 0.27577711];
+    private static readonly double[] s_imageNetMean = [0.485, 0.456, 0.406];
+    private static readonly double[] s_imageNetStd = [0.229, 0.224, 0.225];
+
+    private protected Tensor<T> NormalizePredictInput(
+        Tensor<T> input,
+        double[]? mean = null,
+        double[]? std = null,
+        bool featureOnly = false)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Length == 0)
+            return AdaptImageForTokenEncoder(input);
+
+        int channels = ImageChannels;
+        if (!featureOnly
+            && ((_normalizePredictImages && IsOnnxMode) || !IsUntouchedDefaultNormalization(mean, std))
+            && Architecture.InputType == InputType.ThreeDimensional
+            && channels > 0 && (input.Rank == 3 || input.Rank == 4)
+            && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
+        {
+            return AdaptImageForTokenEncoder(NormalizeImage(input, mean, std));
+        }
+
+        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
+        // defaults; apply feature-wise normalization when custom ImageMean / ImageStd are configured.
+        if (IsUntouchedDefaultNormalization(mean, std))
+            return featureOnly ? input : AdaptImageForTokenEncoder(input);
+
+        var resolvedMean = mean ?? s_clipMean;
+        var resolvedStd = std ?? s_clipStd;
+        if (input.Rank >= 1 && resolvedMean.Length > 0 && resolvedStd.Length > 0)
+        {
+            for (int c = 0; c < resolvedMean.Length; c++)
+            {
+                if (double.IsNaN(resolvedMean[c]) || double.IsInfinity(resolvedMean[c]))
+                    throw new ArgumentOutOfRangeException(nameof(mean), "Channel means must be finite.");
+            }
+            for (int c = 0; c < resolvedStd.Length; c++)
+            {
+                if (double.IsNaN(resolvedStd[c]) || double.IsInfinity(resolvedStd[c]) || resolvedStd[c] <= 0)
+                    throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
+            }
+
+            int lastDim = input.Shape[input.Rank - 1];
+            if (lastDim > 0)
+            {
+                var expandedMean = new double[lastDim];
+                var expandedStd = new double[lastDim];
+                for (int d = 0; d < lastDim; d++)
+                {
+                    expandedMean[d] = resolvedMean[d % resolvedMean.Length];
+                    expandedStd[d] = resolvedStd[d % resolvedStd.Length];
+                }
+
+                var featureShape = new int[input.Rank];
+                for (int i = 0; i < input.Rank - 1; i++) featureShape[i] = 1;
+                featureShape[input.Rank - 1] = lastDim;
+
+                var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedMean), featureShape), input._shape);
+                var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedStd), featureShape), input._shape);
+                return Engine.TensorDivide(Engine.TensorSubtract(input, meanTensor), stdTensor);
+            }
+        }
+
+        return input;
+    }
+
+    /// <summary>
     /// Postprocesses model output into the final result format.
     /// </summary>
     /// <param name="modelOutput">Raw output from the model.</param>
@@ -468,20 +674,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
                 throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
         }
 
-        int batches = image.Rank == 4 ? image.Shape[0] : 1;
-        int spatialSize = image.Length / batches / channels;
-        var values = ConversionsHelper.ToDoubles<T>(image.ToArray());
-        for (int batch = 0; batch < batches; batch++)
-        {
-            for (int c = 0; c < channels; c++)
-            {
-                int offset = (batch * channels + c) * spatialSize;
-                for (int i = 0; i < spatialSize; i++)
-                    values[offset + i] = (values[offset + i] - mean[c]) / std[c];
-            }
-        }
-
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), image._shape);
+        int[] channelShape = image.Rank == 4 ? [1, channels, 1, 1] : [channels, 1, 1];
+        var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(mean), channelShape), image._shape);
+        var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(std), channelShape), image._shape);
+        return Engine.TensorDivide(Engine.TensorSubtract(image, meanTensor), stdTensor);
     }
 
     /// <summary>

@@ -17,6 +17,7 @@ internal sealed class OpenVoiceTrainingController<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer);
     private readonly NeuralNetworkBase<T> _owner;
     private readonly OpenVoiceTrainingOptions _options;
+    private readonly OpenVoiceTrainingOptions _optimizerSettings;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _supplied;
     private readonly Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
     private IReadOnlyList<LayerBase<T>>? _selected;
@@ -24,8 +25,17 @@ internal sealed class OpenVoiceTrainingController<T>
     internal Action<string>? AfterStepForAudit { get; set; }
 
     internal OpenVoiceTrainingController(NeuralNetworkBase<T> owner, OpenVoiceTrainingGraph<T> graph,
-        OpenVoiceTrainingOptions options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? supplied)
-    { _owner = owner; Graph = graph; _options = options; _supplied = supplied; }
+        OpenVoiceTrainingOptions options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? supplied,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generator = null,
+        OpenVoiceTrainingOptions? optimizerSettings = null)
+    {
+        _owner = owner;
+        Graph = graph;
+        _options = options;
+        _optimizerSettings = optimizerSettings ?? options;
+        _supplied = supplied;
+        if (generator is not null) _optimizers.Add("generator", generator);
+    }
 
     internal IReadOnlyList<Tensor<T>> SelectParameters(IReadOnlyList<Tensor<T>> parameters)
     {
@@ -76,15 +86,42 @@ internal sealed class OpenVoiceTrainingController<T>
     {
         if (_supplied is not null) return _supplied;
         if (_optimizers.TryGetValue(group, out var existing)) return existing;
-        var schedule = new LambdaLRScheduler(_options.LearningRate,
-            _ => Math.Pow(_options.LearningRateDecay, Math.Truncate(_options.TrainingSteps / (double)Math.Max(1, _options.UpdatesPerEpoch))));
-        var optimizer = new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(_owner, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        var optimizer = CreateOptimizer(_owner, _optimizerSettings, progress: _options);
+        _optimizers.Add(group, optimizer);
+        return optimizer;
+    }
+
+    internal static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer(
+        NeuralNetworkBase<T> owner, OpenVoiceTrainingOptions training, OpenVoiceV2Options? generator = null,
+        OpenVoiceTrainingOptions? progress = null)
+    {
+        // The nested settings govern both steps. Explicit V2 generator settings can differ
+        // from the discriminator recipe without changing the user's training options.
+        var settings = training;
+        if (generator is not null)
         {
-            InitialLearningRate = _options.LearningRate, Beta1 = _options.Beta1, Beta2 = _options.Beta2,
-            Epsilon = _options.Epsilon, WeightDecay = _options.WeightDecay,
+            var defaults = new OpenVoiceV2Options();
+            settings = new OpenVoiceTrainingOptions(training);
+            if (generator.LearningRate != defaults.LearningRate) settings.LearningRate = generator.LearningRate;
+            if (generator.Beta1 != defaults.Beta1) settings.Beta1 = generator.Beta1;
+            if (generator.Beta2 != defaults.Beta2) settings.Beta2 = generator.Beta2;
+            if (generator.Epsilon != defaults.Epsilon) settings.Epsilon = generator.Epsilon;
+            if (generator.WeightDecay != defaults.WeightDecay) settings.WeightDecay = generator.WeightDecay;
+        }
+
+        // The counter belongs to the live training recipe, including after restoring a checkpoint.
+        var schedule = new LambdaLRScheduler(settings.LearningRate, _ =>
+        {
+            var live = progress ?? generator?.Training ?? training;
+            return Math.Pow(live.LearningRateDecay, Math.Truncate(live.TrainingSteps / (double)Math.Max(1, live.UpdatesPerEpoch)));
+        });
+        return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(owner, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = settings.LearningRate,
+            Beta1 = settings.Beta1, Beta2 = settings.Beta2,
+            Epsilon = settings.Epsilon, WeightDecay = settings.WeightDecay,
             EnableGradientClipping = false, LearningRateScheduler = schedule,
             SchedulerStepMode = SchedulerStepMode.StepPerBatch
         });
-        _optimizers.Add(group, optimizer); return optimizer;
     }
 }

@@ -320,6 +320,9 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
                     (float)learningRateValue, (float)_options.Epsilon, 0f))
                 continue;
 
+            if (TryStepHostSimd(param, grad, accSq, learningRateValue, _options.Epsilon))
+                continue;
+
             // accSqGrad += grad^2
             Engine.TensorAddInPlace(accSq, Engine.TensorMultiply(grad, grad));
 
@@ -328,6 +331,106 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
             var update = Engine.TensorMultiplyScalar(Engine.TensorDivide(grad, denom), CurrentLearningRate);
             Engine.TensorSubtractInPlace(param, update);
         }
+    }
+
+    private bool TryStepHostSimd(Tensor<T> param, Tensor<T> grad, Tensor<T> accSq, double lr, double epsilon)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || accSq.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !accSq.IsContiguous)
+        {
+            return false;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? aA = ((Tensor<float>)(object)accSq).GetCpuBackingForContiguousWrite(out int aO);
+            if (pA is null || gA is null || aA is null
+                || pO < 0 || gO < 0 || aO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || aO + length > aA.Length)
+            {
+                return false;
+            }
+
+            float lrF = (float)lr;
+            float epsF = (float)epsilon;
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<float>(lrF);
+                var vEps = new System.Numerics.Vector<float>(epsF);
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<float>(gA, gO + i);
+                    var a = new System.Numerics.Vector<float>(aA, aO + i) + g * g;
+                    a.CopyTo(aA, aO + i);
+                    var p = new System.Numerics.Vector<float>(pA, pO + i);
+                    p -= (g / (System.Numerics.Vector.SquareRoot(a) + vEps)) * vLr;
+                    p.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float a = aA[aO + i] + g * g;
+                aA[aO + i] = a;
+                pA[pO + i] -= (g / ((float)Math.Sqrt(a) + epsF)) * lrF;
+            }
+
+            accSq.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? aA = ((Tensor<double>)(object)accSq).GetCpuBackingForContiguousWrite(out int aO);
+            if (pA is null || gA is null || aA is null
+                || pO < 0 || gO < 0 || aO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || aO + length > aA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<double>(lr);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<double>(gA, gO + i);
+                    var a = new System.Numerics.Vector<double>(aA, aO + i) + g * g;
+                    a.CopyTo(aA, aO + i);
+                    var p = new System.Numerics.Vector<double>(pA, pO + i);
+                    p -= (g / (System.Numerics.Vector.SquareRoot(a) + vEps)) * vLr;
+                    p.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double a = aA[aO + i] + g * g;
+                aA[aO + i] = a;
+                pA[pO + i] -= (g / (Math.Sqrt(a) + epsilon)) * lr;
+            }
+
+            accSq.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

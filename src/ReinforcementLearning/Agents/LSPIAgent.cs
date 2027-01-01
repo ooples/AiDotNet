@@ -112,6 +112,7 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
         // current weights, one joint solve over phi(s, a), until ||w - w'|| < epsilon.
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             _iterations = iter + 1;
 
             var previousWeights = CloneWeights(_weights);

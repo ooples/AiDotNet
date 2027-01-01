@@ -130,6 +130,7 @@ internal static class AdditiveModelFitter
         long rounds = 0;
         for (int bag = 0; bag < bags; bag++)
         {
+            BuildCancellation.ThrowIfRequested();
             var (train, validation) = splits[bag];
             double start = StartingScore(train, targets, mains.LogLoss);
 
@@ -171,6 +172,7 @@ internal static class AdditiveModelFitter
             var strengths = Enumerable.Range(0, bags).Select(_ => new double[candidates.Count]).ToArray();
             for (int c = 0; c < candidates.Count; c++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var grid = Grid(candidates[c]);
                 for (int bag = 0; bag < bags; bag++)
                 {
@@ -183,6 +185,7 @@ internal static class AdditiveModelFitter
             grids = terms.Select(term => new double[term.Size]).ToArray();
             for (int bag = 0; bag < bags; bag++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var (bagGrids, _) = AdditiveTermBooster.Boost(terms, targets, scores[bag], splits[bag].Train,
                     splits[bag].Validation, pairs, random);
                 for (int p = 0; p < grids.Length; p++)
@@ -409,6 +412,7 @@ internal static class AdditiveTermBooster
         long state = 0;
         while (steps < maxSteps)
         {
+            BuildCancellation.ThrowIfRequested();
             if (settings.InnerBags == 0 && state % count == 0)
             {
                 samples[0] = Subsample(trainRows, settings.SubsampleRatio, random);

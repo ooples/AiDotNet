@@ -1,5 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SNVectorD = System.Numerics.Vector<double>;
+using SNVectorF = System.Numerics.Vector<float>;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -41,6 +43,9 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private int _nInputFeatures;
     private int _nOutputFeatures;
     private List<int[]>? _powers;
+    private int[]? _flatTermOffsets;
+    private int[]? _flatTermFeatIdx;
+    private int[]? _flatTermExps;
 
     /// <summary>
     /// Gets the degree of polynomial features.
@@ -120,6 +125,41 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         _nOutputFeatures = _powers.Count;
+
+        // Pre-flatten non-zero (featureIndex, exponent) descriptors once at Fit time
+        // so TransformCore allocates zero descriptor arrays per call.
+        int totalFactors = 0;
+        for (int p = 0; p < _nOutputFeatures; p++)
+        {
+            var pw = _powers[p];
+            for (int j = 0; j < _nInputFeatures; j++)
+            {
+                if (pw[j] != 0) totalFactors++;
+            }
+        }
+
+        var offsets = new int[_nOutputFeatures + 1];
+        var featIdx = new int[totalFactors];
+        var exps = new int[totalFactors];
+        int k = 0;
+        for (int p = 0; p < _nOutputFeatures; p++)
+        {
+            offsets[p] = k;
+            var pw = _powers[p];
+            for (int j = 0; j < _nInputFeatures; j++)
+            {
+                if (pw[j] != 0)
+                {
+                    featIdx[k] = j;
+                    exps[k] = pw[j];
+                    k++;
+                }
+            }
+        }
+        offsets[_nOutputFeatures] = k;
+        _flatTermOffsets = offsets;
+        _flatTermFeatIdx = featIdx;
+        _flatTermExps = exps;
     }
 
     private void GenerateCombinations(int nFeatures, int degree, List<int[]> result)
@@ -186,27 +226,26 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         var engine = Engine;
         int numRows = data.Rows;
-        var columnsToProcess = GetColumnsToProcess(data.Columns);
-
-        if (numRows == 0 || _powers.Count == 0)
-        {
-            return new Matrix<T>(numRows, _powers.Count);
-        }
-
         // The typed kernels build their term descriptors over the selected columns against the fitted power
         // vectors, so they only run when the two widths agree; otherwise the generic path keeps its behaviour.
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
-            && columnsToProcess.Length == _nInputFeatures)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
-            if (typeof(T) == typeof(double))
+            int[]? selectedCols = ColumnIndices is null ? null : GetColumnsToProcess(data.Columns);
+            int width = selectedCols is null ? data.Columns : selectedCols.Length;
+            if (width == _nInputFeatures)
             {
-                return TransformCoreDouble(data, columnsToProcess, _powers);
-            }
-            if (typeof(T) == typeof(float))
-            {
-                return TransformCoreFloat(data, columnsToProcess, _powers);
+                if (typeof(T) == typeof(double))
+                {
+                    return TransformCoreDouble(data, selectedCols);
+                }
+                if (typeof(T) == typeof(float))
+                {
+                    return TransformCoreFloat(data, selectedCols);
+                }
             }
         }
+
+        var columnsToProcess = GetColumnsToProcess(data.Columns);
 
         // Relevant feature columns and, lazily, their powers x_j^e
         var features = new Tensor<T>[_nInputFeatures];
@@ -246,40 +285,70 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return PreprocessingTensorOps.StackColumns(columns, numRows);
     }
 
-    private static Matrix<T> TransformCoreDouble(Matrix<T> data, int[] columnsToProcess, List<int[]> powers)
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, int[]? selectedCols)
     {
         int rows = data.Rows;
         int inCols = data.Columns;
-        int outCols = powers.Count;
-        int nFeat = columnsToProcess.Length;
-
-        // Compact non-zero (colIndex, exp) descriptors per term to avoid inner zero-exponent branches
-        var termCols = new int[outCols][];
-        var termExps = new int[outCols][];
-        for (int p = 0; p < outCols; p++)
-        {
-            var pw = powers[p];
-            int count = 0;
-            for (int j = 0; j < nFeat; j++) if (pw[j] != 0) count++;
-            var colsArr = new int[count];
-            var expsArr = new int[count];
-            int k = 0;
-            for (int j = 0; j < nFeat; j++)
-            {
-                if (pw[j] != 0)
-                {
-                    colsArr[k] = columnsToProcess[j];
-                    expsArr[k] = pw[j];
-                    k++;
-                }
-            }
-            termCols[p] = colsArr;
-            termExps[p] = expsArr;
-        }
-
+        int outCols = _nOutputFeatures;
         var result = new Matrix<T>(rows, outCols);
+        if (rows == 0 || outCols == 0) return result;
+
         ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        // Fast SIMD path for degree == 2 with all columns (the overwhelmingly common case)
+        if (_degree == 2 && selectedCols is null)
+        {
+            int vecSize = SNVectorD.Count;
+            uint copyBytes = (uint)(inCols * sizeof(double));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int srcRow = r * inCols;
+                int dstRow = r * outCols;
+                int outIdx = dstRow;
+
+                if (_includeBias)
+                {
+                    Unsafe.Add(ref dst, outIdx++) = 1.0;
+                }
+
+                // Degree 1: copy all input features directly
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, outIdx)),
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, srcRow)),
+                    copyBytes);
+                outIdx += inCols;
+
+                // Degree 2: x_i * x_j for j = (interactionOnly ? i + 1 : i) .. inCols - 1
+                for (int i = 0; i < inCols; i++)
+                {
+                    double xi = Unsafe.Add(ref src, srcRow + i);
+                    int jStart = _interactionOnly ? i + 1 : i;
+                    int count = inCols - jStart;
+                    int simdEnd = jStart + (count - (count % vecSize));
+
+                    var xiVec = new SNVectorD(xi);
+                    int j = jStart;
+                    for (; j < simdEnd; j += vecSize)
+                    {
+                        var xjVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, srcRow + j)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, outIdx)), xiVec * xjVec);
+                        outIdx += vecSize;
+                    }
+                    for (; j < inCols; j++)
+                    {
+                        Unsafe.Add(ref dst, outIdx++) = xi * Unsafe.Add(ref src, srcRow + j);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        var offsets = _flatTermOffsets!;
+        var featIdx = _flatTermFeatIdx!;
+        var exps = _flatTermExps!;
 
         for (int r = 0; r < rows; r++)
         {
@@ -287,13 +356,14 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             int dstRow = r * outCols;
             for (int p = 0; p < outCols; p++)
             {
-                var cArr = termCols[p];
-                var eArr = termExps[p];
+                int start = offsets[p];
+                int end = offsets[p + 1];
                 double prod = 1.0;
-                for (int k = 0; k < cArr.Length; k++)
+                for (int k = start; k < end; k++)
                 {
-                    double v = Unsafe.Add(ref src, srcRow + cArr[k]);
-                    int e = eArr[k];
+                    int col = selectedCols is null ? featIdx[k] : selectedCols[featIdx[k]];
+                    double v = Unsafe.Add(ref src, srcRow + col);
+                    int e = exps[k];
                     if (e == 1) prod *= v;
                     else if (e == 2) prod *= v * v;
                     else if (e == 3) prod *= v * v * v;
@@ -312,39 +382,70 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return result;
     }
 
-    private static Matrix<T> TransformCoreFloat(Matrix<T> data, int[] columnsToProcess, List<int[]> powers)
+    private Matrix<T> TransformCoreFloat(Matrix<T> data, int[]? selectedCols)
     {
         int rows = data.Rows;
         int inCols = data.Columns;
-        int outCols = powers.Count;
-        int nFeat = columnsToProcess.Length;
-
-        var termCols = new int[outCols][];
-        var termExps = new int[outCols][];
-        for (int p = 0; p < outCols; p++)
-        {
-            var pw = powers[p];
-            int count = 0;
-            for (int j = 0; j < nFeat; j++) if (pw[j] != 0) count++;
-            var colsArr = new int[count];
-            var expsArr = new int[count];
-            int k = 0;
-            for (int j = 0; j < nFeat; j++)
-            {
-                if (pw[j] != 0)
-                {
-                    colsArr[k] = columnsToProcess[j];
-                    expsArr[k] = pw[j];
-                    k++;
-                }
-            }
-            termCols[p] = colsArr;
-            termExps[p] = expsArr;
-        }
-
+        int outCols = _nOutputFeatures;
         var result = new Matrix<T>(rows, outCols);
+        if (rows == 0 || outCols == 0) return result;
+
         ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        // Fast SIMD path for degree == 2 with all columns (the overwhelmingly common case)
+        if (_degree == 2 && selectedCols is null)
+        {
+            int vecSize = SNVectorF.Count;
+            uint copyBytes = (uint)(inCols * sizeof(float));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int srcRow = r * inCols;
+                int dstRow = r * outCols;
+                int outIdx = dstRow;
+
+                if (_includeBias)
+                {
+                    Unsafe.Add(ref dst, outIdx++) = 1f;
+                }
+
+                // Degree 1: copy all input features directly
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, outIdx)),
+                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, srcRow)),
+                    copyBytes);
+                outIdx += inCols;
+
+                // Degree 2: x_i * x_j for j = (interactionOnly ? i + 1 : i) .. inCols - 1
+                for (int i = 0; i < inCols; i++)
+                {
+                    float xi = Unsafe.Add(ref src, srcRow + i);
+                    int jStart = _interactionOnly ? i + 1 : i;
+                    int count = inCols - jStart;
+                    int simdEnd = jStart + (count - (count % vecSize));
+
+                    var xiVec = new SNVectorF(xi);
+                    int j = jStart;
+                    for (; j < simdEnd; j += vecSize)
+                    {
+                        var xjVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, srcRow + j)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, outIdx)), xiVec * xjVec);
+                        outIdx += vecSize;
+                    }
+                    for (; j < inCols; j++)
+                    {
+                        Unsafe.Add(ref dst, outIdx++) = xi * Unsafe.Add(ref src, srcRow + j);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        var offsets = _flatTermOffsets!;
+        var featIdx = _flatTermFeatIdx!;
+        var exps = _flatTermExps!;
 
         for (int r = 0; r < rows; r++)
         {
@@ -352,13 +453,14 @@ public class PolynomialFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             int dstRow = r * outCols;
             for (int p = 0; p < outCols; p++)
             {
-                var cArr = termCols[p];
-                var eArr = termExps[p];
+                int start = offsets[p];
+                int end = offsets[p + 1];
                 float prod = 1f;
-                for (int k = 0; k < cArr.Length; k++)
+                for (int k = start; k < end; k++)
                 {
-                    float v = Unsafe.Add(ref src, srcRow + cArr[k]);
-                    int e = eArr[k];
+                    int col = selectedCols is null ? featIdx[k] : selectedCols[featIdx[k]];
+                    float v = Unsafe.Add(ref src, srcRow + col);
+                    int e = exps[k];
                     if (e == 1) prod *= v;
                     else if (e == 2) prod *= v * v;
                     else if (e == 3) prod *= v * v * v;

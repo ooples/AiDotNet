@@ -63,6 +63,10 @@ public partial class StyleTTS2<T>
 
     /// <inheritdoc />
     /// <remarks>A token/waveform pair is a full StyleTTS 2 training sample.</remarks>
+    /// <inheritdoc />
+    // Paper-layer sample training prepares host utterance state and draws per-step RNG outside TrainWithCustomObjective.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");

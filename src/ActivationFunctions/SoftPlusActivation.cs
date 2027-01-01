@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -132,6 +139,27 @@ public class SoftPlusActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
         return NumOps.Divide(NumOps.One, denominator);
     }
 
+    private bool CanUseDirectCpu() =>
+        GetType() == typeof(SoftPlusActivation<T>)
+        && Engine.GetType() == typeof(CpuEngine)
+        && !GraphMode.IsActive
+        && GradientTape<T>.Current is null
+        && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Vector<T>(n);
+            ComputeActivateSpan(input.AsSpan(), result.AsWritableSpan(), n);
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
     /// <summary>
     /// Applies the SoftPlus activation function to each element in a tensor.
     /// </summary>
@@ -139,7 +167,101 @@ public class SoftPlusActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
     /// <returns>A new tensor with the SoftPlus function applied to each element.</returns>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (typeof(T) == typeof(double)
+            && CanUseDirectCpu()
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            var output = TensorAllocator.RentUninitialized<T>(input._shape);
+            ComputeActivateSpan(input.AsSpan(), output.AsWritableSpan(), input.Length);
+            return output;
+        }
+
         return Engine.Softplus(input);
+    }
+
+    private static void ComputeActivateSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vTwenty = new System.Numerics.Vector<double>(20.0);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanAll(vx, vTwenty))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            double x = Unsafe.Add(ref inRef, i + j);
+                            Unsafe.Add(ref outRef, i + j) = x > 20.0 ? x : (x < -20.0 ? Math.Exp(x) : Math.Log(1.0 + Math.Exp(x)));
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x > 20.0 ? x : (x < -20.0 ? Math.Exp(x) : Math.Log(1.0 + Math.Exp(x)));
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vTwenty = new System.Numerics.Vector<float>(20.0f);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanAll(vx, vTwenty))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            float x = Unsafe.Add(ref inRef, i + j);
+#if NET5_0_OR_GREATER
+                            Unsafe.Add(ref outRef, i + j) = x > 20.0f ? x : (x < -20.0f ? MathF.Exp(x) : MathF.Log(1.0f + MathF.Exp(x)));
+#else
+                            Unsafe.Add(ref outRef, i + j) = x > 20.0f ? x : (x < -20.0f ? (float)Math.Exp(x) : (float)Math.Log(1.0 + Math.Exp(x)));
+#endif
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+#if NET5_0_OR_GREATER
+                Unsafe.Add(ref outRef, i) = x > 20.0f ? x : (x < -20.0f ? MathF.Exp(x) : MathF.Log(1.0f + MathF.Exp(x)));
+#else
+                Unsafe.Add(ref outRef, i) = x > 20.0f ? x : (x < -20.0f ? (float)Math.Exp(x) : (float)Math.Log(1.0 + Math.Exp(x)));
+#endif
+            }
+        }
     }
 
     /// <summary>

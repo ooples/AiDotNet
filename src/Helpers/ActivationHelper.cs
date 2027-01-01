@@ -20,6 +20,9 @@ public static class ActivationHelper
     /// matched to a PyTorch reference use this form.</remarks>
     internal static Tensor<T> ExactGelu<T>(Tensor<T> x, IEngine engine)
     {
+        if (ExactGELUActivation<T>.TryActivateCpu(x, engine, out var fast))
+            return fast;
+
         var ops = MathHelper.GetNumericOperations<T>();
         return engine.TensorMultiplyScalar(
             engine.TensorMultiply(x, engine.TensorErfc(engine.TensorMultiplyScalar(x, ops.FromDouble(-1 / Math.Sqrt(2))))),

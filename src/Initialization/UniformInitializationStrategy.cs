@@ -35,9 +35,7 @@ public class UniformInitializationStrategy<T> : InitializationStrategyBase<T>
     /// <inheritdoc />
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
     {
-        var span = weights.AsWritableSpan();
-        var rng = Random;
-        ConversionsHelper.FillFromSamples(span, () => (rng.NextDouble() * 2.0 - 1.0) * _bound);
+        FillUniformSymmetric(weights.AsWritableSpan(), _bound);
     }
 
     /// <inheritdoc />

@@ -8,6 +8,14 @@ using AiDotNet.Validation;
 namespace AiDotNet.Models;
 
 /// <summary>
+/// Internal extension point for wrapper models that declare internal state without adding a public hook.
+/// </summary>
+internal interface IInternalStateRegistrar<T>
+{
+    void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state);
+}
+
+/// <summary>
 /// Abstract base class for model wrappers that delegate to an underlying <see cref="IFullModel{T, TInput, TOutput}"/>.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -58,6 +66,12 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         RegisterGeneratedStateCore(state);
     }
 
+    /// <summary>
+    /// Whether a file without this wrapper's own parameters is refused. Such a file holds the wrapped model alone, and
+    /// loading it would leave the parameters of the instance it is loaded into.
+    /// </summary>
+    private protected virtual bool RequiresOwnParameters => false;
+
     /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
     protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
     {
@@ -66,8 +80,15 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
             if (!_declaredStateRegistered)
             {
                 _declaredStateRegistered = true;
+                if (Components.Count > 0)
+                {
+                    _declaredState.Declare("__WrapperParameters", () => GetParameters(), v => { if (v is not null) SetParameters(v); });
+                    if (RequiresOwnParameters) _declaredState.RequiredInPayload("__WrapperParameters");
+                }
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                if (this is IInternalStateRegistrar<T> internalRegistrar)
+                    internalRegistrar.RegisterInternalState(_declaredState);
             }
             return _declaredState;
         }
@@ -342,14 +363,21 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         Guard.NotNull(data);
 
         // A wrapper that declares nothing writes no block of its own, so a block at the end is the wrapped model's.
-        // Stripping it here took the trees out of a wrapped forest, which then predicted NaN.
+        // Older checkpoints written before a wrapper declared state also carry only the child's trailer; leave any
+        // trailer containing none of this wrapper's declared keys intact for BaseModel.Deserialize.
+        // Defer applying the wrapper's declared state (including __WrapperParameters) until after BaseModel has
+        // deserialized so variable-structure wrapped models (e.g., tree ensembles) have their restored parameter
+        // layout before SetParameters validates the length, and wrapper-owned state is not overwritten by BaseModel.
+        Action? applyWrapperState = null;
         if (DeclaredState.Count > 0)
         {
-            // Without any block, required state is missing as well.
-            if (!AiDotNet.Models.ModelStateEnvelope.HasState(data)) DeclaredState.RequireNothingMissing();
-            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+            byte[] payload = data;
+            applyWrapperState = AiDotNet.Models.ModelStateEnvelope.DeferOwnedIfRecognized(DeclaredState, payload, out data);
+            // Nothing in the file is this wrapper's, so what it requires is missing. Refuse before the wrapped model changes.
+            if (ReferenceEquals(payload, data)) DeclaredState.RequireNothingMissing();
         }
         BaseModel.Deserialize(data);
+        applyWrapperState?.Invoke();
     }
 
     /// <inheritdoc/>

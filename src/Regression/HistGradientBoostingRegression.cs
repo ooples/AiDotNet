@@ -98,22 +98,41 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         if (y is null) throw new ArgumentNullException(nameof(y));
         if (x.Rows != y.Length) throw new ArgumentException($"There are {x.Rows} rows and {y.Length} targets.");
 
-        double[] targets = y.Select(NumOps.ToDouble).ToArray();
+        BuildCancellation.ThrowIfRequested();
+        double[] targets = DecisionTreeRegression<T>.ToDoubles(y);
         var loss = _options.Loss;
         _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets, loss), Settings(), stratify: false);
         _fittedLoss = loss;
+        _numFeatures = x.Columns;
     }
+
+    private int _numFeatures;
 
     /// <summary>Predicts the target of each row.</summary>
     /// <param name="input">The features, one row per sample; NaN marks a missing value.</param>
     /// <returns>One prediction per row.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Direct double-to-T conversion from raw tree scores.")]
     public override Vector<T> Predict(Matrix<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         double[] scores = RawScores(input)[0];
-        return new Vector<T>(PredictsLogarithm
-            ? scores.Select(Math.Exp).Select(NumOps.FromDouble)
-            : scores.Select(NumOps.FromDouble));
+        int n = scores.Length;
+        bool exp = PredictsLogarithm;
+        if (!exp && typeof(T) == typeof(double))
+        {
+            return new Vector<T>((T[])(object)scores);
+        }
+
+        var result = new T[n];
+        if (exp)
+        {
+            for (int i = 0; i < n; i++) result[i] = NumOps.FromDouble(Math.Exp(scores[i]));
+        }
+        else
+        {
+            for (int i = 0; i < n; i++) result[i] = NumOps.FromDouble(scores[i]);
+        }
+        return new Vector<T>(result);
     }
 
     /// <inheritdoc/>
@@ -230,6 +249,12 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     private double[][] RawScores(Matrix<T> input)
     {
         if (_model is null) throw new InvalidOperationException("Train the model before predicting.");
+        if (_numFeatures > 0 && input.Columns != _numFeatures)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {_numFeatures} features.",
+                nameof(input));
+        }
         var soft = new SoftTreeSettings(_options.UseSoftTree, _options.SoftTreeTemperature, _options.ScaleSoftTreeTemperature,
             _options.SoftTreeSpread, _model.Spreads);
         return _model.RawScores(DecisionTreeRegression<T>.ToColumns(input), input.Rows,

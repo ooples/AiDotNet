@@ -65,6 +65,7 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
     /// </para>
     /// </remarks>
     private readonly T _epsilon;
+    private readonly double _epsilonDouble;
 
     /// <summary>
     /// The scale parameters learned during training.
@@ -243,6 +244,7 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
         : base(new[] { -1 }, new[] { -1 })
     {
         _epsilon = NumericalStabilityHelper.GetEpsilon<T>(epsilon);
+        _epsilonDouble = NumOps.ToDouble(_epsilon);
         // Lazy init: feature dim resolved from input.Shape[^1] on first forward.
         _gamma = new Tensor<T>([0]);
         _beta = new Tensor<T>([0]);
@@ -310,6 +312,7 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
                 $"featureSize must be positive, got {featureSize}.");
 
         _epsilon = NumericalStabilityHelper.GetEpsilon<T>(epsilon);
+        _epsilonDouble = NumOps.ToDouble(_epsilon);
 
         // Eager allocation — same code path as OnFirstForward but driven from ctor.
         _gamma = Tensor<T>.CreateDefault([featureSize], NumOps.One);
@@ -536,7 +539,7 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
             input,
             _gamma,
             _beta,
-            NumOps.ToDouble(_epsilon),
+            _epsilonDouble,
             out var mean,
             out var variance);
 
@@ -566,7 +569,7 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
             input,
             pair.Item1,
             pair.Item2,
-            NumOps.ToDouble(_epsilon),
+            _epsilonDouble,
             out _,
             out _);
     }
@@ -622,11 +625,9 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
         }
         else
         {
-            // Update in-place to preserve GPU-registered tensor references
-            var updGamma = Engine.TensorSubtract(_gamma, Engine.TensorMultiplyScalar(_gammaGradient, learningRate));
-            var updBeta = Engine.TensorSubtract(_beta, Engine.TensorMultiplyScalar(_betaGradient, learningRate));
-            Engine.TensorCopy(updGamma, _gamma);
-            Engine.TensorCopy(updBeta, _beta);
+            // Zero-allocation in-place SIMD update to preserve GPU-registered tensor references
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_gamma, _gammaGradient, learningRate, Engine);
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_beta, _betaGradient, learningRate, Engine);
 
             Engine.InvalidatePersistentTensor(_gamma);
             Engine.InvalidatePersistentTensor(_beta);

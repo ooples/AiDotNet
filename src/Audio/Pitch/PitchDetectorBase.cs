@@ -126,18 +126,25 @@ public abstract class PitchDetectorBase<T> : IPitchDetector<T>
     /// <inheritdoc/>
     public virtual IReadOnlyList<PitchFrame<T>> ExtractDetailedPitchContour(Tensor<T> audio, int hopSizeMs = 10)
     {
-        var samples = audio.ToVector().ToArray();
-        var results = new List<PitchFrame<T>>();
+        var contiguousAudio = audio.IsContiguous ? audio : audio.Contiguous();
+        var doubleSamples = ConversionsHelper.ToDoubles<T>(contiguousAudio.Data.Span);
 
         int hopSamples = hopSizeMs * SampleRate / 1000;
         int frameSamples = Math.Max(hopSamples * 2, (int)(SampleRate / MinPitch) * 2);
+        int estimatedFrames = doubleSamples.Length >= frameSamples && hopSamples > 0
+            ? (doubleSamples.Length - frameSamples) / hopSamples + 1
+            : 0;
+        var results = new List<PitchFrame<T>>(estimatedFrames);
+        var frame = new double[frameSamples];
+        T zero = NumOps.Zero;
+        double invSampleRate = 1.0 / SampleRate;
 
-        for (int i = 0; i + frameSamples <= samples.Length; i += hopSamples)
+        for (int i = 0; i + frameSamples <= doubleSamples.Length; i += hopSamples)
         {
-            var frame = ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(samples, i, frameSamples));
+            Array.Copy(doubleSamples, i, frame, 0, frameSamples);
 
             var result = DetectPitchInternal(frame);
-            double time = (double)i / SampleRate;
+            double time = i * invSampleRate;
 
             if (result.HasValue)
             {
@@ -154,8 +161,8 @@ public abstract class PitchDetectorBase<T> : IPitchDetector<T>
                 results.Add(new PitchFrame<T>
                 {
                     Time = time,
-                    Pitch = NumOps.FromDouble(0),
-                    Confidence = NumOps.FromDouble(0),
+                    Pitch = zero,
+                    Confidence = zero,
                     IsVoiced = false
                 });
             }

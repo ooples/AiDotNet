@@ -746,6 +746,8 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
         // Donut's decoding is greedy: argmax of the last position, fed back until EOS or the length cap.
         var encoderDecoder = RequireEncoderDecoder();
         var probabilities = new List<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         for (int i = 0; i < maxLength && generatedTokens.Count < _maxGenerationLength; i++)
         {
             var decoderIds = new Tensor<int>(generatedTokens.ToArray(), new[] { 1, generatedTokens.Count }).Cast<T>();
@@ -935,7 +937,7 @@ public partial class Donut<T> : DocumentNeuralNetworkBase<T>, IOCRModel<T>, IDoc
         var (tokens, probabilities) = temperature > 0.0
             ? DocumentTensorOps.SampleWithProbabilities(Engine, row, NumOps.FromDouble(temperature), RandomHelper.Shared.Next())
             : DocumentTensorOps.GreedyWithProbabilities(Engine, row);
-        return (tokens[0], probabilities.ToArray()[0]);
+        return (tokens[0], probabilities.Data.Span[0]);
     }
 
     private static string CleanGeneratedText(string text)

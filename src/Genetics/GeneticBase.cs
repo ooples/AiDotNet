@@ -57,6 +57,18 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.BindChildListCodec<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>(
+            "GeneticBase.Population", SerializeIndividual, (bytes, owned) =>
+            {
+                if (owned) return DeserializeIndividual(bytes);
+                // Older files carried only the inner model. Restore its genes using
+                // the algorithm's own factory. Those files did not record fitness.
+                using var stream = new MemoryStream();
+                using var writer = new BinaryWriter(stream);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+                return DeserializeIndividual(stream.ToArray());
+            });
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -87,15 +99,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <summary>
     /// The current population of individuals.
     /// </summary>
-    // Not part of the generated state: an individual cannot be built without this search's model factory, and its own
-    // bytes lack the genes. SavePopulation and LoadPopulation carry the population.
-    [AiDotNet.Attributes.Scratch]
     protected List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> Population { get; set; }
 
     /// <summary>
     /// The best individual found so far.
     /// </summary>
-    // Not part of the generated state: Serialize writes it with SerializeIndividual, genes and fitness included.
     [AiDotNet.Attributes.Scratch]
     protected ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>? BestIndividual { get; set; }
 
@@ -568,8 +576,9 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             TrainingSet = trainingSet,
             ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput>(),
             TestSet = inputData.XTest is not null && inputData.YTest is not null
-                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
+                // First: the empty tensor of a search without test data has no batch axis to read.
                 && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0
+                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
                 ? CalculateDataSetStatsForGenetics(model, inputData.XTest, inputData.YTest, predictionType)
                 : new DataSetStats<T, TInput, TOutput>(),
             ModelStats = ModelStats<T, TInput, TOutput>.Empty()
@@ -640,6 +649,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             Predicted = predictions,
             Features = X,
             Actual = y,
+            HoldsClassLabels = Optimizers.OptimizerBase<T, TInput, TOutput>.PredictsClassLabels(model),
             IsDataProvided = true
         };
     }
@@ -1688,10 +1698,6 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
 
             // Read best individual if available
             bool hasBestIndividual = reader.ReadBoolean();
-
-            // The individuals of an earlier search do not belong to the loaded one.
-            BestIndividual = null;
-            Population = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>();
 
             if (hasBestIndividual)
             {

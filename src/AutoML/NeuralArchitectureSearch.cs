@@ -1,5 +1,6 @@
 using AiDotNet.AutoML.NAS;
 using AiDotNet.AutoML.SearchSpace;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.AutoML;
 
@@ -70,14 +71,27 @@ public class NeuralArchitectureSearch<T>
         {
             Architecture<T>? result = null;
 
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, BuildCancellation.Token);
+            var token = linked.Token;
+
             switch (_strategy)
             {
                 case NeuralArchitectureSearchStrategy.GradientBased:
-                    result = await Task.Run(() => RunGradientBasedSearch(trainData, trainLabels, valData, valLabels), cancellationToken).ConfigureAwait(false);
+                    result = await Task.Run(() =>
+                    {
+                        using var cancellation = BuildCancellation.Enter(token);
+                        token.ThrowIfCancellationRequested();
+                        return RunGradientBasedSearch(trainData, trainLabels, valData, valLabels);
+                    }, token).ConfigureAwait(false);
                     break;
 
                 case NeuralArchitectureSearchStrategy.RandomSearch:
-                    result = await Task.Run(() => RunRandomSearch(trainData, trainLabels, valData, valLabels), cancellationToken).ConfigureAwait(false);
+                    result = await Task.Run(() =>
+                    {
+                        using var cancellation = BuildCancellation.Enter(token);
+                        token.ThrowIfCancellationRequested();
+                        return RunRandomSearch(trainData, trainLabels, valData, valLabels);
+                    }, token).ConfigureAwait(false);
                     break;
 
                 default:
@@ -161,6 +175,7 @@ public class NeuralArchitectureSearch<T>
         // Alternating optimization loop
         for (int epoch = 0; epoch < _maxEpochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             t++;
 
             // Phase 1: Update architecture parameters on validation set
@@ -344,6 +359,7 @@ public class NeuralArchitectureSearch<T>
 
         for (int epoch = 0; epoch < _maxEpochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             ApplyEdgeArchitecture(supernet.GetArchitectureParameters(), operations,
                 SampleEdgeArchitecture(_random, RandomSearchNodes, operations));
 

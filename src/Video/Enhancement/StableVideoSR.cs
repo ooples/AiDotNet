@@ -122,6 +122,7 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
         { InitialLearningRate = _options.LearningRate });
         ScaleFactor = _options.ScaleFactor;
         InitializeLayers();
+        _diffusionCore?.SetTrainingLearningRate(_options.LearningRate);
     }
 
     #endregion
@@ -217,6 +218,23 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
     #endregion
 
     #region NeuralNetworkBase
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (_diffusionCore is not null)
+        {
+            state.DeclareRandom(
+                nameof(StableVideoSR<T>) + ".DiffusionCore.RandomGenerator",
+                () => _diffusionCore.TrainingRandomGenerator,
+                restored =>
+                {
+                    if (restored is not null)
+                        _diffusionCore.TrainingRandomGenerator = restored;
+                });
+        }
+    }
 
     /// <inheritdoc />
     /// <remarks>

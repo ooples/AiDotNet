@@ -138,6 +138,7 @@ public partial class RobustRegression<T> : RegressionBase<T>
     /// This way, the final model is less influenced by outliers and better represents the true pattern in your data.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("In-place IRLS row weighting and residual computation into reusable buffers.")]
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         int n = x.Rows;
@@ -174,11 +175,28 @@ public partial class RobustRegression<T> : RegressionBase<T>
         // weight raw residuals, multiply the rows by w rather than sqrt(w) and leave the intercept unweighted, so
         // on Diabetes it predicted -214 where the M-estimate is 54.)
         var design = Options.UseIntercept ? x.AddConstantColumn(NumOps.One) : x;
+        int designCols = design.Columns;
+        var weightedDesign = new Matrix<T>(n, designCols);
+        var weightedY = new Vector<T>(n);
+        var residuals = new Vector<T>(n);
+        var absBuffer = new double[n];
+        ReadOnlySpan<T> designSpan = design.AsSpan();
+        ReadOnlySpan<T> ySpan = y.AsSpan();
+
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             BuildCancellation.ThrowIfRequested();
-            Vector<T> residuals = y.Subtract(Predict(x));
-            T scale = NormalizedMedianAbsoluteDeviation(residuals);
+            Vector<T> preds = Predict(x);
+            ReadOnlySpan<T> predSpan = preds.AsSpan();
+            Span<T> resSpan = residuals.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                T r = NumOps.Subtract(ySpan[i], predSpan[i]);
+                resSpan[i] = r;
+                absBuffer[i] = Math.Abs(NumOps.ToDouble(r));
+            }
+
+            T scale = NormalizedMedianAbsoluteDeviationFromBuffer(absBuffer);
             if (IsZero(scale))
             {
                 break; // an exact fit: every residual is zero, so there is nothing to reweight
@@ -186,12 +204,23 @@ public partial class RobustRegression<T> : RegressionBase<T>
 
             Vector<T> weights = WeightFunctionHelper<T>.CalculateWeights(
                 Engine.Divide(residuals, scale), _options.WeightFunction, _options.TuningConstant);
-            var sqrtWeights = Engine.Sqrt(weights);
-            // Row by row, not through a diagonal matrix, which would have an entry per pair of rows.
-            var weightedDesign = Engine.TensorMultiply(
-                Tensor<T>.FromMatrix(design),
-                Engine.TensorBroadcastTo(new Tensor<T>(new[] { design.Rows, 1 }, sqrtWeights), new[] { design.Rows, design.Columns })).ToMatrix();
-            var solution = RegressionEngineOps2.SolveLeastSquares(weightedDesign, y.PointwiseMultiply(sqrtWeights));
+            ReadOnlySpan<T> wSpan = weights.AsSpan();
+            Span<T> wdSpan = weightedDesign.AsWritableSpan();
+            Span<T> wySpan = weightedY.AsWritableSpan();
+
+            // Row by row in-place into reusable buffers, avoiding broadcast & tensor allocations each iteration.
+            for (int i = 0; i < n; i++)
+            {
+                T sw = NumOps.Sqrt(wSpan[i]);
+                wySpan[i] = NumOps.Multiply(ySpan[i], sw);
+                int rowOffset = i * designCols;
+                for (int j = 0; j < designCols; j++)
+                {
+                    wdSpan[rowOffset + j] = NumOps.Multiply(designSpan[rowOffset + j], sw);
+                }
+            }
+
+            var solution = RegressionEngineOps2.SolveLeastSquares(weightedDesign, weightedY);
             var (newCoefficients, newIntercept) = SplitSolution(solution, p);
 
             bool converged = IsConverged(Coefficients, newCoefficients, Intercept, newIntercept);
@@ -202,6 +231,24 @@ public partial class RobustRegression<T> : RegressionBase<T>
                 break;
             }
         }
+    }
+
+    private T NormalizedMedianAbsoluteDeviationFromBuffer(double[] absBuffer)
+    {
+        int len = absBuffer.Length;
+        if (len == 0)
+        {
+            return NumOps.Zero;
+        }
+
+        Array.Sort(absBuffer);
+        int mid = len / 2;
+        double median = (len & 1) == 1
+            ? absBuffer[mid]
+            : 0.5 * (absBuffer[mid - 1] + absBuffer[mid]);
+
+        // Phi^-1(0.75): the MAD of a standard normal variable.
+        return NumOps.FromDouble(median / 0.6744897501960817);
     }
 
     /// <summary>
@@ -260,18 +307,21 @@ public partial class RobustRegression<T> : RegressionBase<T>
     /// we would consider it converged because the change (0.0001) is smaller than our tolerance.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation convergence check over coefficient spans.")]
     private bool IsConverged(Vector<T> oldCoefficients, Vector<T> newCoefficients, T oldIntercept, T newIntercept)
     {
         T tolerance = NumOps.FromDouble(_options.Tolerance);
 
-        if (oldCoefficients.Length > 0)
+        ReadOnlySpan<T> oldSpan = oldCoefficients.AsSpan();
+        ReadOnlySpan<T> newSpan = newCoefficients.AsSpan();
+        for (int i = 0; i < oldSpan.Length; i++)
         {
-            var change = Engine.Abs(Engine.Subtract(oldCoefficients, newCoefficients));
-            if (Engine.TensorCountNonzero(Engine.TensorGreaterThan(change.AsTensor(), tolerance)) > 0)
+            if (NumOps.GreaterThan(NumOps.Abs(NumOps.Subtract(oldSpan[i], newSpan[i])), tolerance))
             {
                 return false;
             }
         }
+
         return NumOps.LessThanOrEquals(NumOps.Abs(NumOps.Subtract(oldIntercept, newIntercept)), tolerance);
     }
 

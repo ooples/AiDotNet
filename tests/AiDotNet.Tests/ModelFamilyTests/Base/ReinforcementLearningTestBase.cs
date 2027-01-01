@@ -1523,6 +1523,11 @@ public abstract class ReinforcementLearningTestBase<T>
                 if (option == "LineSearchBacktrackCoeff" && options is AiDotNet.Models.Options.TRPOOptions<T>)
                     options.GetType().GetProperty("LineSearchAcceptRatio")?.SetValue(options, 0.9);
 
+                // LinearQLearningAgent clips |tdError| * ||state|| to MaxGradientNorm (default 0.5), which saturates
+                // every step at test scale (|reward| = 1) and hides DiscountFactor; disable clipping for this probe.
+                if (option == "DiscountFactor" && options is AiDotNet.Models.Options.LinearQLearningOptions<T>)
+                    options.GetType().GetProperty("MaxGradientNorm")?.SetValue(options, 0.0);
+
                 // SACAlpha is the fixed temperature (Haarnoja et al. 2018a); with the learned temperature (2018b,
                 // AutoTuneAlpha) it is never read.
                 if (option == "SACAlpha" && options.GetType().GetProperty("AutoTuneAlpha") is { CanWrite: true } autoTune

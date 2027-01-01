@@ -97,6 +97,27 @@ public static class ModelStateEnvelope
         }
     }
 
+    /// <summary>Where the declared-state block of a payload begins, or null when it has none. The stream keeps its position.</summary>
+    internal static long? BlockStart(Stream payload)
+    {
+        long length = payload.Length;
+        if (length < TrailerLength) return null;
+        long resumeAt = payload.Position;
+        try
+        {
+            var trailer = new byte[TrailerLength];
+            payload.Position = length - TrailerLength;
+            ReadExactly(payload, trailer);
+            int blockLength = BitConverter.ToInt32(trailer, 0);
+            long start = length - TrailerLength - blockLength;
+            return BitConverter.ToInt32(trailer, sizeof(int)) == Magic && blockLength >= 0 && start >= 0 ? start : null;
+        }
+        finally
+        {
+            payload.Position = resumeAt;
+        }
+    }
+
     /// <summary>Whether a payload ends with a declared-state block.</summary>
     /// <param name="payload">The whole payload.</param>
     internal static bool HasState(byte[] payload)
@@ -174,6 +195,7 @@ public static class ModelStateEnvelope
         if (destination is null) throw new ArgumentNullException(nameof(destination));
         if (state is null || state.Count == 0) return;
 
+        int pending = CloneEngine.PendingSegments;
         using var block = new AiDotNet.Helpers.ChunkedMemoryStream(int.MaxValue, length => new NotSupportedException(
             $"The declared-state block would be {length:N0} bytes; its trailer records the length as a 32-bit value."));
         using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
@@ -183,6 +205,8 @@ public static class ModelStateEnvelope
             writer.Flush();
         }
 
+        // Networks the block names by number: they may be larger than the block can be.
+        NestedNetworkSegments.Write(destination, CloneEngine.TakeSegments(pending));
         block.Position = 0;
         block.CopyTo(destination);
         using var trailer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -219,10 +243,10 @@ public static class ModelStateEnvelope
             long candidateInner = length - TrailerLength - blockLength;
             if (magic == Magic && blockLength >= 0 && candidateInner >= 0)
             {
-                innerLength = candidateInner;
+                innerLength = NestedNetworkSegments.Read(payload, candidateInner)?.Start ?? candidateInner;
                 if (state is not null && state.Count > 0)
                 {
-                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, innerLength, blockLength);
+                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, candidateInner, blockLength);
                     using var reader = new BinaryReader(block, System.Text.Encoding.UTF8, leaveOpen: true);
                     using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
                     if (!restoreAfterParameters.HasValue) state.ReadAll(reader);
@@ -309,6 +333,63 @@ public static class ModelStateEnvelope
     /// </summary>
     internal static byte[] ExtractOwned<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: null);
+
+    /// <summary>
+    /// Splits off a trailing envelope when it contains at least one entry declared by <paramref name="state"/>,
+    /// returning an action that applies the wrapper's declared state after the wrapped model has deserialized.
+    /// </summary>
+    internal static Action DeferOwnedIfRecognized<T>(ModelStateRegistry<T> state, byte[] payload, out byte[] inner)
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        inner = payload;
+        if (state is null)
+            return () => { };
+        if (state.Count == 0 || payload.Length < TrailerLength)
+            return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
+        if (magic != Magic) return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        int innerLength = payload.Length - TrailerLength - blockLength;
+        if (blockLength < 0 || innerLength < 0) return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        using var buffer = new MemoryStream(payload, innerLength, blockLength);
+        using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (!state.ContainsAnyDeclaredKey(reader))
+            return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        inner = new byte[innerLength];
+        Buffer.BlockCopy(payload, 0, inner, 0, innerLength);
+        return () => Extract(state, payload, restoreAfterParameters: null);
+    }
+
+    /// <summary>
+    /// Extracts a trailing envelope only when it contains at least one entry declared by <paramref name="state"/>,
+    /// preserving any child model's trailer when loading checkpoints written before the wrapper declared state.
+    /// </summary>
+    internal static byte[] ExtractOwnedIfRecognized<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        if (state is null)
+            return payload;
+        if (state.Count == 0 || payload.Length < TrailerLength)
+            return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
+        if (magic != Magic) return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        int innerLength = payload.Length - TrailerLength - blockLength;
+        if (blockLength < 0 || innerLength < 0) return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        using var buffer = new MemoryStream(payload, innerLength, blockLength);
+        using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (!state.ContainsAnyDeclaredKey(reader))
+            return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        return Extract(state, payload, restoreAfterParameters: null);
+    }
 
     /// <summary>
     /// Applies structural state and strips the envelope, deferring exact native-precision
@@ -416,6 +497,21 @@ public sealed class ModelStateRegistry<T>
     // A child-list payload used to begin directly with its count. A negative marker keeps old
     // payloads readable while allowing new payloads to record each child's concrete runtime type.
     private const int TypedChildListMarker = unchecked((int)0xA1D0C11D);
+    private const int OwnedChildListMarker = unchecked((int)0xA1D0C11E);
+    private Dictionary<string, object>? _childCodecs;
+
+    // Some children require the owner's fitted-model factory. Bind their codec after
+    // generated registration so the same list is still saved and restored exactly once.
+    internal void BindChildListCodec<TChild>(string name, Func<TChild, byte[]> write,
+        Func<byte[], bool, TChild> read) where TChild : class, IModelSerializer
+    {
+        if (!_names.Contains(name)) throw new InvalidOperationException($"Unknown child list '{name}'.");
+        (_childCodecs ??= new(StringComparer.Ordinal)).Add(name, (write, read));
+    }
+
+    private (Func<TChild, byte[]> Write, Func<byte[], bool, TChild> Read)? ChildCodec<TChild>(string name)
+        => _childCodecs is not null && _childCodecs.TryGetValue(name, out var codec)
+            ? ((Func<TChild, byte[]>, Func<byte[], bool, TChild>))codec : null;
     private const int TypedChildMarker = unchecked((int)0xA1D0C11C);
 
 
@@ -738,7 +834,10 @@ public sealed class ModelStateRegistry<T>
     /// <summary>Writes how <paramref name="model"/> was constructed, so a loader can build one from the file alone.</summary>
     internal void DeclareConstruction(object model)
     {
-        Add(ModelStateEnvelope.ConstructionEntry, writer => CloneEngine.WriteConstruction(writer, model), _ => NoOp)
+        Add(ModelStateEnvelope.ConstructionEntry,
+            writer => CloneEngine.WriteConstruction(writer, model),
+            reader => CloneEngine.StageMaskedOptimizers(model, reader),
+            restoreAfterParameters: true)
             .Informational = true;
     }
 
@@ -1623,18 +1722,79 @@ public sealed class ModelStateRegistry<T>
             => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
     }
 
+    private const byte ObjectStateNullMarker = 0;
+    private const byte ObjectStateJsonMarker = 1;
+    private const byte ObjectStateBinaryTensorMapMarker = 2;
+
     private static void WriteObjectState<TState>(BinaryWriter writer, TState? value)
         where TState : class
     {
-        if (value is null) { writer.Write(false); return; }
-        writer.Write(true);
+        if (value is null) { writer.Write(ObjectStateNullMarker); return; }
+        if (value is Dictionary<string, Tensor<T>> stringTensorMap)
+        {
+            writer.Write(ObjectStateBinaryTensorMapMarker);
+            writer.Write(stringTensorMap.Count);
+            foreach (var pair in stringTensorMap.OrderBy(p => p.Key, StringComparer.Ordinal))
+            {
+                writer.Write(pair.Key);
+                WriteTensor(writer, pair.Value);
+            }
+            return;
+        }
+        if (value is Dictionary<int, Tensor<T>> intTensorMap)
+        {
+            writer.Write(ObjectStateBinaryTensorMapMarker);
+            writer.Write(intTensorMap.Count);
+            foreach (var pair in intTensorMap.OrderBy(p => p.Key))
+            {
+                writer.Write(pair.Key);
+                WriteTensor(writer, pair.Value);
+            }
+            return;
+        }
+        writer.Write(ObjectStateJsonMarker);
         writer.Write(DeepJson.Write(value, ObjectStateSettings));
     }
 
     private static TState? ReadObjectState<TState>(BinaryReader reader, string name)
         where TState : class
     {
-        if (!reader.ReadBoolean()) return null;
+        byte marker = reader.ReadByte();
+        if (marker == ObjectStateNullMarker) return null;
+        if (marker == ObjectStateBinaryTensorMapMarker)
+        {
+            if (typeof(TState) == typeof(Dictionary<string, Tensor<T>>))
+            {
+                int count = reader.ReadInt32();
+                if (count < 0) return null;
+                var map = new Dictionary<string, Tensor<T>>(StringComparer.Ordinal);
+                for (int i = 0; i < count; i++)
+                {
+                    string key = reader.ReadString();
+                    map[key] = ReadTensor(reader) ?? new Tensor<T>([0]);
+                }
+                return (TState)(object)map;
+            }
+            if (typeof(TState) == typeof(Dictionary<int, Tensor<T>>))
+            {
+                int count = reader.ReadInt32();
+                if (count < 0) return null;
+                var map = new Dictionary<int, Tensor<T>>();
+                for (int i = 0; i < count; i++)
+                {
+                    int key = reader.ReadInt32();
+                    map[key] = ReadTensor(reader) ?? new Tensor<T>([0]);
+                }
+                return (TState)(object)map;
+            }
+            throw new InvalidDataException(
+                $"State '{name}' uses binary tensor-map encoding, which is not supported for '{typeof(TState).FullName}'.");
+        }
+        if (marker != ObjectStateJsonMarker)
+        {
+            throw new InvalidDataException(
+                $"State '{name}' has unsupported object-state format marker {marker} for '{typeof(TState).FullName}'.");
+        }
         string json = reader.ReadString();
         try
         {
@@ -2663,7 +2823,8 @@ public sealed class ModelStateRegistry<T>
             w =>
             {
                 var children = get();
-                w.Write(TypedChildListMarker);
+                var codec = ChildCodec<TChild>(name);
+                w.Write(codec.HasValue ? OwnedChildListMarker : TypedChildListMarker);
                 if (children is null) { w.Write(-1); return; }
                 w.Write(children.Count);
                 foreach (var child in children)
@@ -2671,7 +2832,8 @@ public sealed class ModelStateRegistry<T>
                     // The declared element may be an interface or abstract base. A fresh clone has
                     // no fitted children to inspect, so the concrete type must travel with its bytes.
                     w.Write(child?.GetType().AssemblyQualifiedName ?? string.Empty);
-                    var bytes = child?.Serialize() ?? Array.Empty<byte>();
+                    var bytes = child is null ? Array.Empty<byte>() :
+                        codec.HasValue ? codec.Value.Write(child) : child.Serialize();
                     w.Write(bytes.Length);
                     w.Write(bytes);
                 }
@@ -2679,7 +2841,11 @@ public sealed class ModelStateRegistry<T>
             Deferred(r =>
             {
                 int header = r.ReadInt32();
-                bool carriesTypes = header == TypedChildListMarker;
+                var codec = ChildCodec<TChild>(name);
+                bool owned = header == OwnedChildListMarker;
+                if (owned && !codec.HasValue)
+                    throw new InvalidDataException($"State '{name}' requires its owning model's child codec.");
+                bool carriesTypes = header == TypedChildListMarker || owned;
                 int count = carriesTypes ? r.ReadInt32() : header;
                 if (count < 0) return;
                 var children = get();
@@ -2705,7 +2871,13 @@ public sealed class ModelStateRegistry<T>
                     if (children is not null && (typeName.Length > 0 || length > 0))
                     {
                         var present = i < children.Count ? children[i] : null;
-                        if (present is null || (typeName.Length > 0 && !IsOfRecordedType(present.GetType(), typeName)))
+                        if (codec.HasValue)
+                        {
+                            member = codec.Value.Read(bytes, owned);
+                            if (typeName.Length > 0 && !IsOfRecordedType(member.GetType(), typeName))
+                                throw new InvalidDataException($"State '{name}' has a different child type than its owner expects.");
+                        }
+                        else if (present is null || (typeName.Length > 0 && !IsOfRecordedType(present.GetType(), typeName)))
                         {
                             member = CreateChild<TChild>(name, typeName);
                             if (length > 0) member.Deserialize(bytes);
@@ -3885,6 +4057,32 @@ public sealed class ModelStateRegistry<T>
     private void ReadAll(BinaryReader reader, bool? restoreAfterParameters)
         => StageAll(reader, restoreAfterParameters, out _)();
 
+    internal bool ContainsAnyDeclaredKey(BinaryReader reader)
+    {
+        if (_entries.Count == 0)
+            return false;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in _entries) names.Add(entry.Name);
+
+        int count = reader.ReadInt32();
+        if (count < 0)
+            return false;
+
+        for (int i = 0; i < count; i++)
+        {
+            string name = reader.ReadString();
+            int length = reader.ReadInt32();
+            if (length < 0 || reader.BaseStream.Position + length > reader.BaseStream.Length)
+                return false;
+            if (names.Contains(name))
+                return true;
+            reader.BaseStream.Position += length;
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Reads and validates every declared entry without installing any, and returns the action that installs them.
     /// <paramref name="hasFallibleCommit"/> reports whether that action can still throw, because an entry restores
@@ -4101,9 +4299,75 @@ public sealed class ModelStateRegistry<T>
 
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
     {
+        if (values.Length == 0) return;
+        const int blockSize = 4096;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values));
+            var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+            var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+            try
+            {
+                for (int offset = 0; offset < values.Length; offset += blockSize)
+                {
+                    int count = Math.Min(blockSize, values.Length - offset);
+                    for (int i = 0; i < count; i++)
+                        dblBuf[i] = System.Runtime.CompilerServices.Unsafe.Add(ref src, offset + i);
+                    if (BitConverter.IsLittleEndian)
+                    {
+                        int byteCount = count * sizeof(double);
+                        Buffer.BlockCopy(dblBuf, 0, byteBuf, 0, byteCount);
+                        writer.Write(byteBuf, 0, byteCount);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < count; i++) writer.Write(dblBuf[i]);
+                    }
+                }
+                return;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+            }
+        }
+        if (typeof(T) == typeof(float))
+        {
+            ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values));
+            var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+            var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+            try
+            {
+                for (int offset = 0; offset < values.Length; offset += blockSize)
+                {
+                    int count = Math.Min(blockSize, values.Length - offset);
+                    for (int i = 0; i < count; i++)
+                        dblBuf[i] = System.Runtime.CompilerServices.Unsafe.Add(ref src, offset + i);
+                    if (BitConverter.IsLittleEndian)
+                    {
+                        int byteCount = count * sizeof(double);
+                        Buffer.BlockCopy(dblBuf, 0, byteBuf, 0, byteCount);
+                        writer.Write(byteBuf, 0, byteCount);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < count; i++) writer.Write(dblBuf[i]);
+                    }
+                }
+                return;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+            }
+        }
+
         using var noGradSource = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
-        const int blockSize = 4096;
         for (int offset = 0; offset < values.Length; offset += blockSize)
         {
             int count = Math.Min(blockSize, values.Length - offset);
@@ -4125,13 +4389,95 @@ public sealed class ModelStateRegistry<T>
         {
             if (length != t.Length)
                 throw new InvalidDataException("Stored tensor length does not match its declared shape.");
-            FromDoubles(ReadDoubleValues(r, length)).AsSpan().CopyTo(t.AsWritableSpan());
+            ReadNumericValuesInto(r, t.AsWritableSpan());
             return t;
         }
         catch
         {
             t.Dispose();
             throw;
+        }
+    }
+
+    private static void ReadNumericValuesInto(BinaryReader r, Span<T> destination)
+    {
+        if (destination.Length == 0) return;
+        const int blockSize = 4096;
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination));
+            if (BitConverter.IsLittleEndian)
+            {
+                var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+                var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+                try
+                {
+                    for (int offset = 0; offset < destination.Length; offset += blockSize)
+                    {
+                        int count = Math.Min(blockSize, destination.Length - offset);
+                        int byteCount = count * sizeof(double);
+                        ReadExactBytes(r, byteBuf, byteCount);
+                        Buffer.BlockCopy(byteBuf, 0, dblBuf, 0, byteCount);
+                        for (int i = 0; i < count; i++)
+                            System.Runtime.CompilerServices.Unsafe.Add(ref dst, offset + i) = dblBuf[i];
+                    }
+                    return;
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+                    System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                }
+            }
+            for (int i = 0; i < destination.Length; i++)
+                System.Runtime.CompilerServices.Unsafe.Add(ref dst, i) = r.ReadDouble();
+            return;
+        }
+        if (typeof(T) == typeof(float))
+        {
+            ref float dst = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination));
+            if (BitConverter.IsLittleEndian)
+            {
+                var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+                var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+                try
+                {
+                    for (int offset = 0; offset < destination.Length; offset += blockSize)
+                    {
+                        int count = Math.Min(blockSize, destination.Length - offset);
+                        int byteCount = count * sizeof(double);
+                        ReadExactBytes(r, byteBuf, byteCount);
+                        Buffer.BlockCopy(byteBuf, 0, dblBuf, 0, byteCount);
+                        for (int i = 0; i < count; i++)
+                            System.Runtime.CompilerServices.Unsafe.Add(ref dst, offset + i) = (float)dblBuf[i];
+                    }
+                    return;
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+                    System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                }
+            }
+            for (int i = 0; i < destination.Length; i++)
+                System.Runtime.CompilerServices.Unsafe.Add(ref dst, i) = (float)r.ReadDouble();
+            return;
+        }
+
+        FromDoubles(ReadDoubleValues(r, destination.Length)).AsSpan().CopyTo(destination);
+    }
+
+    private static void ReadExactBytes(BinaryReader r, byte[] buffer, int count)
+    {
+        int total = 0;
+        while (total < count)
+        {
+            int read = r.Read(buffer, total, count - total);
+            if (read == 0)
+                throw new EndOfStreamException("Unexpected end of stream while reading serialized numeric state.");
+            total += read;
         }
     }
 

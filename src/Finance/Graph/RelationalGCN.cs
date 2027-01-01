@@ -1,4 +1,4 @@
-﻿using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LearningRateSchedulers;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -307,6 +307,7 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
         _optimizer = CreateRecipeOptimizer();
+        AdoptConfiguredOptimizer(_optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -359,6 +360,8 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -920,6 +923,20 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         if (!_useNativeMode)
             return ForecastOnnx(input);
 
+        int batch = GraphSampleCount(input, _numNodes, _numFeatures);
+        if (batch == 1)
+            return ForwardSingleSample(input);
+
+        var source = input.IsContiguous ? input : input.Contiguous();
+        var samples = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+            samples[b] = ForwardSingleSample(Engine.TensorNarrow(source, 0, b, 1).Contiguous());
+
+        return ShapeGraphBatchOutput(Engine.TensorConcatenate(samples, 0), batch, _numNodes);
+    }
+
+    private Tensor<T> ForwardSingleSample(Tensor<T> input)
+    {
         var current = NodeFeatures(input);
         int headIndex = Layers.Count - 1;
         for (int i = 0; i < headIndex; i++)

@@ -166,6 +166,10 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
             cellActivation, gateActivation, options)
     {
         _optimizer = optimizer;
+        if (_optimizer is not null)
+        {
+            SetBaseTrainOptimizer(_optimizer);
+        }
     }
 
     /// <summary>
@@ -259,6 +263,10 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
             cellVectorActivation, gateVectorActivation, options)
     {
         _optimizer = optimizer;
+        if (_optimizer is not null)
+        {
+            SetBaseTrainOptimizer(_optimizer);
+        }
     }
 
     private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;

@@ -10,12 +10,16 @@ namespace AiDotNet.Optimizers;
 /// </summary>
 internal sealed class FusedPlanStateBuffer
 {
-    /// <summary>The chunk size: large enough that the chunk list stays short, small enough to allocate easily.</summary>
+    /// <summary>The logical chunk boundary used by both buffered and streamed states.</summary>
     internal const int ChunkSize = 16 * 1024 * 1024;
+    // Back each chunk with fixed-size pages below the large-object threshold. A high
+    // water mark no longer requires both a growing 16 MiB array and its replacement.
+    private const int PageSize = 64 * 1024;
+    private const int PagesPerChunk = ChunkSize / PageSize;
 
-    private readonly byte[][] _chunks;
+    private readonly byte[][][] _chunks;
 
-    private FusedPlanStateBuffer(byte[][] chunks, long length)
+    private FusedPlanStateBuffer(byte[][][] chunks, long length)
     {
         _chunks = chunks;
         Length = length;
@@ -96,18 +100,21 @@ internal sealed class FusedPlanStateBuffer
         long remaining = Length;
         foreach (var chunk in _chunks)
         {
-            if (remaining <= 0) break;
-            int count = (int)Math.Min(remaining, chunk.Length);
-            destination.Write(chunk, 0, count);
-            remaining -= count;
+            foreach (var page in chunk)
+            {
+                if (remaining <= 0) return;
+                int count = (int)Math.Min(remaining, page.Length);
+                destination.Write(page, 0, count);
+                remaining -= count;
+            }
         }
     }
 
-    /// <summary>An append-only stream of full-size chunks plus one growing last chunk.</summary>
+    /// <summary>An append-only stream of pages. Only the first page can grow.</summary>
     private sealed class ChunkedWriteStream : Stream
     {
-        private const int MinFirstChunkBytes = 4096;
-        private readonly List<byte[]> _chunks = new();
+        private const int MinFirstPageBytes = 4096;
+        private readonly List<byte[][]> _chunks = new();
         private long _length;
 
         public override bool CanRead => false;
@@ -120,30 +127,54 @@ internal sealed class FusedPlanStateBuffer
         {
             if (buffer is null) throw new ArgumentNullException(nameof(buffer));
             if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException(nameof(count));
-            while (count > 0)
+            Append(buffer.AsSpan(offset, count));
+        }
+
+#if NET5_0_OR_GREATER
+        public override void Write(ReadOnlySpan<byte> buffer) => Append(buffer);
+#endif
+
+        private void Append(ReadOnlySpan<byte> source)
+        {
+            while (!source.IsEmpty)
             {
-                int within = (int)(_length % ChunkSize);
-                int index = (int)(_length / ChunkSize);
-                int take = Math.Min(count, ChunkSize - within);
-                // The last chunk starts small and doubles up to ChunkSize, so a small payload does not hold a whole
-                // chunk; every earlier chunk is full size, which the readers' offset arithmetic relies on.
+                int index = checked((int)(_length / ChunkSize));
+                int pageIndex = (int)(_length % ChunkSize) / PageSize;
+                int within = (int)(_length % PageSize);
+                int take = Math.Min(source.Length, PageSize - within);
+                // Small optimizer states need neither a full page nor a full page directory.
                 if (index == _chunks.Count)
-                    _chunks.Add(new byte[Math.Min(ChunkSize, Math.Max(MinFirstChunkBytes, take))]);
+                    _chunks.Add(new byte[index == 0 ? 1 : PagesPerChunk][]);
                 var chunk = _chunks[index];
-                if (chunk.Length < within + take)
+                if (pageIndex >= chunk.Length)
                 {
-                    var grown = new byte[(int)Math.Min(ChunkSize, Math.Max(2L * chunk.Length, within + take))];
-                    Buffer.BlockCopy(chunk, 0, grown, 0, within);
-                    _chunks[index] = chunk = grown;
+                    Array.Resize(ref chunk, PagesPerChunk);
+                    _chunks[index] = chunk;
                 }
-                Buffer.BlockCopy(buffer, offset, chunk, within, take);
-                offset += take;
-                count -= take;
+                var page = chunk[pageIndex];
+                if (page is null)
+                {
+                    int capacity = _length == 0 ? Math.Max(MinFirstPageBytes, take) : PageSize;
+                    page = chunk[pageIndex] = new byte[capacity];
+                }
+                else if (page.Length < within + take)
+                {
+                    int capacity = Math.Min(PageSize, Math.Max(2 * page.Length, within + take));
+                    Array.Resize(ref page, capacity);
+                    chunk[pageIndex] = page;
+                }
+                source.Slice(0, take).CopyTo(page.AsSpan(within));
+                source = source.Slice(take);
                 _length += take;
             }
         }
 
-        public override void WriteByte(byte value) => Write(new[] { value }, 0, 1);
+        public override void WriteByte(byte value)
+        {
+            Span<byte> single = stackalloc byte[1];
+            single[0] = value;
+            Append(single);
+        }
 
         public FusedPlanStateBuffer ToBuffer() => new(_chunks.ToArray(), _length);
 
@@ -156,11 +187,11 @@ internal sealed class FusedPlanStateBuffer
     /// <summary>A read-only, seekable view of a buffer's chunks.</summary>
     private sealed class ChunkedReadStream : Stream
     {
-        private readonly byte[][] _chunks;
+        private readonly byte[][][] _chunks;
         private readonly long _length;
         private long _position;
 
-        public ChunkedReadStream(byte[][] chunks, long length)
+        public ChunkedReadStream(byte[][][] chunks, long length)
         {
             _chunks = chunks;
             _length = length;
@@ -185,15 +216,24 @@ internal sealed class FusedPlanStateBuffer
         {
             if (buffer is null) throw new ArgumentNullException(nameof(buffer));
             if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException(nameof(count));
+            return CopyPages(buffer.AsSpan(offset, count));
+        }
+
+#if NET5_0_OR_GREATER
+        public override int Read(Span<byte> buffer) => CopyPages(buffer);
+#endif
+
+        private int CopyPages(Span<byte> destination)
+        {
             int total = 0;
-            while (count > 0 && _position < _length)
+            while (!destination.IsEmpty && _position < _length)
             {
                 var chunk = _chunks[(int)(_position / ChunkSize)];
-                int within = (int)(_position % ChunkSize);
-                int take = (int)Math.Min(Math.Min(count, ChunkSize - within), _length - _position);
-                Buffer.BlockCopy(chunk, within, buffer, offset, take);
-                offset += take;
-                count -= take;
+                int pageIndex = (int)(_position % ChunkSize) / PageSize;
+                int within = (int)(_position % PageSize);
+                int take = (int)Math.Min(Math.Min(destination.Length, PageSize - within), _length - _position);
+                chunk[pageIndex].AsSpan(within, take).CopyTo(destination);
+                destination = destination.Slice(take);
                 total += take;
                 _position += take;
             }

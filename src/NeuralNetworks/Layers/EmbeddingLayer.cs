@@ -599,49 +599,7 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         if (!indicesAlreadyChecked)
             input = ValidateIndicesForLookup(input, vocabularySize);
 
-        Tensor<T> flatOutput;
-        // Standard embedding lookup for integer token indices.
-        // AiDotNet#1331: route lookups through the float-indices overload
-        // when a graph-mode lazy trace is active. The legacy
-        // <c>TensorEmbeddingLookup&lt;T, int&gt;</c> snapshots the int
-        // indices array INSIDE the lazy node — but the int array is built
-        // here in C# from a flat <c>Tensor&lt;int&gt;</c> instance that is
-        // NOT a leaf of the lazy graph. On subsequent <c>plan.Step()</c>
-        // calls the snapshot never refreshes, so every replay gathers
-        // rows for the FIRST batch's tokens regardless of the current
-        // float input data — the model converges to a uniform output
-        // (loss ≈ ln(V)) instead of learning the input→target mapping.
-        //
-        // The float-indices variant captures the float input tensor by
-        // reference and converts to int at execute time. The caller can
-        // update the float input's data in place between Step() calls and
-        // the next replay sees the new indices.
-        //
-        // Tape-awareness: same backward as the int path (dL/dE scatter
-        // back to the embedding table), but the scatter uses fresh
-        // indices read at backward time too — keeping forward gather and
-        // backward scatter aligned on every Step.
-        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
-        {
-            flatOutput = Engine.TensorEmbeddingLookupFromFloatIndices(_embeddingTensor, input);
-        }
-        else
-        {
-            // Eager / inference fast path: direct row gather avoids the
-            // O(N*V) one-hot matmul. Pre-issue #1208 / pre-#1331 default.
-            // ValidateIndicesOrThrow accepted only values within 1e-6 of a non-negative integer, so
-            // truncation gives the integer Convert.ToInt32 rounded to.
-            int totalIndices = input.Length;
-            Tensor<int> flatIndices;
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                var integerInput = indicesAlreadyChecked ? input : Engine.TensorTrunc(input);
-                flatIndices = Engine.Reshape(integerInput, [totalIndices]).Cast<int>();
-            }
-            flatOutput = Engine.TensorEmbeddingLookup<T, int>(_embeddingTensor, flatIndices);
-        }
-
-        // Calculate output shape
+        // Calculate output shape once so fast CPU gather can write directly into the final shape.
         int[] outputShape;
         if (input.Rank == 1)
         {
@@ -671,7 +629,106 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             outputShape[^1] = embeddingDim;
         }
 
-        var reshaped = Engine.Reshape(flatOutput, outputShape);
+        Tensor<T> reshaped;
+        // Standard embedding lookup for integer token indices.
+        // AiDotNet#1331: route lookups through the float-indices overload
+        // when a graph-mode lazy trace is active. The legacy
+        // <c>TensorEmbeddingLookup&lt;T, int&gt;</c> snapshots the int
+        // indices array INSIDE the lazy node — but the int array is built
+        // here in C# from a flat <c>Tensor&lt;int&gt;</c> instance that is
+        // NOT a leaf of the lazy graph. On subsequent <c>plan.Step()</c>
+        // calls the snapshot never refreshes, so every replay gathers
+        // rows for the FIRST batch's tokens regardless of the current
+        // float input data — the model converges to a uniform output
+        // (loss ≈ ln(V)) instead of learning the input→target mapping.
+        //
+        // The float-indices variant captures the float input tensor by
+        // reference and converts to int at execute time. The caller can
+        // update the float input's data in place between Step() calls and
+        // the next replay sees the new indices.
+        //
+        // Tape-awareness: same backward as the int path (dL/dE scatter
+        // back to the embedding table), but the scatter uses fresh
+        // indices read at backward time too — keeping forward gather and
+        // backward scatter aligned on every Step.
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        {
+            var flatOutput = Engine.TensorEmbeddingLookupFromFloatIndices(_embeddingTensor, input);
+            reshaped = Engine.Reshape(flatOutput, outputShape);
+        }
+        else if (Engine.GetType() == typeof(CpuEngine)
+            && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            && input.IsContiguous
+            && _embeddingTensor.IsContiguous)
+        {
+            // Fast CPU no-tape gather: directly copy embedding rows into a pooled output tensor
+            // of the final shape, avoiding NoGradScope, Reshape, Cast<int>(), and Tensor<int> allocation.
+            int totalIndices = input.Length;
+            reshaped = TensorAllocator.Rent<T>(outputShape);
+            var embSpan = _embeddingTensor.AsSpan();
+            var outSpan = reshaped.AsWritableSpan();
+
+            if (typeof(T) == typeof(float))
+            {
+                var inSpan = ((Tensor<float>)(object)input).AsSpan();
+                for (int i = 0; i < totalIndices; i++)
+                {
+                    int tokenId = (int)inSpan[i];
+                    embSpan.Slice(tokenId * embeddingDim, embeddingDim)
+                           .CopyTo(outSpan.Slice(i * embeddingDim, embeddingDim));
+                }
+            }
+            else
+            {
+                var inSpan = ((Tensor<double>)(object)input).AsSpan();
+                for (int i = 0; i < totalIndices; i++)
+                {
+                    int tokenId = (int)inSpan[i];
+                    embSpan.Slice(tokenId * embeddingDim, embeddingDim)
+                           .CopyTo(outSpan.Slice(i * embeddingDim, embeddingDim));
+                }
+            }
+        }
+        else
+        {
+            // Eager / tape-recording path: direct row gather avoids the
+            // O(N*V) one-hot matmul. Pre-issue #1208 / pre-#1331 default.
+            // ValidateIndicesOrThrow accepted only values within 1e-6 of a non-negative integer, so
+            // truncation gives the integer Convert.ToInt32 rounded to.
+            int totalIndices = input.Length;
+            Tensor<int> flatIndices;
+            if (Engine.GetType() == typeof(CpuEngine)
+                && (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+                && input.IsContiguous)
+            {
+                flatIndices = new Tensor<int>([totalIndices]);
+                var idxSpan = flatIndices.AsWritableSpan();
+                if (typeof(T) == typeof(float))
+                {
+                    var inSpan = ((Tensor<float>)(object)input).AsSpan();
+                    for (int i = 0; i < totalIndices; i++)
+                        idxSpan[i] = (int)inSpan[i];
+                }
+                else
+                {
+                    var inSpan = ((Tensor<double>)(object)input).AsSpan();
+                    for (int i = 0; i < totalIndices; i++)
+                        idxSpan[i] = (int)inSpan[i];
+                }
+            }
+            else
+            {
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                {
+                    var integerInput = indicesAlreadyChecked ? input : Engine.TensorTrunc(input);
+                    var flatInput = integerInput.Rank == 1 ? integerInput : Engine.Reshape(integerInput, [totalIndices]);
+                    flatIndices = flatInput.Cast<int>();
+                }
+            }
+            var flatOutput = Engine.TensorEmbeddingLookup<T, int>(_embeddingTensor, flatIndices);
+            reshaped = Engine.Reshape(flatOutput, outputShape);
+        }
 
         // Vaswani §3.4 embedding scale (opt-in, token-ID mode only). TapeMultiplyScalar
         // records the op on the autodiff tape, so the embedding-table gradient is scaled
@@ -824,11 +881,8 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         if (_embeddingGradient == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        var scaledGradient = Engine.TensorMultiplyScalar(_embeddingGradient, learningRate);
-        Engine.TensorSubtractInPlace(_embeddingTensor, scaledGradient);
-
-        // Notify GPU that tensor data has changed
-        Engine.InvalidatePersistentTensor(_embeddingTensor);
+        // Zero-allocation fused in-place SGD update (avoids allocating a full vocab*dim temporary tensor)
+        CoreLayerSgdHelper.SgdStepInPlace(Engine, _embeddingTensor, _embeddingGradient, learningRate, NumOps);
     }
 
     /// <summary>

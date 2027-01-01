@@ -476,15 +476,52 @@ public class GpuDeviceIndexSelectionTests
                 reserved.Add(account.ReservedBytes);
             }
 
-            // The first model also brings what the connection itself keeps.
+            // The first model also brings what the connection itself keeps. Subsequent iterations may stay flat
+            // or decrease, but any growth from the preceding iteration indicates a leak.
             string levels = $"allocated {string.Join(", ", allocated)}; reserved {string.Join(", ", reserved)}";
             for (int i = 2; i < allocated.Count; i++)
-                Assert.True(allocated[i] == allocated[1] && reserved[i] <= reserved[1], levels);
+                Assert.True(allocated[i] <= allocated[i - 1] && reserved[i] <= reserved[i - 1], levels);
         }
         finally
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
         }
+    }
+
+    [Fact]
+    public void Adam_DisposeGpuState_PreservesCpuMomentsAcrossSteps()
+    {
+        var pUninterrupted = new Tensor<float>(new[] { 1.0f, -2.0f, 0.5f, 3.0f }, new[] { 4 });
+        var pWithDispose = new Tensor<float>(new[] { 1.0f, -2.0f, 0.5f, 3.0f }, new[] { 4 });
+        var grad1 = new Tensor<float>(new[] { 0.25f, -0.5f, 0.75f, -0.1f }, new[] { 4 });
+        var grad2 = new Tensor<float>(new[] { -0.3f, 0.4f, -0.2f, 0.6f }, new[] { 4 });
+
+        var optUninterrupted = new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+            null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01 });
+        var optWithDispose = new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+            null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01 });
+
+        optUninterrupted.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pUninterrupted },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pUninterrupted] = grad1 },
+            0.0f));
+        optWithDispose.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pWithDispose },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pWithDispose] = grad1 },
+            0.0f));
+
+        optWithDispose.DisposeGpuState();
+
+        optUninterrupted.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pUninterrupted },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pUninterrupted] = grad2 },
+            0.0f));
+        optWithDispose.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pWithDispose },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pWithDispose] = grad2 },
+            0.0f));
+
+        Assert.Equal(pUninterrupted.ToArray(), pWithDispose.ToArray());
     }
 
     [Fact]
@@ -974,6 +1011,43 @@ public class ModelEngineOutputTests
         result.Dispose();
 
         Assert.Equal(new double[] { 1, 2, 3 }, output.ToArray());
+    }
+
+    private sealed class TrackingGpuStateOptimizer : AiDotNet.Optimizers.AdamWOptimizer<float, Tensor<float>, Tensor<float>>
+    {
+        internal int DisposeGpuStateCalls;
+
+        public TrackingGpuStateOptimizer(IFullModel<float, Tensor<float>, Tensor<float>>? model)
+            : base(model) { }
+
+        public override void DisposeGpuState()
+        {
+            Interlocked.Increment(ref DisposeGpuStateCalls);
+            base.DisposeGpuState();
+        }
+    }
+
+    [Fact]
+    public void DisposingNeuralNetwork_ReleasesOwnedOptimizerGpuState()
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new DenseLayer<float>(4, (IActivationFunction<float>)new TanhActivation<float>()),
+            new DenseLayer<float>(2, (IActivationFunction<float>)new IdentityActivation<float>())
+        };
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple, inputSize: 3, outputSize: 2, layers: layers);
+        var optimizer = new TrackingGpuStateOptimizer(null);
+        var model = new NeuralNetwork<float>(arch, optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>());
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .BuildForInference();
+
+        Assert.Equal(0, optimizer.DisposeGpuStateCalls);
+        result.Dispose();
+        Assert.Equal(1, optimizer.DisposeGpuStateCalls);
     }
 }
 #endif

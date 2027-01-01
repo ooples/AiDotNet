@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -24,6 +26,7 @@ namespace AiDotNet.Models.Options;
 /// you need to explain and justify predictions.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MinSamplesLeaf), 4, Source = "InterpretML EBM default (min_samples_leaf=4)")]
 public class ExplainableBoostingMachineOptions : DecisionTreeOptions
 {
     /// <summary>

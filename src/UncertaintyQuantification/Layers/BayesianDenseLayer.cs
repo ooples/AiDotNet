@@ -320,10 +320,19 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     /// </summary>
     internal void RefreshCompiledTrainingSample()
     {
-        if (!IsTrainingMode)
+        if (!IsTrainingMode || UsePosteriorMeanOnly)
             return;
 
-        FillSampleEpsilon();
+        // Route through CompiledStepRandom.StepSample so replay-agreement checks
+        // capture this step's draw and replay it in the eager verification pass
+        // instead of advancing _rng an extra step.
+        AiDotNet.Training.CompiledStepRandom<T>.StepSample(FillSampleEpsilon,
+            () => new[] { _sampledWeightEpsilon, _sampledBiasEpsilon },
+            () =>
+            {
+                if (_sampledWeightEpsilon is not null) Engine.InvalidatePersistentTensor(_sampledWeightEpsilon);
+                if (_sampledBiasEpsilon is not null) Engine.InvalidatePersistentTensor(_sampledBiasEpsilon);
+            });
         _samplePending = false;
     }
 

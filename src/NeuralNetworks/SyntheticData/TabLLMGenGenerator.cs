@@ -627,7 +627,9 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             int bin = Math.Min(Math.Max(token, 0), numBins - 1);
             if (bin < _binEdges[colIdx].Length - 1)
             {
-                return (_binEdges[colIdx][bin] + _binEdges[colIdx][bin + 1]) / 2.0;
+                double lo = _binEdges[colIdx][bin];
+                double hi = _binEdges[colIdx][bin + 1];
+                return lo + _random.NextDouble() * (hi - lo);
             }
             return _binEdges[colIdx][^1];
         }

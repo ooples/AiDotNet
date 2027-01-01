@@ -1,10 +1,16 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Clustering.Probabilistic;
 
@@ -127,12 +133,14 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumComponents;
 
-        NumFeatures = d;
-
+        BuildCancellation.ThrowIfRequested();
         if (n < k)
         {
             throw new ArgumentException($"Number of samples ({n}) must be >= number of components ({k}).");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
 
         T bestLowerBound = NumOps.MinValue;
         Vector<T>? bestWeights = null;
@@ -140,34 +148,112 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         Tensor<T>? bestCovariances = null;
         Matrix<T>? bestResponsibilities = null;
 
+        bool useDirectHost = CanUseDirectHostPath();
+        double[]? hostData = null;
+        double[]? hostWeights = null;
+        double[]? hostMeans = null;
+        double[]? hostCovs = null;
+        double[]? hostResp = null;
+        double[]? hostLogProbs = null;
+        double[]? hostChol = null;
+        double[]? hostInvL = null;
+        double[]? hostDiff = null;
+        double[]? hostNk = null;
+        double[]? hostSharedCov = null;
+        double hostEpsilon = 0.0;
+
+        if (useDirectHost)
+        {
+            hostData = new double[n * d];
+            CopyMatrixToDouble(x, hostData);
+            hostWeights = new double[k];
+            hostMeans = new double[k * d];
+            hostCovs = new double[k * d * d];
+            hostResp = new double[n * k];
+            hostLogProbs = new double[n * k];
+            hostChol = new double[d * d];
+            hostInvL = new double[d * d];
+            hostDiff = new double[d];
+            hostNk = new double[k];
+            hostSharedCov = _options.CovarianceType == CovarianceType.Tied ? new double[d * d] : null;
+            hostEpsilon = NumOps.ToDouble(NumericTolerance.Of<T>(1e-10));
+        }
+
         // Run multiple initializations
         for (int init = 0; init < _options.NumInitializations; init++)
         {
             // Initialize parameters
             InitializeParameters(x, n, d, k);
 
-            T prevLowerBound = NumOps.MinValue;
-
-            // EM iterations
-            for (int iter = 0; iter < _options.MaxIterations; iter++)
+            if (useDirectHost)
             {
-                // E-step: Compute responsibilities
-                EStep(x, n, d, k);
+                CopyVectorToDouble(FittedWeights, hostWeights!);
+                CopyMatrixToDouble(FittedMeans, hostMeans!);
+                CopyTensorToDouble(FittedCovariances, hostCovs!);
 
-                // M-step: Update parameters
-                MStep(x, n, d, k);
-
-                // Compute lower bound
-                if (_options.ComputeLowerBound)
+                double prevLb = double.MinValue;
+                double curLb = NumOps.ToDouble(_lowerBound);
+                for (int iter = 0; iter < _options.MaxIterations; iter++)
                 {
-                    _lowerBound = ComputeLowerBound(x, n, d, k);
+                    BuildCancellation.ThrowIfRequested();
 
-                    // Check convergence
-                    if (HasConverged(_lowerBound, prevLowerBound))
+                    ComputeLogProbabilitiesDirect(
+                        hostData!, n, d, k, hostWeights!, hostMeans!, hostCovs!,
+                        _options.CovarianceType, hostLogProbs!, hostChol!, hostInvL!, hostDiff!);
+                    NormalizeDirect(hostLogProbs!, hostResp!, n, k);
+
+                    MStepDirect(
+                        hostData!, n, d, k, hostResp!, hostWeights!, hostMeans!, hostCovs!,
+                        hostNk!, hostSharedCov, _options.CovarianceType,
+                        _options.RegularizationCovariance, _options.MinWeight, _options.AllowLowWeights, hostEpsilon);
+
+                    if (_options.ComputeLowerBound)
                     {
-                        break;
+                        ComputeLogProbabilitiesDirect(
+                            hostData!, n, d, k, hostWeights!, hostMeans!, hostCovs!,
+                            _options.CovarianceType, hostLogProbs!, hostChol!, hostInvL!, hostDiff!);
+                        curLb = ComputeLowerBoundDirect(hostLogProbs!, hostResp!, n * k, hostEpsilon);
+                        if (Math.Abs(curLb - prevLb) < _options.Tolerance)
+                        {
+                            break;
+                        }
+                        prevLb = curLb;
                     }
-                    prevLowerBound = _lowerBound;
+                }
+
+                CopyDoubleToVector(hostWeights!, FittedWeights);
+                CopyDoubleToMatrix(hostMeans!, FittedMeans);
+                CopyDoubleToTensor(hostCovs!, FittedCovariances);
+                CopyDoubleToMatrix(hostResp!, FittedResponsibilities);
+                _lowerBound = NumOps.FromDouble(curLb);
+            }
+            else
+            {
+                T prevLowerBound = NumOps.MinValue;
+
+                // EM iterations
+                for (int iter = 0; iter < _options.MaxIterations; iter++)
+                {
+                    BuildCancellation.ThrowIfRequested();
+
+                    // E-step: Compute responsibilities
+                    EStep(x, n, d, k);
+
+                    // M-step: Update parameters
+                    MStep(x, n, d, k);
+
+                    // Compute lower bound
+                    if (_options.ComputeLowerBound)
+                    {
+                        _lowerBound = ComputeLowerBound(x, n, d, k);
+
+                        // Check convergence
+                        if (HasConverged(_lowerBound, prevLowerBound))
+                        {
+                            break;
+                        }
+                        prevLowerBound = _lowerBound;
+                    }
                 }
             }
 
@@ -186,6 +272,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         }
 
         // Use best result
+        BuildCancellation.ThrowIfRequested();
         _weights = bestWeights;
         _means = bestMeans;
         _covariances = bestCovariances;
@@ -601,6 +688,59 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
+
+        if (CanUseDirectHostPath())
+        {
+            int n = x.Rows;
+            int d = x.Columns;
+            int k = NumClusters;
+            var result = new Vector<T>(n);
+            if (n == 0 || k == 0) return result;
+
+            var logProbs = EvaluateLogProbabilitiesDirect(x, k);
+            if (typeof(T) == typeof(double))
+            {
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int off = i * k;
+                    int best = 0;
+                    double bestVal = logProbs[off];
+                    for (int c = 1; c < k; c++)
+                    {
+                        double v = logProbs[off + c];
+                        if (v > bestVal)
+                        {
+                            bestVal = v;
+                            best = c;
+                        }
+                    }
+                    Unsafe.Add(ref rRef, i) = best;
+                }
+            }
+            else
+            {
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int off = i * k;
+                    int best = 0;
+                    double bestVal = logProbs[off];
+                    for (int c = 1; c < k; c++)
+                    {
+                        double v = logProbs[off + c];
+                        if (v > bestVal)
+                        {
+                            bestVal = v;
+                            best = c;
+                        }
+                    }
+                    Unsafe.Add(ref rRef, i) = best;
+                }
+            }
+            return result;
+        }
 
         // Assign to component with highest probability (first on ties)
         return ClusteringTensorOps.FromIntArray<T>(
@@ -615,6 +755,21 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public Matrix<T> PredictProba(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
+
+        if (CanUseDirectHostPath())
+        {
+            int n = x.Rows;
+            int k = NumClusters;
+            var result = new Matrix<T>(n, k);
+            if (n == 0 || k == 0) return result;
+
+            var logProbs = EvaluateLogProbabilitiesDirect(x, k);
+            var probs = new double[n * k];
+            NormalizeDirect(logProbs, probs, n, k);
+            CopyDoubleToMatrix(probs, result);
+            return result;
+        }
 
         return Normalize(LogProbabilities(x, NumClusters), out _).ToMatrix();
     }
@@ -627,10 +782,633 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public T Score(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
+
+        if (CanUseDirectHostPath())
+        {
+            int n = x.Rows;
+            int k = NumClusters;
+            if (n == 0 || k == 0) return NumOps.Zero;
+
+            var logProbs = EvaluateLogProbabilitiesDirect(x, k);
+            double total = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                int off = i * k;
+                double maxLog = logProbs[off];
+                for (int c = 1; c < k; c++)
+                {
+                    double v = logProbs[off + c];
+                    if (v > maxLog) maxLog = v;
+                }
+                double sumExp = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    sumExp += Math.Exp(logProbs[off + c] - maxLog);
+                }
+                total += maxLog + Math.Log(sumExp);
+            }
+            return NumOps.FromDouble(total);
+        }
 
         // Sum over samples of log sum_c w_c N(x_i | mu_c, Sigma_c)
         Normalize(LogProbabilities(x, NumClusters), out var logSumExp);
         return Engine.TensorSum(logSumExp);
+    }
+
+    private static bool CanUseDirectHostPath()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private double[] EvaluateLogProbabilitiesDirect(Matrix<T> x, int k)
+    {
+        int n = x.Rows;
+        int d = x.Columns;
+        var data = new double[n * d];
+        CopyMatrixToDouble(x, data);
+        var weights = new double[k];
+        CopyVectorToDouble(FittedWeights, weights);
+        var means = new double[k * d];
+        CopyMatrixToDouble(FittedMeans, means);
+        var covs = new double[k * d * d];
+        CopyTensorToDouble(FittedCovariances, covs);
+        var logProbs = new double[n * k];
+        var chol = new double[d * d];
+        var invL = new double[d * d];
+        var diff = new double[d];
+        ComputeLogProbabilitiesDirect(data, n, d, k, weights, means, covs, _options.CovarianceType, logProbs, chol, invL, diff);
+        return logProbs;
+    }
+
+    private static void CopyMatrixToDouble(Matrix<T> src, double[] dst) => CopySpanToDouble(src.AsSpan(), dst);
+    private static void CopyDoubleToMatrix(double[] src, Matrix<T> dst) => CopyDoubleToSpan(src, dst.AsWritableSpan());
+    private static void CopyVectorToDouble(Vector<T> src, double[] dst) => CopySpanToDouble(src.AsSpan().Slice(0, dst.Length), dst);
+    private static void CopyDoubleToVector(double[] src, Vector<T> dst) => CopyDoubleToSpan(src, dst.AsWritableSpan());
+    private static void CopyTensorToDouble(Tensor<T> src, double[] dst)
+    {
+        var span = src.IsContiguous ? src.AsSpan() : src.Contiguous().AsSpan();
+        CopySpanToDouble(span.Slice(0, dst.Length), dst);
+    }
+    private static void CopyDoubleToTensor(double[] src, Tensor<T> dst) => CopyDoubleToSpan(src, dst.AsWritableSpan());
+
+    private static void CopySpanToDouble(ReadOnlySpan<T> src, double[] dst)
+    {
+        int len = dst.Length;
+        if (len == 0) return;
+        if (typeof(T) == typeof(double))
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref MemoryMarshal.GetReference(dst.AsSpan())),
+                ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(src)),
+                (uint)(len * sizeof(double)));
+        }
+        else
+        {
+            ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src));
+            ref double dRef = ref MemoryMarshal.GetReference(dst.AsSpan());
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) = Unsafe.Add(ref sRef, i);
+        }
+    }
+
+    private static void CopyDoubleToSpan(double[] src, Span<T> dst)
+    {
+        int len = src.Length;
+        if (len == 0) return;
+        if (typeof(T) == typeof(double))
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(dst)),
+                ref Unsafe.As<double, byte>(ref MemoryMarshal.GetReference(src.AsSpan())),
+                (uint)(len * sizeof(double)));
+        }
+        else
+        {
+            ref double sRef = ref MemoryMarshal.GetReference(src.AsSpan());
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dRef, i) = (float)Unsafe.Add(ref sRef, i);
+        }
+    }
+
+    private static void ComputeLogProbabilitiesDirect(
+        double[] data,
+        int n,
+        int d,
+        int k,
+        double[] weights,
+        double[] means,
+        double[] covs,
+        CovarianceType covType,
+        double[] logProbs,
+        double[] chol,
+        double[] invL,
+        double[] diff)
+    {
+        double dLog2Pi = d * Math.Log(2.0 * Math.PI);
+        const double choleskyFloor = 1e-6;
+        ref double dataRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref double meansRef = ref MemoryMarshal.GetReference(means.AsSpan());
+        ref double diffRef = ref MemoryMarshal.GetReference(diff.AsSpan());
+
+        if (covType == CovarianceType.Diagonal || covType == CovarianceType.Spherical)
+        {
+            // Reuse invL[0..d-1] to store inverse diagonal standard deviations
+            ref double invStdRef = ref MemoryMarshal.GetReference(invL.AsSpan());
+            for (int c = 0; c < k; c++)
+            {
+                int covBase = c * d * d;
+                double halfLogDet = 0.0;
+                for (int j = 0; j < d; j++)
+                {
+                    double v = covs[covBase + j * d + j];
+                    if (!(v > 0.0)) v = choleskyFloor;
+                    halfLogDet += 0.5 * Math.Log(v);
+                    invL[j] = 1.0 / Math.Sqrt(v);
+                }
+
+                double offset = Math.Log(weights[c]) - 0.5 * (dLog2Pi + 2.0 * halfLogDet);
+                ref double muC = ref Unsafe.Add(ref meansRef, c * d);
+                for (int i = 0; i < n; i++)
+                {
+                    ref double xi = ref Unsafe.Add(ref dataRef, i * d);
+                    double maha = WeightedSquaredDistanceDoubleRef(ref xi, ref muC, ref invStdRef, d);
+                    logProbs[i * k + c] = offset - 0.5 * maha;
+                }
+            }
+            return;
+        }
+
+        // Full or Tied covariance
+        bool tied = covType == CovarianceType.Tied;
+        double sharedHalfLogDet = 0.0;
+        if (tied)
+        {
+            sharedHalfLogDet = CholeskyAndInvertDirect(covs, 0, d, choleskyFloor, chol, invL);
+        }
+
+        ref double invLRef = ref MemoryMarshal.GetReference(invL.AsSpan());
+        for (int c = 0; c < k; c++)
+        {
+            double halfLogDet = tied
+                ? sharedHalfLogDet
+                : CholeskyAndInvertDirect(covs, c * d * d, d, choleskyFloor, chol, invL);
+            double offset = Math.Log(weights[c]) - 0.5 * (dLog2Pi + 2.0 * halfLogDet);
+            ref double muC = ref Unsafe.Add(ref meansRef, c * d);
+
+            for (int i = 0; i < n; i++)
+            {
+                ref double xi = ref Unsafe.Add(ref dataRef, i * d);
+                SubtractRowDoubleRef(ref diffRef, ref xi, ref muC, d);
+
+                double maha = 0.0;
+                for (int r = 0; r < d; r++)
+                {
+                    double w = DotProductDoubleRef(ref Unsafe.Add(ref invLRef, r * d), ref diffRef, r + 1);
+                    maha += w * w;
+                }
+                logProbs[i * k + c] = offset - 0.5 * maha;
+            }
+        }
+    }
+
+    private static double CholeskyAndInvertDirect(double[] covs, int covOffset, int d, double floor, double[] chol, double[] invL)
+    {
+        Array.Clear(chol, 0, d * d);
+        double halfLogDet = 0.0;
+        for (int j = 0; j < d; j++)
+        {
+            int jRow = j * d;
+            double sumDiag = 0.0;
+            for (int m = 0; m < j; m++)
+            {
+                double lm = chol[jRow + m];
+                sumDiag += lm * lm;
+            }
+
+            double sDiag = covs[covOffset + jRow + j] - sumDiag;
+            double pivot = Math.Sqrt(sDiag > 0.0 ? sDiag : floor);
+            chol[jRow + j] = pivot;
+            halfLogDet += Math.Log(pivot);
+            double invPivot = 1.0 / pivot;
+
+            for (int i = j + 1; i < d; i++)
+            {
+                int iRow = i * d;
+                double sum = 0.0;
+                for (int m = 0; m < j; m++)
+                {
+                    sum += chol[iRow + m] * chol[jRow + m];
+                }
+                chol[iRow + j] = (covs[covOffset + iRow + j] - sum) * invPivot;
+            }
+        }
+
+        // Invert lower-triangular chol into invL
+        Array.Clear(invL, 0, d * d);
+        for (int i = 0; i < d; i++)
+        {
+            int iRow = i * d;
+            double invDiag = 1.0 / chol[iRow + i];
+            invL[iRow + i] = invDiag;
+            for (int j = 0; j < i; j++)
+            {
+                double sum = 0.0;
+                for (int m = j; m < i; m++)
+                {
+                    sum += chol[iRow + m] * invL[m * d + j];
+                }
+                invL[iRow + j] = -sum * invDiag;
+            }
+        }
+
+        return halfLogDet;
+    }
+
+    private static void NormalizeDirect(double[] logProbs, double[] resp, int n, int k)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            int off = i * k;
+            double maxLog = logProbs[off];
+            for (int c = 1; c < k; c++)
+            {
+                double v = logProbs[off + c];
+                if (v > maxLog) maxLog = v;
+            }
+
+            double sumExp = 0.0;
+            for (int c = 0; c < k; c++)
+            {
+                double e = Math.Exp(logProbs[off + c] - maxLog);
+                resp[off + c] = e;
+                sumExp += e;
+            }
+
+            double invSum = 1.0 / sumExp;
+            for (int c = 0; c < k; c++)
+            {
+                resp[off + c] *= invSum;
+            }
+        }
+    }
+
+    private static double ComputeLowerBoundDirect(double[] logProbs, double[] resp, int len, double epsilon)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < len; i++)
+        {
+            double r = resp[i];
+            if (r > epsilon)
+            {
+                sum += r * (logProbs[i] - Math.Log(r));
+            }
+        }
+        return sum;
+    }
+
+    private static void MStepDirect(
+        double[] data,
+        int n,
+        int d,
+        int k,
+        double[] resp,
+        double[] weights,
+        double[] means,
+        double[] covs,
+        double[] nk,
+        double[]? sharedCov,
+        CovarianceType covType,
+        double reg,
+        double minWeight,
+        bool allowLowWeights,
+        double epsilon)
+    {
+        Array.Clear(nk, 0, k);
+        Array.Clear(means, 0, k * d);
+
+        ref double dataRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref double meansRef = ref MemoryMarshal.GetReference(means.AsSpan());
+
+        for (int i = 0; i < n; i++)
+        {
+            int rOff = i * k;
+            ref double xi = ref Unsafe.Add(ref dataRef, i * d);
+            for (int c = 0; c < k; c++)
+            {
+                double r = resp[rOff + c];
+                nk[c] += r;
+                if (r != 0.0)
+                {
+                    AddScaledRowDoubleRef(ref Unsafe.Add(ref meansRef, c * d), ref xi, r, d);
+                }
+            }
+        }
+
+        double weightSum = 0.0;
+        double invN = 1.0 / n;
+        for (int c = 0; c < k; c++)
+        {
+            double nkc = nk[c] > epsilon ? nk[c] : epsilon;
+            nk[c] = nkc;
+            double w = nkc * invN;
+            if (!allowLowWeights && w < minWeight) w = minWeight;
+            weights[c] = w;
+            weightSum += w;
+
+            double invNk = 1.0 / nkc;
+            ref double muC = ref Unsafe.Add(ref meansRef, c * d);
+            ScaleRowDoubleRef(ref muC, invNk, d);
+        }
+
+        double invWeightSum = 1.0 / weightSum;
+        for (int c = 0; c < k; c++) weights[c] *= invWeightSum;
+
+        Array.Clear(covs, 0, k * d * d);
+
+        switch (covType)
+        {
+            case CovarianceType.Full:
+            {
+                for (int c = 0; c < k; c++)
+                {
+                    int covBase = c * d * d;
+                    int muBase = c * d;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double r = resp[i * k + c];
+                        if (r == 0.0) continue;
+                        int xBase = i * d;
+                        for (int p = 0; p < d; p++)
+                        {
+                            double rdp = r * (data[xBase + p] - means[muBase + p]);
+                            int rowOff = covBase + p * d;
+                            for (int q = p; q < d; q++)
+                            {
+                                covs[rowOff + q] += rdp * (data[xBase + q] - means[muBase + q]);
+                            }
+                        }
+                    }
+
+                    double invNk = 1.0 / nk[c];
+                    for (int p = 0; p < d; p++)
+                    {
+                        int pRow = covBase + p * d;
+                        covs[pRow + p] = covs[pRow + p] * invNk + reg;
+                        for (int q = p + 1; q < d; q++)
+                        {
+                            double v = covs[pRow + q] * invNk;
+                            covs[pRow + q] = v;
+                            covs[covBase + q * d + p] = v;
+                        }
+                    }
+                }
+                break;
+            }
+
+            case CovarianceType.Tied:
+            {
+                Array.Clear(sharedCov!, 0, d * d);
+                double totalNk = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    totalNk += nk[c];
+                    int muBase = c * d;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double r = resp[i * k + c];
+                        if (r == 0.0) continue;
+                        int xBase = i * d;
+                        for (int p = 0; p < d; p++)
+                        {
+                            double rdp = r * (data[xBase + p] - means[muBase + p]);
+                            int rowOff = p * d;
+                            for (int q = p; q < d; q++)
+                            {
+                                sharedCov![rowOff + q] += rdp * (data[xBase + q] - means[muBase + q]);
+                            }
+                        }
+                    }
+                }
+
+                double invTotalNk = 1.0 / totalNk;
+                for (int p = 0; p < d; p++)
+                {
+                    int pRow = p * d;
+                    sharedCov![pRow + p] = sharedCov[pRow + p] * invTotalNk + reg;
+                    for (int q = p + 1; q < d; q++)
+                    {
+                        double v = sharedCov[pRow + q] * invTotalNk;
+                        sharedCov[pRow + q] = v;
+                        sharedCov[q * d + p] = v;
+                    }
+                }
+
+                for (int c = 0; c < k; c++)
+                {
+                    Array.Copy(sharedCov!, 0, covs, c * d * d, d * d);
+                }
+                break;
+            }
+
+            case CovarianceType.Diagonal:
+            {
+                for (int c = 0; c < k; c++)
+                {
+                    int covBase = c * d * d;
+                    int muBase = c * d;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double r = resp[i * k + c];
+                        if (r == 0.0) continue;
+                        int xBase = i * d;
+                        for (int j = 0; j < d; j++)
+                        {
+                            double dj = data[xBase + j] - means[muBase + j];
+                            covs[covBase + j * d + j] += r * dj * dj;
+                        }
+                    }
+
+                    double invNk = 1.0 / nk[c];
+                    for (int j = 0; j < d; j++)
+                    {
+                        int diagIdx = covBase + j * d + j;
+                        covs[diagIdx] = covs[diagIdx] * invNk + reg;
+                    }
+                }
+                break;
+            }
+
+            case CovarianceType.Spherical:
+            {
+                for (int c = 0; c < k; c++)
+                {
+                    int covBase = c * d * d;
+                    ref double muC = ref Unsafe.Add(ref meansRef, c * d);
+                    double totalSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double r = resp[i * k + c];
+                        if (r == 0.0) continue;
+                        ref double xi = ref Unsafe.Add(ref dataRef, i * d);
+                        totalSq += r * SquaredDistanceDoubleRef(ref xi, ref muC, d);
+                    }
+
+                    double avgVar = totalSq / (nk[c] * d) + reg;
+                    for (int j = 0; j < d; j++)
+                    {
+                        covs[covBase + j * d + j] = avgVar;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double WeightedSquaredDistanceDoubleRef(ref double aRef, ref double bRef, ref double wRef, int len)
+    {
+        int j = 0;
+        double sum = 0.0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, j)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, j)));
+                var vw = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref wRef, j)));
+                var diff = va - vb;
+                var whitened = diff * vw;
+                acc += whitened * whitened;
+            }
+            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; j < len; j++)
+        {
+            double diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            double whitened = diff * Unsafe.Add(ref wRef, j);
+            sum += whitened * whitened;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double SquaredDistanceDoubleRef(ref double aRef, ref double bRef, int len)
+    {
+        int j = 0;
+        double sum = 0.0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, j)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, j)));
+                var diff = va - vb;
+                acc += diff * diff;
+            }
+            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; j < len; j++)
+        {
+            double diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            sum += diff * diff;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SubtractRowDoubleRef(ref double dstRef, ref double aRef, ref double bRef, int len)
+    {
+        int j = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, j)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, j)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dstRef, j)), va - vb);
+            }
+        }
+        for (; j < len; j++)
+        {
+            Unsafe.Add(ref dstRef, j) = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double DotProductDoubleRef(ref double aRef, ref double bRef, int len)
+    {
+        int j = 0;
+        double sum = 0.0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, j)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, j)));
+                acc += va * vb;
+            }
+            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; j < len; j++)
+        {
+            sum += Unsafe.Add(ref aRef, j) * Unsafe.Add(ref bRef, j);
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddScaledRowDoubleRef(ref double dstRef, ref double srcRef, double scale, int len)
+    {
+        int j = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var vScale = new System.Numerics.Vector<double>(scale);
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dstRef, j)));
+                var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcRef, j)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dstRef, j)), vd + vs * vScale);
+            }
+        }
+        for (; j < len; j++)
+        {
+            Unsafe.Add(ref dstRef, j) += Unsafe.Add(ref srcRef, j) * scale;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ScaleRowDoubleRef(ref double dstRef, double scale, int len)
+    {
+        int j = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var vScale = new System.Numerics.Vector<double>(scale);
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dstRef, j)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dstRef, j)), vd * vScale);
+            }
+        }
+        for (; j < len; j++)
+        {
+            Unsafe.Add(ref dstRef, j) *= scale;
+        }
     }
 
     /// <inheritdoc />

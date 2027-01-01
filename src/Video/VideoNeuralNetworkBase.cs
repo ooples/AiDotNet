@@ -1,7 +1,10 @@
-﻿using AiDotNet.Interfaces;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 
 namespace AiDotNet.Video;
@@ -78,6 +81,12 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc/>
     protected override string? TrainingUnavailableReason =>
         IsOnnxMode ? OnnxTrainingUnavailableReason : base.TrainingUnavailableReason;
+
+    /// <inheritdoc/>
+    private protected override double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true, MaxGradNorm: var configured }
+            ? configured
+            : base.OwnMaxGradNorm;
 
     /// <summary>
     /// Gets whether this model is running in ONNX inference mode.
@@ -173,6 +182,15 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         => (input, PrepareTrainingTarget(target));
 
     /// <summary>
+    /// Flattens a batched clip tensor <c>[B, T, C, H, W]</c> (rank 5) into a 4D frame batch
+    /// <c>[B * T, C, H, W]</c> for 4D frame-level video base classes (inpainting, denoising, stabilization).
+    /// </summary>
+    private protected Tensor<T> FlattenClipBatchIfRank5(Tensor<T> frames)
+        => frames.Rank == 5
+            ? Engine.Reshape(frames, new[] { frames.Shape[0] * frames.Shape[1], frames.Shape[2], frames.Shape[3], frames.Shape[4] })
+            : frames;
+
+    /// <summary>
     /// Runs inference using ONNX model(s).
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
@@ -203,12 +221,188 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         throw new InvalidOperationException("No ONNX model is loaded.");
     }
 
+    private Tensor<T> PostProcessBatchedClips(Tensor<T> flatInput, Tensor<T> flatOutput, int batch, int frames)
+    {
+        if (batch <= 1)
+            return PostProcessForward(flatInput, flatOutput);
+
+        var clipOutputs = new Tensor<T>[batch];
+        for (int i = 0; i < batch; i++)
+        {
+            var clipIn = Engine.TensorNarrow(flatInput, 0, i * frames, frames);
+            var clipOut = Engine.TensorNarrow(flatOutput, 0, i * frames, frames);
+            clipOutputs[i] = PostProcessForward(clipIn, clipOut);
+        }
+        return Engine.TensorConcatenate(clipOutputs, 0);
+    }
+
     /// <summary>
     /// Performs a forward pass through the native neural network layers.
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
     /// <returns>Model output tensor.</returns>
+    /// <summary>
+    /// When true, rank-5 batched clip tensors <c>[B, T, C, H, W]</c> are folded to <c>[B * T, C, H, W]</c>
+    /// before running 2D convolutional layers and reshaped back to <c>[B, T, outC, outH, outW]</c>.
+    /// </summary>
+    private protected virtual bool FoldsFiveDimClipsToFourDim => false;
+
+    /// <inheritdoc />
     protected virtual Tensor<T> Forward(Tensor<T> input)
+    {
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
+            Tensor<T> flatOut = flat;
+            foreach (var layer in Layers)
+            {
+                flatOut = layer.Forward(flatOut);
+            }
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            Tensor<T> unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
+        }
+
+        Tensor<T> output = input;
+        foreach (var layer in Layers)
+        {
+            output = layer.Forward(output);
+        }
+        return PostProcessForward(input, output);
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
+            var flatOut = base.ForwardForTraining(flat);
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            var unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
+        }
+
+        var output = base.ForwardForTraining(input);
+        return PostProcessForward(input, output);
+    }
+
+    /// <summary>
+    /// Internal hook for derived video models to apply option-driven post-forward refinement
+    /// (such as temporal window smoothing or classifier-free guidance)
+    /// without altering the public API surface.
+    /// </summary>
+    private protected virtual Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output) => output;
+
+    /// <summary>
+    /// Runs deterministic DDIM reverse-diffusion denoising steps over a linear beta schedule
+    /// using the model's own layer stack, with optional momentum accumulation across steps.
+    /// </summary>
+    private protected Tensor<T> ApplyDiffusionStepSchedule(
+        Tensor<T> input,
+        Tensor<T> output,
+        int numDiffusionSteps,
+        double momentumCoefficient = 0.0)
+    {
+        int steps = Math.Max(1, numDiffusionSteps);
+        if (output.Rank < 2 || (steps == 1 && Math.Abs(momentumCoefficient) < 1e-12))
+            return output;
+
+        // Deterministic DDIM reverse schedule (linear beta in [1e-4, 0.02], Song et al. 2020 Eq. 12).
+        // Step 0 uses the already-evaluated network prediction 'output'; subsequent steps re-evaluate
+        // the denoiser on the updated latent when input/output shapes match.
+        const double betaStart = 1e-4;
+        const double betaEnd = 0.02;
+        var alphasCumprod = new double[steps];
+        double cumprod = 1.0;
+        for (int s = 0; s < steps; s++)
+        {
+            double frac = steps > 1 ? (double)s / (steps - 1) : 0.0;
+            double beta = betaStart + frac * (betaEnd - betaStart);
+            cumprod *= (1.0 - beta);
+            alphasCumprod[s] = cumprod;
+        }
+
+        // Precompute scalar schedule coefficients outside the loop (avoids per-step NumOps conversions).
+        var coeffDoubles = new double[steps * 4];
+        for (int step = 0; step < steps; step++)
+        {
+            int tIdx = steps - 1 - step;
+            double alphaT = alphasCumprod[tIdx];
+            double alphaPrev = tIdx > 0 ? alphasCumprod[tIdx - 1] : 1.0;
+            int offset = step * 4;
+            coeffDoubles[offset] = Math.Sqrt(Math.Max(1e-12, 1.0 - alphaT));
+            coeffDoubles[offset + 1] = 1.0 / Math.Max(1e-6, Math.Sqrt(alphaT));
+            coeffDoubles[offset + 2] = Math.Sqrt(alphaPrev);
+            coeffDoubles[offset + 3] = Math.Sqrt(Math.Max(0.0, 1.0 - alphaPrev));
+        }
+        T[] coeffs = ConversionsHelper.FromDoubles<T>(coeffDoubles);
+
+        bool canIterateDenoiser = input._shape.SequenceEqual(output._shape);
+        double clampedMomentum = MathHelper.Clamp(momentumCoefficient, -0.95, 0.95);
+        bool useMomentum = Math.Abs(clampedMomentum) >= 1e-12;
+        T momentumT = NumOps.FromDouble(clampedMomentum);
+        T oneMinusMomentumT = NumOps.FromDouble(1.0 - clampedMomentum);
+        Tensor<T> xt = canIterateDenoiser ? input : output;
+        Tensor<T>? velocity = null;
+
+        for (int step = 0; step < steps; step++)
+        {
+            int tIdx = steps - 1 - step;
+            int offset = step * 4;
+
+            Tensor<T> eps = step == 0
+                ? output
+                : (canIterateDenoiser ? ForwardLayersOnly(xt) : output);
+
+            if (useMomentum)
+            {
+                velocity = velocity is null
+                    ? eps
+                    : Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(velocity, momentumT),
+                        Engine.TensorMultiplyScalar(eps, oneMinusMomentumT));
+                eps = velocity;
+            }
+
+            // x0_pred = (x_t - sqrt(1 - alpha_t) * eps) / sqrt(alpha_t)
+            var x0Pred = Engine.TensorMultiplyScalar(
+                Engine.TensorSubtract(xt, Engine.TensorMultiplyScalar(eps, coeffs[offset])),
+                coeffs[offset + 1]);
+
+            // x_{t-1} = sqrt(alpha_{t-1}) * x0_pred + sqrt(1 - alpha_{t-1}) * eps
+            xt = tIdx > 0
+                ? Engine.TensorAdd(
+                    Engine.TensorMultiplyScalar(x0Pred, coeffs[offset + 2]),
+                    Engine.TensorMultiplyScalar(eps, coeffs[offset + 3]))
+                : x0Pred;
+        }
+
+        return xt;
+    }
+
+    /// <summary>
+    /// Runs the base layer stack without invoking <see cref="PostProcessForward"/>.
+    /// </summary>
+    private protected Tensor<T> ForwardLayersOnly(Tensor<T> input)
     {
         Tensor<T> output = input;
         foreach (var layer in Layers)
@@ -270,16 +464,7 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         int height = frames.Shape[2];
         int width = frames.Shape[3];
 
-        var frame = new Tensor<T>([channels, height, width]);
-        int frameSize = channels * height * width;
-        int srcOffset = frameIndex * frameSize;
-
-        for (int i = 0; i < frameSize; i++)
-        {
-            frame.Data.Span[i] = frames.Data.Span[srcOffset + i];
-        }
-
-        return frame;
+        return Engine.Reshape(Engine.TensorNarrow(frames, 0, frameIndex, 1), [channels, height, width]);
     }
 
     /// <summary>
@@ -521,8 +706,11 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     {
         if (!HasPerceptualNetwork)
             throw new InvalidOperationException($"{GetType().Name} is configured without a perceptual loss, so there is nothing to load.");
-        ResolveLazyLayerShapes();
-        CopyPerceptualWeights(weights);
+        BuildFromConstructionSequence(() =>
+        {
+            ResolveLazyLayerShapes();
+            CopyPerceptualWeights(weights);
+        });
         _perceptualWeightsLoaded = true;
         // A compiled training step still leaves the term out.
         InvalidateParameterCountCache();
@@ -535,7 +723,7 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     private protected void LoadPerceptualNetworkFrom(string? path)
     {
         if (path is not { Length: > 0 } given || _perceptualWeightsLoaded || !HasPerceptualNetwork) return;
-        CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given));
+        BuildFromConstructionSequence(() => CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given)));
         _perceptualWeightsLoaded = true;
     }
 
@@ -578,6 +766,151 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         _perceptualWeightsLoaded = loaded;
         InvalidateParameterCountCache();
     }
+
+    #region Configurable Architecture & Runtime Helpers
+
+    /// <summary>
+    /// Scales a base channel width according to the selected <see cref="VideoModelVariant"/>.
+    /// </summary>
+    private protected static int ScaleFeaturesForVariant(int baseFeatures, VideoModelVariant variant)
+    {
+        int clampedBase = Math.Max(4, baseFeatures);
+        double scale = variant switch
+        {
+            VideoModelVariant.Tiny => 0.5,
+            VideoModelVariant.Small => 0.75,
+            VideoModelVariant.Base => 1.0,
+            VideoModelVariant.Large => 1.25,
+            VideoModelVariant.XLarge => 1.5,
+            VideoModelVariant.Pro => 1.75,
+            _ => 1.0
+        };
+        int scaled = Math.Max(4, (int)Math.Round(clampedBase * scale));
+        int variantOffset = variant switch
+        {
+            VideoModelVariant.Tiny => 0,
+            VideoModelVariant.Small => 1,
+            VideoModelVariant.Base => 0,
+            VideoModelVariant.Large => 3,
+            VideoModelVariant.XLarge => 4,
+            VideoModelVariant.Pro => 5,
+            _ => 0
+        };
+        int result = Math.Min(256, Math.Max(4, scaled + variantOffset));
+        if (variant != VideoModelVariant.Base && result == clampedBase)
+        {
+            result = Math.Min(256, clampedBase + 1);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Inserts configurable bottleneck refinement layers into a base encoder-decoder stack.
+    /// </summary>
+    private protected static List<ILayer<T>> CreateConfigurableVideoLayers(
+        IEnumerable<ILayer<T>> baseLayers,
+        int bottleneckChannels,
+        int extraBottleneckLayers,
+        int kernelSize = 3,
+        double leakyReluSlope = 0.0)
+    {
+        var list = new List<ILayer<T>>(baseLayers);
+        int extra = MathHelper.Clamp(extraBottleneckLayers, 0, 12);
+        if (extra <= 0 && kernelSize == 3 && leakyReluSlope <= 0.0)
+        {
+            return list;
+        }
+
+        int insertAt = list.Count > 1 ? list.Count - 1 : list.Count;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] is UpsamplingLayer<T> or DeconvolutionalLayer<T>)
+            {
+                insertAt = Math.Max(0, i - 1);
+                break;
+            }
+        }
+
+        int ks = kernelSize is >= 1 and <= 7 ? (kernelSize % 2 == 1 ? kernelSize : kernelSize + 1) : 3;
+        int pad = ks / 2;
+        int ch = MathHelper.Clamp(bottleneckChannels, 4, 512);
+        int layersToInsert = Math.Max(1, extra);
+        for (int i = 0; i < layersToInsert; i++)
+        {
+            IActivationFunction<T> activation = leakyReluSlope > 0.0
+                ? new LeakyReLUActivation<T>(leakyReluSlope)
+                : new LeakyReLUActivation<T>(0.1);
+            ILayer<T> conv = new ConvolutionalLayer<T>(ch, ks, 1, pad, activation);
+            // Keep the first inserted layer as a channel-adapting convolution and wrap subsequent
+            // same-channel bottleneck convolutions in residual skips so deep stacks preserve signal
+            // and gradient flow instead of collapsing through 10+ plain sequential convolutions.
+            list.Insert(insertAt + i, i == 0 ? conv : new ResidualLayer<T>(conv));
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Applies temporal window smoothing along the frame axis of a 4D [F, C, H, W] video tensor,
+    /// or blends with a mild temporal damping factor when given a single 3D [C, H, W] frame.
+    /// </summary>
+    private protected Tensor<T> ApplyTemporalWindowSmoothing(Tensor<T> frames, int windowSize)
+    {
+        int effectiveWindow = Math.Max(1, windowSize);
+        if (frames.Rank == 4 && frames.Shape[0] > 1)
+        {
+            int numFrames = frames.Shape[0];
+            int half = Math.Min(numFrames - 1, effectiveWindow / 2);
+            double centerWeight = 1.0 / (1.0 + 0.1 * effectiveWindow);
+            double neighborTotal = 1.0 - centerWeight;
+
+            var slices = new Tensor<T>[numFrames];
+            for (int f = 0; f < numFrames; f++)
+            {
+                int start = Math.Max(0, f - half);
+                int end = Math.Min(numFrames - 1, f + half);
+                int neighborCount = end - start;
+                double wCenter = neighborCount > 0 ? centerWeight : 1.0;
+                var acc = Engine.TensorMultiplyScalar(
+                    Engine.TensorNarrow(frames, 0, f, 1),
+                    NumOps.FromDouble(wCenter));
+                if (neighborCount > 0)
+                {
+                    double wNeighbor = neighborTotal / neighborCount;
+                    var wNeighborT = NumOps.FromDouble(wNeighbor);
+                    for (int n = start; n <= end; n++)
+                    {
+                        if (n == f) continue;
+                        var neighbor = Engine.TensorMultiplyScalar(
+                            Engine.TensorNarrow(frames, 0, n, 1),
+                            wNeighborT);
+                        acc = Engine.TensorAdd(acc, neighbor);
+                    }
+                }
+                slices[f] = acc;
+            }
+
+            return Engine.TensorConcatenate(slices, 0);
+        }
+
+        // Single-frame inputs have no temporal neighbors to smooth across.
+        return frames;
+    }
+
+    /// <summary>
+    /// Applies classifier-free guidance between conditional and unconditional predictions.
+    /// </summary>
+    private protected Tensor<T> ApplyClassifierFreeGuidance(
+        Tensor<T> conditionalOutput,
+        Tensor<T> unconditionalOutput,
+        double guidanceScale)
+    {
+        var diff = Engine.TensorSubtract(conditionalOutput, unconditionalOutput);
+        var scaledDiff = Engine.TensorMultiplyScalar(diff, NumOps.FromDouble(guidanceScale));
+        return Engine.TensorAdd(unconditionalOutput, scaledDiff);
+    }
+
+    #endregion
 
     #endregion
 }

@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.SpatialIndex;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -110,15 +111,46 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     /// </summary>
     /// <param name="options">The DBSCAN configuration options.</param>
     public DBSCAN(DBSCANOptions<T>? options = null)
-        : base(options ??= new DBSCANOptions<T>())
+        : this(CloneOptions(options), cloned: true)
     {
-        _fittedEpsilon = NumOps.Zero;
-        _options = options;
+    }
 
-        if (_options.DistanceMetric is null)
+    private DBSCAN(DBSCANOptions<T> clonedOptions, bool cloned)
+        : base(clonedOptions)
+    {
+        _ = cloned;
+        _fittedEpsilon = NumOps.Zero;
+        _options = clonedOptions;
+    }
+
+    private static DBSCANOptions<T> CloneOptions(DBSCANOptions<T>? options)
+    {
+        var copy = options is null
+            ? new DBSCANOptions<T>()
+            : new DBSCANOptions<T>
+            {
+                Seed = options.Seed,
+                MaxIterations = options.MaxIterations,
+                Tolerance = options.Tolerance,
+                NumInitializations = options.NumInitializations,
+                DistanceMetric = options.DistanceMetric,
+                SaveTrainingRows = options.SaveTrainingRows,
+                Epsilon = options.Epsilon,
+                AutoEpsilon = options.AutoEpsilon,
+                MinPoints = options.MinPoints,
+                Algorithm = options.Algorithm,
+                LeafSize = options.LeafSize,
+                P = options.P,
+            };
+
+        if (copy.DistanceMetric is null)
         {
-            _options.DistanceMetric = new EuclideanDistance<T>();
+            copy.DistanceMetric = Math.Abs(copy.P - 2.0) > 1e-12
+                ? new MinkowskiDistance<T>(copy.P)
+                : new EuclideanDistance<T>();
         }
+
+        return copy;
     }
 
     /// <summary>
@@ -151,6 +183,8 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         int n = x.Rows;
         int d = x.Columns;
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
         RetainLabelledTrainingRows(x);
 
@@ -193,11 +227,24 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         // Find neighbors for each point and identify core points
         var neighbors = new List<int>[n];
 
-        for (int i = 0; i < n; i++)
+        if (neighborFinder is KDTree<T> kdTreeFinder)
         {
-            var query = GetRow(x, i);
-            neighbors[i] = FindNeighbors(neighborFinder, x, query, epsilonT);
-            _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            for (int i = 0; i < n; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                neighbors[i] = kdTreeFinder.QueryRadiusIndicesUnordered(x.GetRowReadOnlySpan(i), epsilonT);
+                _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                var query = GetRow(x, i);
+                neighbors[i] = FindNeighbors(neighborFinder, x, query, epsilonT);
+                _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            }
         }
 
         // Cluster expansion
@@ -205,6 +252,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             if (labels[i] != UndefinedLabel)
             {
                 continue; // Already processed
@@ -223,9 +271,25 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         // Convert to Vector<T>
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
-        var coreIndices = Enumerable.Range(0, n).Where(i => _corePointMask[i]).ToArray();
+        int coreCount = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (_corePointMask[i]) coreCount++;
+        }
+        var coreIndices = new int[coreCount];
+        var coreLabels = new int[coreCount];
+        int corePos = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (_corePointMask[i])
+            {
+                coreIndices[corePos] = i;
+                coreLabels[corePos] = labels[i];
+                corePos++;
+            }
+        }
         _corePoints = ClusteringTensorOps.SelectRows(x, coreIndices);
-        _coreLabels = coreIndices.Select(i => labels[i]).ToArray();
+        _coreLabels = coreLabels;
 
         NumClusters = currentCluster;
 
@@ -422,7 +486,8 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     /// </summary>
     private int[] AssignByCorePoints(Matrix<T> x)
     {
-        var assigned = Enumerable.Repeat(NoiseLabel, x.Rows).ToArray();
+        var assigned = new int[x.Rows];
+        for (int i = 0; i < assigned.Length; i++) assigned[i] = NoiseLabel;
         if (_corePoints is null || _coreLabels is null || _corePoints.Rows == 0 || x.Rows == 0)
         {
             return assigned;
@@ -433,6 +498,64 @@ public partial class DBSCAN<T> : ClusteringBase<T>
             ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
             : x;
         var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && distanceMetric.GetType() == typeof(EuclideanDistance<T>) && NumOps.ToDouble(_fittedEpsilon) < Math.Sqrt(double.MaxValue))
+        {
+            double eps = NumOps.ToDouble(_fittedEpsilon);
+            double epsSq = eps * eps;
+            int numCore = _corePoints.Rows;
+            int cols = rows.Columns;
+            int vecWidth = System.Numerics.Vector<double>.Count;
+            for (int i = 0; i < rows.Rows; i++)
+            {
+                var qSpan = rows.GetRowReadOnlySpan(i);
+                var qRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(qSpan)),
+                    qSpan.Length);
+                double bestDistSq = double.PositiveInfinity;
+                int bestCore = -1;
+                for (int c = 0; c < numCore; c++)
+                {
+                    var cSpan = _corePoints.GetRowReadOnlySpan(c);
+                    var cRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(cSpan)),
+                        cSpan.Length);
+                    double sq = 0.0;
+                    int j = 0;
+                    if (cols >= vecWidth)
+                    {
+                        var acc = System.Numerics.Vector<double>.Zero;
+                        for (; j <= cols - vecWidth; j += vecWidth)
+                        {
+                            var diff = new System.Numerics.Vector<double>(qRow.Slice(j, vecWidth))
+                                     - new System.Numerics.Vector<double>(cRow.Slice(j, vecWidth));
+                            acc += diff * diff;
+                        }
+                        sq = System.Numerics.Vector.Sum(acc);
+                    }
+                    for (; j < cols; j++)
+                    {
+                        double d = qRow[j] - cRow[j];
+                        sq += d * d;
+                    }
+
+                    if (sq < bestDistSq)
+                    {
+                        bestDistSq = sq;
+                        bestCore = c;
+                    }
+                }
+
+                if (bestCore >= 0 && Math.Sqrt(bestDistSq) <= eps)
+                {
+                    assigned[i] = _coreLabels[bestCore];
+                }
+            }
+
+            return assigned;
+        }
+#endif
+
         var distances = distanceMetric.ComputePairwise(rows, _corePoints);
         var nearest = ClusteringTensorOps.ArgMinRows(distances);
         var reached = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.MinRows(distances), _fittedEpsilon);

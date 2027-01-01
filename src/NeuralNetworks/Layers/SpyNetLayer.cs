@@ -616,22 +616,27 @@ public partial class SpyNetLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     internal static Tensor<T> IdentityGrid(int height, int width)
     {
-        var engine = AiDotNetEngine.Current;
-        double widthNormValue = width > 1 ? 2.0 / (width - 1) : 0.0;
-        double heightNormValue = height > 1 ? 2.0 / (height - 1) : 0.0;
-        var xs = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.TensorArange<double>(0, width, 1), widthNormValue),
-            width > 1 ? -1.0 : 0.0);
-        var ys = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.TensorArange<double>(0, height, 1), heightNormValue),
-            height > 1 ? -1.0 : 0.0);
-        return engine.TensorConcatenate(
-            new[]
-            {
-                engine.TensorBroadcastTo(engine.Reshape(xs, new[] { 1, width, 1 }), new[] { height, width, 1 }),
-                engine.TensorBroadcastTo(engine.Reshape(ys, new[] { height, 1, 1 }), new[] { height, width, 1 })
-            },
-            2).Cast<T>();
+        // Constant coordinate grid determined solely by (height, width). Suspend graph recording so the final
+        // Cast<T>() does not register as a host read of a traced Concatenate node during compiled training.
+        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+        {
+            var engine = AiDotNetEngine.Current;
+            double widthNormValue = width > 1 ? 2.0 / (width - 1) : 0.0;
+            double heightNormValue = height > 1 ? 2.0 / (height - 1) : 0.0;
+            var xs = engine.TensorAddScalar(
+                engine.TensorMultiplyScalar(engine.TensorArange<double>(0, width, 1), widthNormValue),
+                width > 1 ? -1.0 : 0.0);
+            var ys = engine.TensorAddScalar(
+                engine.TensorMultiplyScalar(engine.TensorArange<double>(0, height, 1), heightNormValue),
+                height > 1 ? -1.0 : 0.0);
+            return engine.TensorConcatenate(
+                new[]
+                {
+                    engine.TensorBroadcastTo(engine.Reshape(xs, new[] { 1, width, 1 }), new[] { height, width, 1 }),
+                    engine.TensorBroadcastTo(engine.Reshape(ys, new[] { height, 1, 1 }), new[] { height, width, 1 })
+                },
+                2).Cast<T>();
+        }
     }
 
     private (Tensor<T> warped, Tensor<T> grid) WarpImageWithGrid(Tensor<T> image, Tensor<T> flow, bool hasBatch)

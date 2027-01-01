@@ -173,6 +173,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop with temporal conditioning
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise for all frames conditioned on image and motion
             var noisePrediction = PredictVideoNoise(
@@ -248,6 +249,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
@@ -324,6 +326,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 

@@ -215,6 +215,8 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
+
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally and the guard below it made the entire
         // kernel/epsilon-tube/SMO implementation unreachable. A caller asking for support-vector
@@ -234,6 +236,10 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
         // gamma <= 0 asks for scikit-learn's 'scale': 1 / (n_features * Var(X)), the variance taken over every entry
         // of X (1 when that variance is zero). The resolved value is stored in the options, which the prediction
         // kernel reads.
+        // Canonicalize training row order so the SMO working-set sequence, floating-point summation,
+        // and final support-vector model are strictly invariant to input row permutations.
+        (x, y) = CanonicalizeRowOrder(x, y);
+
         if (_scaleGamma || Options.Gamma <= 0.0)
         {
             _scaleGamma = true;
@@ -242,6 +248,77 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
 
         SequentialMinimalOptimization(x, y);
     }
+
+    [AiDotNet.Attributes.ScalarKernel("Lexicographic row canonicalization for SVR permutation invariance.")]
+    private (Matrix<T> X, Vector<T> Y) CanonicalizeRowOrder(Matrix<T> x, Vector<T> y)
+    {
+        int m = x.Rows;
+        if (m <= 1)
+        {
+            return (x, y);
+        }
+
+        int d = x.Columns;
+        T[] xData = x.AsSpan().ToArray();
+        T[] yData = y.AsSpan().ToArray();
+
+        var order = new int[m];
+        for (int i = 0; i < m; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (a, b) =>
+        {
+            int rowA = a * d;
+            int rowB = b * d;
+            for (int col = 0; col < d; col++)
+            {
+                int cmp = CompareValue(xData[rowA + col], xData[rowB + col]);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+            }
+
+            return CompareValue(yData[a], yData[b]);
+        });
+
+        bool alreadySorted = true;
+        for (int i = 0; i < m; i++)
+        {
+            if (order[i] != i)
+            {
+                alreadySorted = false;
+                break;
+            }
+        }
+
+        if (alreadySorted)
+        {
+            return (x, y);
+        }
+
+        var sortedX = new Matrix<T>(m, d);
+        var sortedY = new Vector<T>(m);
+        Span<T> destX = sortedX.AsWritableSpan();
+        Span<T> destY = sortedY.AsWritableSpan();
+        ReadOnlySpan<T> srcX = xData;
+        for (int i = 0; i < m; i++)
+        {
+            int src = order[i];
+            srcX.Slice(src * d, d).CopyTo(destX.Slice(i * d, d));
+            destY[i] = yData[src];
+        }
+
+        return (sortedX, sortedY);
+    }
+
+    // Double keys can collapse neighboring decimal values, changing solver tie-breaking.
+    private int CompareValue(T a, T b) =>
+        typeof(T) == typeof(decimal)
+            ? ((decimal)(object)a!).CompareTo((decimal)(object)b!)
+            : NumOps.ToDouble(a).CompareTo(NumOps.ToDouble(b));
 
     /// <summary>
     /// Predicts target values for a matrix of input features.
@@ -270,15 +347,24 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     {
         if (_useOLS && _olsCoefficients is not null)
         {
+            if (input is null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
+            if (input.Columns != _olsCoefficients.Length)
+            {
+                throw new ArgumentException(
+                    $"Input has {input.Columns} features, but model was trained with {_olsCoefficients.Length} features.",
+                    nameof(input));
+            }
+
             if (input.Rows == 0)
             {
                 return new Vector<T>(0);
             }
 
-            // pred = intercept + x[:, :k] · coef, k = min(columns, coefficient count)
-            int k = Math.Min(input.Columns, _olsCoefficients.Length);
-            var used = k == input.Columns ? input : input.GetSubMatrix(0, 0, input.Rows, k);
-            return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(used, _olsCoefficients), _olsIntercept);
+            return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(input, _olsCoefficients), _olsIntercept);
         }
 
         EnsureCanPredict(input);

@@ -95,13 +95,14 @@ public class PrecisionMetric<T> : IClassificationMetric<T>
             return NumOps.Zero;
         }
 
-        var predictionTensor = EvaluationTensorOps<T>.ToTensor(predictions);
-        var actualTensor = EvaluationTensorOps<T>.ToTensor(actuals);
-
         if (_averaging == AveragingMethod.Binary || _averaging == AveragingMethod.None)
         {
-            return ComputeBinaryPrecision(predictionTensor, actualTensor, _positiveLabel);
+            var counts = EvaluationTensorOps<T>.LabelCountsSpan(predictions, actuals, _positiveLabel);
+            return NumOps.FromDouble(PrecisionFromCounts(counts.TruePositives, counts.PredictedPositives));
         }
+
+        var predictionTensor = EvaluationTensorOps<T>.ToTensor(predictions);
+        var actualTensor = EvaluationTensorOps<T>.ToTensor(actuals);
 
         // Get unique classes from both predictions and actuals
         var classes = EvaluationTensorOps<T>.UniqueLabels(predictionTensor, actualTensor);
@@ -134,12 +135,6 @@ public class PrecisionMetric<T> : IClassificationMetric<T>
         }
 
         return sumWeights > 0 ? NumOps.FromDouble(sumPrecision / sumWeights) : NumOps.Zero;
-    }
-
-    private static T ComputeBinaryPrecision(Tensor<T> predictions, Tensor<T> actuals, T positiveLabel)
-    {
-        var counts = EvaluationTensorOps<T>.LabelCounts(predictions, actuals, positiveLabel);
-        return NumOps.FromDouble(PrecisionFromCounts(counts.TruePositives, counts.PredictedPositives));
     }
 
     private static double PrecisionFromCounts(int truePositives, int predictedPositives)

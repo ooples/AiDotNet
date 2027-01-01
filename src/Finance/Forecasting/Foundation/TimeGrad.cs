@@ -74,6 +74,7 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
     private TimeGradNetwork<T>? _network;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private protected override bool StreamWithDefaultSettings => true;
     private readonly ILossFunction<T> _lossFunction;
     private readonly TimeGradOptions<T> _options;
 
@@ -149,7 +150,9 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer();
+            ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -174,7 +177,9 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer();
+            ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);

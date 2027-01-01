@@ -83,7 +83,9 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
                   VGG16BNBackboneOptions.OrDefault(options).Seed),
               new MeanSquaredErrorLoss<T>())
     {
-        VGG16BNBackboneOptions.OrDefault(options).Validate();
+        var resolved = VGG16BNBackboneOptions.OrDefault(options);
+        Options = resolved;
+        resolved.Validate();
         IActivationFunction<T>? linear = null; // the ReLU follows the batch norm, not the conv
         _blocks = BlockChannels
             .Select(block => block
@@ -96,6 +98,10 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
         _fc6 = new DilatedConvolutionalLayer<T>(1024, 3, 6, 1, 6, activation: new IdentityActivation<T>());
         _fc7 = new ConvolutionalLayer<T>(1024, 1, 1, 0, linear);
         EnsureArchitectureInitialized();
+        if (_blocks.Count > 0 && _blocks[0].Length > 0)
+        {
+            _blocks[0][0].Conv.ResolveFromShape(new[] { resolved.InChannels, 4, 4 });
+        }
 
         // Layers are created in training mode; a new backbone predicts, so its batch norms must start on
         // running statistics. Otherwise a rebuilt copy (Clone, Deserialize) normalizes with batch

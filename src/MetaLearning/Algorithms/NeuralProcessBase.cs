@@ -424,7 +424,27 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     protected IModel<TInput, TOutput, ModelMetadata<T>> StandardNPAdapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        var head = ProcessHeadFor(ProcessWidths(task));
+        var widths = ProcessWidths(task);
+        var head = ProcessHeadFor(widths);
+        if (EncoderParams.Length != head.EncoderLength || DecoderParams.Length != head.DecoderLength)
+        {
+            // Support checkpoints saved before a derived NP (such as TNP) added cross-attention blocks by
+            // falling back to the legacy mean-pooling spec when its parameter lengths match exactly.
+            var legacyHead = new NeuralProcessHead<T>(
+                widths[0], widths[1], new NeuralProcessSpec(RepresentationDim),
+                widths[2] == ClassificationHead ? ClassScoreLoss() : null);
+            if (EncoderParams.Length == legacyHead.EncoderLength && DecoderParams.Length == legacyHead.DecoderLength)
+            {
+                head = legacyHead;
+                _processHead = legacyHead;
+            }
+            else
+            {
+                throw new System.IO.InvalidDataException(
+                    $"Saved neural process head parameters (encoder={EncoderParams.Length}, decoder={DecoderParams.Length}) " +
+                    $"do not match the current head specification (encoder={head.EncoderLength}, decoder={head.DecoderLength}).");
+            }
+        }
         return new NeuralProcessModel<T, TInput, TOutput>(
             MetaModel, ParamModel.GetParameters(), head, EncoderParams, DecoderParams,
             task.SupportInput, task.SupportOutput, RandomGenerator.Next());
@@ -465,7 +485,7 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Neural Processes", "https://arxiv.org/abs/1807.01622")]
 public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelBase<T, TInput, TOutput>, IAdaptedMetaModel<T>,
-    IPredictiveDistributionModel<T, TInput>
+    IPredictiveDistributionModel<T, TInput>, AiDotNet.Models.IInternalStateRegistrar<T>
 {
 
     /// <inheritdoc />
@@ -484,10 +504,8 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
             }));
     }
 
-    // None of the persisted fields here is readonly: the generated model state skips readonly vectors.
-    [RequiredState]
     private Vector<T> _parameters;
-    private Vector<T>? _contextRepresentation;
+    [ExternalState] private Vector<T>? _contextRepresentation;
 
     /// <inheritdoc />
     public Vector<T>? AdaptedSupportFeatures => _contextRepresentation ?? Context()?.Z.ToVector();
@@ -520,60 +538,71 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     // set and the seed of the predictive draws. Null for a model built through the public constructor, which predicts
     // with the backbone alone. Each field has its constructor parameter's name and type, so a clone rebuilds it.
     private readonly NeuralProcessHead<T>? _head;
-    private Vector<T>? _encoder;
-    private Vector<T>? _decoder;
-    private TInput? _supportInput;
-    private TOutput? _supportOutput;
-    private int _seed;
+    [ExternalState] private Vector<T>? _encoder;
+    [ExternalState] private Vector<T>? _decoder;
+    [ExternalState] private TInput? _supportInput;
+    [ExternalState] private TOutput? _supportOutput;
+    [ExternalState] private int _seed;
+
+    void AiDotNet.Models.IInternalStateRegistrar<T>.RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        state.Declare("NpEncoder", () => _encoder, v =>
+        {
+            if (_head is not null && v is not null && v.Length != _head.EncoderLength)
+                throw new ArgumentException($"Restored NpEncoder length {v.Length} does not match head encoder length {_head.EncoderLength}.", nameof(v));
+            _encoder = v;
+            _context = null;
+        });
+        state.Declare("NpDecoder", () => _decoder, v =>
+        {
+            if (_head is not null && v is not null && v.Length != _head.DecoderLength)
+                throw new ArgumentException($"Restored NpDecoder length {v.Length} does not match head decoder length {_head.DecoderLength}.", nameof(v));
+            _decoder = v;
+            _context = null;
+        });
+        state.Declare("NpContextRepresentation", () => _contextRepresentation, v => _contextRepresentation = v);
+        // Two heads can have weights of the same length and still read them differently, so the layout is compared as well.
+        // Files written before it was recorded keep opening: their weight lengths are checked as before.
+        state.Declare("NpHeadLayout", HeadLayout, _ => { }, saved =>
+        {
+            if (saved is not null && HeadLayout() is { } own && !saved.SequenceEqual(own))
+                throw new System.IO.InvalidDataException(
+                    "The saved neural process has another head than this model. Adapt a model with the same settings and load it into that.");
+        });
+        state.Declare("NpSeed", () => new[] { _seed }, v => { if (v is { Length: > 0 }) _seed = v[0]; });
+        if (typeof(TInput) == typeof(Matrix<T>))
+            state.Declare("NpSupportInputMatrix", () => _supportInput as Matrix<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        else if (typeof(TInput) == typeof(Tensor<T>))
+            state.Declare("NpSupportInputTensor", () => _supportInput as Tensor<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        else if (typeof(TInput) == typeof(Vector<T>))
+            state.Declare("NpSupportInputVector", () => _supportInput as Vector<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        else if (typeof(TInput) == typeof(T[]))
+            state.Declare("NpSupportInputArray", () => _supportInput is T[] a ? new Vector<T>(a) : null, v => { _supportInput = (TInput?)(object?)v?.ToArray(); _context = null; });
+        if (typeof(TOutput) == typeof(Matrix<T>))
+            state.Declare("NpSupportOutputMatrix", () => _supportOutput as Matrix<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+        else if (typeof(TOutput) == typeof(Tensor<T>))
+            state.Declare("NpSupportOutputTensor", () => _supportOutput as Tensor<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+        else if (typeof(TOutput) == typeof(Vector<T>))
+            state.Declare("NpSupportOutputVector", () => _supportOutput as Vector<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+        else if (typeof(TOutput) == typeof(T[]))
+            state.Declare("NpSupportOutputArray", () => _supportOutput is T[] a ? new Vector<T>(a) : null, v => { _supportOutput = (TOutput?)(object?)v?.ToArray(); _context = null; });
+    }
+
+    private int[]? HeadLayout()
+    {
+        if (_head is null) return null;
+        var spec = _head.Spec;
+        return new[]
+        {
+            _head.InputWidth, _head.OutputWidth, _head.Classes, spec.Representation, spec.Latent,
+            spec.AttentionHeads, spec.RelativeBands, spec.RelativeHeads,
+            spec.PredictiveSamples
+        };
+    }
 
     /// <summary>The context set embedded with the current parameters; rebuilt after the parameters change.</summary>
     [Scratch]
     private (Tensor<T> Z, Tensor<T> Y, Tensor<T>? Positions)? _context;
-
-    // The generated state runs this after a restore: the embedded context belongs to the replaced support set.
-    private void RefreshContextCache() => _context = null;
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Adds what the generated state cannot place: the support set, whose type is the learner's, and the head's
-    /// layout, so that a file is refused by a model whose head would read its weights differently.
-    /// </remarks>
-    protected override void RegisterState(ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        state.DeclareLayoutString("NeuralProcessModel.HeadLayout", HeadLayoutText(),
-            "The saved neural process has another head than this model. Adapt a model with the same settings and load it into that.",
-            "The file lacks the neural process's support set and head, so it cannot be restored. Adapt the model again and save it with this version.");
-        DeclareData<TInput>(state, "NeuralProcessModel.SupportInput", () => _supportInput, value => _supportInput = value);
-        DeclareData<TOutput>(state, "NeuralProcessModel.SupportOutput", () => _supportOutput, value => _supportOutput = value);
-    }
-
-    private string HeadLayoutText()
-    {
-        if (_head is null) return "none";
-        var spec = _head.Spec;
-        return FormattableString.Invariant(
-            $"{_head.InputWidth},{_head.OutputWidth},{_head.Classes},{spec.Representation},{spec.Latent},{spec.AttentionHeads},{spec.RelativeBands},{spec.RelativeHeads},{spec.PredictiveSamples}");
-    }
-
-    private static void DeclareData<TData>(
-        ModelStateRegistry<T> state, string name, Func<TData?> get, Action<TData?> set)
-    {
-        void Install(object? value) => set(value is TData data ? data : default);
-
-        if (typeof(TData) == typeof(Matrix<T>))
-            state.Declare(name, () => (object?)get() as Matrix<T>, (Matrix<T>? value) => Install(value));
-        else if (typeof(TData) == typeof(Vector<T>))
-            state.Declare(name, () => (object?)get() as Vector<T>, (Vector<T>? value) => Install(value));
-        else if (typeof(TData) == typeof(Tensor<T>))
-            state.Declare(name, () => (object?)get() as Tensor<T>, (Tensor<T>? value) => Install(value));
-        else if (typeof(TData) == typeof(T[]))
-            state.Declare(name, () => (object?)get() is T[] array ? new Vector<T>(array) : null,
-                (Vector<T>? value) => Install(value?.ToArray()));
-        else
-            throw new NotSupportedException(
-                $"A neural process can save its support set as Vector, T[], Matrix or Tensor, not as '{typeof(TData).Name}'.");
-    }
 
     /// <summary>An adapted neural process conditioned on a copy of the support set.</summary>
     internal NeuralProcessModel(

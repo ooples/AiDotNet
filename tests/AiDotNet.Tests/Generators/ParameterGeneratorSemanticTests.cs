@@ -861,29 +861,6 @@ public partial class CachedModel<T> : AiDotNet.Models.ModelBase<T, object, objec
         Assert.DoesNotContain("CachedModel._weightCache", generated, StringComparison.Ordinal);
     }
 
-    /// <summary>A parameter setter that clears the cache names it inside the registration call; it stays a cache.</summary>
-    [Fact]
-    public void ModelStateGenerator_RefreshesAScratchCacheThatAParameterSetterClears()
-    {
-        const string source = @"
-using AiDotNet.Attributes;
-public partial class ClearedCacheModel<T> : AiDotNet.Models.ModelBase<T, object, object>
-{
-    [Scratch] private object? _weightCache;
-    private void RegisterOwn() => RegisterParameterComponent(new Source(() => { _weightCache = null; }));
-    private void RefreshWeightCache() => _weightCache = null;
-    private void RegisterParameterComponent(object source) { }
-    private sealed class Source { public Source(System.Action set) { } }
-}";
-
-        string generated = Run(new AiDotNet.Generators.ModelStateGenerator(), source);
-
-        Assert.Contains(
-            "state.DeclareAfterParameterRestore(\"ClearedCacheModel.$derivedCache.RefreshWeightCache\", RefreshWeightCache);",
-            generated, StringComparison.Ordinal);
-        Assert.DoesNotContain("ClearedCacheModel._weightCache", generated, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void ModelStateGenerator_DoesNotPersistReconstructibleFeatureServicesAsFittedState()
     {

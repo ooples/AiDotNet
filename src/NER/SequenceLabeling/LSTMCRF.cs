@@ -204,7 +204,7 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
     #region INERModel Methods
 
     /// <inheritdoc />
-    Task INERModel<T>.TrainAsync(
+    async Task INERModel<T>.TrainAsync(
         Tensor<T> tokenEmbeddings,
         Tensor<T> labels,
         int epochs,
@@ -214,11 +214,12 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
 
-        return Task.Run(() =>
+        await Task.Run(() =>
         {
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BuildCancellation.ThrowIfRequested();
 
                 // One real training step per epoch, through the same Train the synchronous API uses:
                 // it preprocesses tokens and labels, records the forward on the tape and steps the
@@ -237,7 +238,7 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
                     Loss = loss
                 });
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

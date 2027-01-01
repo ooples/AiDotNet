@@ -136,6 +136,54 @@ public class GroundingDino15ReferenceTests
     private static NeuralNetworkArchitecture<double> Architecture() => new(inputType: InputType.ThreeDimensional,
         taskType: NeuralNetworkTaskType.ObjectDetection, inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32);
 
+    [Fact]
+    public void SampleObjective_RejectsNonGradientOptimizer()
+    {
+        var sample = new GroundingSample<double>(new Tensor<double>([3, 64, 64]),
+            "cat .", new[] { new GroundingBox("cat", 0.2, 0.3, 0.6, 0.7) });
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(new GroundingDINO15<double>(Architecture(), Small()));
+        builder.ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions
+        {
+            Epochs = 1, ValidationFraction = 0, EarlyStoppingPatience = 0, Seed = 405,
+        });
+        builder.ConfigureOptimizer(new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<double, Tensor<double>, Tensor<double>>(null));
+        var error = Assert.Throws<NotSupportedException>(() => builder.Build(new[] { sample }));
+        Assert.Contains("cannot update a neural sample objective", error.Message);
+    }
+
+    [Fact]
+    public void SampleObjective_ChangesItsFirstStepWithTheConfiguredOptimizer()
+    {
+        var random = new Random(7);
+        var image = new Tensor<double>(Enumerable.Range(0, 3 * 64 * 64).Select(_ => random.NextDouble()).ToArray(),
+            [3, 64, 64]);
+        var sample = new GroundingSample<double>(image, "cat .", new[] { new GroundingBox("cat", 0.2, 0.3, 0.6, 0.7) });
+
+        double[] Step(double rate)
+        {
+            var architecture = Architecture();
+            architecture.RandomSeed = 405;
+            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+            builder.ConfigureModel(new GroundingDINO15<double>(architecture, Small()));
+            builder.ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions
+            {
+                Epochs = 1, ValidationFraction = 0, EarlyStoppingPatience = 0, Seed = 405,
+            });
+            builder.ConfigureOptimizer(new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    InitialLearningRate = rate, UseAdaptiveLearningRate = false, Seed = 405,
+                }));
+            using var result = builder.Build(new[] { sample });
+            return result.GetParameters().ToArray();
+        }
+
+        var initialRate = Step(0.0002);
+        Assert.Equal(initialRate, Step(0.0002));
+        Assert.False(initialRate.SequenceEqual(Step(0.001)));
+    }
+
     private static GroundingDINO15Options Small() => new()
     {
         ImageSize = 64, VisionDim = 2, BackboneDepths = new[] { 1, 1, 1, 1, 1 }, BackboneHeadDim = 8, TextHiddenSize = 32, TextLayers = 1,

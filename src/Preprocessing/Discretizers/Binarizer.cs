@@ -1,5 +1,8 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using SysVector = System.Numerics.Vector;
+using VecDouble = System.Numerics.Vector<double>;
+using VecFloat = System.Numerics.Vector<float>;
 using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
@@ -138,13 +141,39 @@ public class Binarizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
             ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int r = 0; r < rows; r++)
+            if (selected is null)
             {
-                int rowOff = r * cols;
-                for (int c = 0; c < cols; c++)
+                int total = rows * cols;
+                int i = 0;
+                if (SysVector.IsHardwareAccelerated && total >= VecDouble.Count)
                 {
-                    double v = Unsafe.Add(ref src, rowOff + c);
-                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? (v > threshold ? 1.0 : 0.0) : v;
+                    int vecCount = VecDouble.Count;
+                    var vThresh = new VecDouble(threshold);
+                    var vOne = VecDouble.One;
+                    var vZero = VecDouble.Zero;
+                    int limit = total - vecCount;
+                    for (; i <= limit; i += vecCount)
+                    {
+                        var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, i)));
+                        var res = SysVector.ConditionalSelect(SysVector.GreaterThan(v, vThresh), vOne, vZero);
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, i)), res);
+                    }
+                }
+                for (; i < total; i++)
+                {
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) > threshold ? 1.0 : 0.0;
+                }
+            }
+            else
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        Unsafe.Add(ref dst, rowOff + c) = selected[c] ? (v > threshold ? 1.0 : 0.0) : v;
+                    }
                 }
             }
         }
@@ -172,13 +201,39 @@ public class Binarizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
             ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            for (int r = 0; r < rows; r++)
+            if (selected is null)
             {
-                int rowOff = r * cols;
-                for (int c = 0; c < cols; c++)
+                int total = rows * cols;
+                int i = 0;
+                if (SysVector.IsHardwareAccelerated && total >= VecFloat.Count)
                 {
-                    float v = Unsafe.Add(ref src, rowOff + c);
-                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? (v > threshold ? 1f : 0f) : v;
+                    int vecCount = VecFloat.Count;
+                    var vThresh = new VecFloat(threshold);
+                    var vOne = VecFloat.One;
+                    var vZero = VecFloat.Zero;
+                    int limit = total - vecCount;
+                    for (; i <= limit; i += vecCount)
+                    {
+                        var v = Unsafe.ReadUnaligned<VecFloat>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, i)));
+                        var res = SysVector.ConditionalSelect(SysVector.GreaterThan(v, vThresh), vOne, vZero);
+                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, i)), res);
+                    }
+                }
+                for (; i < total; i++)
+                {
+                    Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) > threshold ? 1f : 0f;
+                }
+            }
+            else
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        Unsafe.Add(ref dst, rowOff + c) = selected[c] ? (v > threshold ? 1f : 0f) : v;
+                    }
                 }
             }
         }

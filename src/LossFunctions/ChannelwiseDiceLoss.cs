@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -69,6 +76,11 @@ public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>, AiDotNet.ComputerVisi
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeSingleChannelDirectCpu(predicted.AsSpan(), actual.AsSpan(), _epsilon);
+        }
+
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         return ComputeTapeLoss(new Tensor<T>(new[] { predicted.Length }, predicted), new Tensor<T>(new[] { actual.Length }, actual))
             .ToArray()[0];
@@ -79,7 +91,24 @@ public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>, AiDotNet.ComputerVisi
     {
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));
-        if (!predicted.Shape.ToArray().SequenceEqual(target.Shape.ToArray()))
+        bool sameShape = predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan());
+        if (sameShape
+            && CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData)
+        {
+            T val = ComputeMultiChannelDirectCpu(predicted.AsSpan(), target.AsSpan(), predicted._shape);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
+        if (!sameShape)
             (predicted, target) = FromClassLabels(predicted, target);
 
         int rank = predicted.Rank;
@@ -117,5 +146,167 @@ public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>, AiDotNet.ComputerVisi
         var (oneHot, valid) = AiDotNet.ComputerVision.Segmentation.Common.SegmentationTargets.MaskedOneHot(
             Engine, predicted.Shape.ToArray(), target, _ignoreIndex);
         return (AiDotNet.ComputerVision.Segmentation.Common.SegmentationTargets.MaskPixels(Engine, predicted, valid), oneHot);
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void AccumulateSlice(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan, int offset, int count, ref double inter, ref double pSq, ref double tSq)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)), offset);
+            ref double tRef = ref Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan)), offset);
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && count >= width)
+            {
+                var vInter = System.Numerics.Vector<double>.Zero;
+                var vPSq = System.Numerics.Vector<double>.Zero;
+                var vTSq = System.Numerics.Vector<double>.Zero;
+                int limit = count - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vT = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref tRef, i)));
+                    vInter += vP * vT;
+                    vPSq += vP * vP;
+                    vTSq += vT * vT;
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    inter += vInter[k];
+                    pSq += vPSq[k];
+                    tSq += vTSq[k];
+                }
+            }
+
+            for (; i < count; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double t = Unsafe.Add(ref tRef, i);
+                inter += p * t;
+                pSq += p * p;
+                tSq += t * t;
+            }
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)), offset);
+            ref float tRef = ref Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan)), offset);
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && count >= width)
+            {
+                var vInter = System.Numerics.Vector<float>.Zero;
+                var vPSq = System.Numerics.Vector<float>.Zero;
+                var vTSq = System.Numerics.Vector<float>.Zero;
+                int limit = count - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vT = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref tRef, i)));
+                    vInter += vP * vT;
+                    vPSq += vP * vP;
+                    vTSq += vT * vT;
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    inter += vInter[k];
+                    pSq += vPSq[k];
+                    tSq += vTSq[k];
+                }
+            }
+
+            for (; i < count; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                double t = Unsafe.Add(ref tRef, i);
+                inter += p * t;
+                pSq += p * p;
+                tSq += t * t;
+            }
+        }
+    }
+
+    private static T ComputeSingleChannelDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan, double epsilon)
+    {
+        double inter = 0.0, pSq = 0.0, tSq = 0.0;
+        AccumulateSlice(pSpan, tSpan, 0, pSpan.Length, ref inter, ref pSq, ref tSq);
+        double denom = pSq + tSq;
+        if (denom < epsilon) denom = epsilon;
+        double val = 1.0 - 2.0 * (inter / denom);
+        if (typeof(T) == typeof(double))
+        {
+            return Unsafe.As<double, T>(ref val);
+        }
+
+        float fVal = (float)val;
+        return Unsafe.As<float, T>(ref fVal);
+    }
+
+    private T ComputeMultiChannelDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan, int[] shape)
+    {
+        int rank = shape.Length;
+        int channelAxis = rank <= 1 ? -1 : _spatialDimensions is int dims && rank == dims + 1 ? 0 : 1;
+        if (channelAxis == -1)
+        {
+            return ComputeSingleChannelDirectCpu(pSpan, tSpan, _epsilon);
+        }
+
+        int outerSize = 1;
+        for (int a = 0; a < channelAxis; a++) outerSize *= shape[a];
+        int channels = shape[channelAxis];
+        int innerSize = 1;
+        for (int a = channelAxis + 1; a < rank; a++) innerSize *= shape[a];
+
+        Span<double> inter = channels <= 256 ? stackalloc double[channels] : new double[channels];
+        Span<double> pSq = channels <= 256 ? stackalloc double[channels] : new double[channels];
+        Span<double> tSq = channels <= 256 ? stackalloc double[channels] : new double[channels];
+        inter.Clear();
+        pSq.Clear();
+        tSq.Clear();
+
+        int channelStride = channels * innerSize;
+        for (int o = 0; o < outerSize; o++)
+        {
+            int oBase = o * channelStride;
+            for (int c = 0; c < channels; c++)
+            {
+                AccumulateSlice(pSpan, tSpan, oBase + c * innerSize, innerSize, ref inter[c], ref pSq[c], ref tSq[c]);
+            }
+        }
+
+        double total = 0.0;
+        for (int c = 0; c < channels; c++)
+        {
+            double denom = pSq[c] + tSq[c];
+            if (denom < _epsilon) denom = _epsilon;
+            total += 1.0 - 2.0 * (inter[c] / denom);
+        }
+
+        if (_averageChannels && channels > 0)
+        {
+            total /= channels;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            return Unsafe.As<double, T>(ref total);
+        }
+
+        float fVal = (float)total;
+        return Unsafe.As<float, T>(ref fVal);
     }
 }

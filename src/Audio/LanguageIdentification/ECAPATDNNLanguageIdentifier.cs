@@ -199,6 +199,7 @@ public partial class ECAPATDNNLanguageIdentifier<T> : AudioNeuralNetworkBase<T>,
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
 
         // Initialize MFCC extractor
         _mfccExtractor = new MfccExtractor<T>(new MfccOptions
@@ -444,25 +445,15 @@ public partial class ECAPATDNNLanguageIdentifier<T> : AudioNeuralNetworkBase<T>,
         if (_lazyShapesProbed || _lazyShapesProbing) return;
 
         _lazyShapesProbing = true;
-        bool wasTraining = IsTrainingMode;
         try
         {
-            if (wasTraining) SetTrainingMode(false);
-            _ = ForwardNative(PreprocessAudio(EcapaTdnnLanguageClassifier<T>.CreateProbeClip(_options)));
-            // Set only once the probe succeeded: set before it, a throwing probe made every later call return early
-            // with the lazy layers still unresolved and the original error lost.
+            _network.BindTo(Layers);
+            _network.ResolveParameters(_options.NumMels);
             _lazyShapesProbed = true;
         }
         finally
         {
-            try
-            {
-                if (wasTraining) SetTrainingMode(true);
-            }
-            finally
-            {
-                _lazyShapesProbing = false;
-            }
+            _lazyShapesProbing = false;
         }
     }
 

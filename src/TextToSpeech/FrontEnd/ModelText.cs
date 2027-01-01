@@ -88,7 +88,15 @@ internal static class ModelText
         return Cut(new TextTable(model, symbols, vocabSize, maximum).Encoder().EncodeCharacters(text), maximum);
     }
 
-    private static List<int> Cut(List<int> ids, int maximum) => ids.Count <= maximum ? ids : ids.GetRange(0, maximum);
+    /// <summary>Whether the last text read on this thread was cut to the model's limit; null when the front end does not say.</summary>
+    [ThreadStatic]
+    internal static bool? LastWasCut;
+
+    private static List<int> Cut(List<int> ids, int maximum)
+    {
+        LastWasCut = ids.Count > maximum;
+        return ids.Count <= maximum ? ids : ids.GetRange(0, maximum);
+    }
 
     private static int? Unknown(TextTable table, string symbol)
         => Array.IndexOf(table.Symbols, symbol) is int id and >= 0 ? id : null;

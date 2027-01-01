@@ -123,6 +123,13 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     /// <remarks>No streaming optimizer implements the exact write, so streaming always runs this one.</remarks>
     internal override bool RequiresNativeStreamingStep => true;
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// A step pairs each layer with the layer that feeds it and closes the statistics of its one backward, so it needs
+    /// every weight at once: stepped per checkpoint segment, only the first segment would get its exact write.
+    /// </remarks>
+    internal override bool SupportsIncrementalStreamingStep => false;
+
     // A weight with more outputs than the output factor covers would get a write whitened on its input side only (the
     // output factor is the identity there), a worse step than AdamW's per-element one: on a 128 -> 8192 language-model
     // head the half-whitened write cost 0.03 nats of held-out loss against AdamW. Such weights take the AdamW step.

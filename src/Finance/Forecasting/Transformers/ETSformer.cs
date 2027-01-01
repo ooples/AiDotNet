@@ -148,6 +148,13 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// The optimizer used for training (gradient-based parameter updates).
     /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private protected override bool StreamWithDefaultSettings => true;
+
+    /// <inheritdoc />
+    // RevIN ApplyInstanceNormalization computes per-batch mean/std under NoGradScope and caches
+    // them on _instanceMean/_instanceStd; opting out avoids a declined step-1 compiled trace that
+    // would otherwise advance DropoutLayer RNG state before falling back to the eager tape.
+    private protected override bool HostPreprocessesTrainingInput => _useInstanceNormalization;
 
     /// <summary>
     /// The loss function used for training.
@@ -274,6 +281,8 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate }));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
@@ -323,6 +332,8 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate }));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;

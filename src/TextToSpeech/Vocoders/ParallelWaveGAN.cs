@@ -142,7 +142,9 @@ public partial class ParallelWaveGAN<T> : GanVocoderBase<T>
         int frames = mel.Shape[2] - (_recordingContext ? 2 * PaperOptions.AuxContextWindow : 0);
         int samples = frames * UpsampleFactor;
         var noise = IsTrainingMode && _trainingNoise is not null ? _trainingNoise
-            : DrawNoise(samples, IsTrainingMode ? _noise : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(PaperOptions.SamplingSeed));
+            : DrawNoise(samples, IsTrainingMode
+                ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(PaperOptions.SamplingSeed + 1 + (int)(TrainingSteps * 1000003L)))
+                : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(PaperOptions.SamplingSeed));
         return _generator!.Forward(noise, mel, hasContext: _recordingContext);
     }
 
@@ -237,7 +239,7 @@ public partial class ParallelWaveGAN<T> : GanVocoderBase<T>
         var o = PaperOptions;
         double rate = group == "discriminator" ? o.DiscriminatorLearningRate : o.LearningRate;
         int halving = Math.Max(1, o.LearningRateHalvingSteps);
-        var scheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(rate, step => Math.Pow(0.5, Math.Truncate(step / (double)halving)));
+        var scheduler = new AiDotNet.LearningRateSchedulers.StepLRScheduler(rate, halving, 0.5);
         var settings = new RAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = rate,

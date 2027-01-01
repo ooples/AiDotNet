@@ -101,12 +101,17 @@ public class SoftSignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
     /// every step of <c>x / (1 + |x|)</c>. Overrides the scalar element-by-element
     /// default which bypasses the tape.
     /// </summary>
-    public override Tensor<T> Activate(Tensor<T> input)
+    private bool CanUseDirectCpu()
     {
-        if (GetType() == typeof(SoftSignActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+        return GetType() == typeof(SoftSignActivation<T>) && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    public override Tensor<T> Activate(Tensor<T> input)
+    {
+        if (CanUseDirectCpu()
             && input.Length > 0
             && input is not SparseTensor<T>
             && input.IsContiguous
@@ -120,17 +125,49 @@ public class SoftSignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
         return Engine.TensorDivide(input, denom);
     }
 
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            result = new Vector<T>(input.Length);
+            ComputeActivateSpanDirectCpu(input.AsSpan(), result.AsWritableSpan());
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
     private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input)
     {
-        int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
-        var inSpan = input.AsSpan();
-        var outSpan = output.AsWritableSpan();
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
+        ComputeActivateSpanDirectCpu(input.AsSpan(), output.AsWritableSpan());
+        return output;
+    }
+
+    private static void ComputeActivateSpanDirectCpu(ReadOnlySpan<T> inSpan, Span<T> outSpan)
+    {
+        int n = inSpan.Length;
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vOne = System.Numerics.Vector<double>.One;
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var vr = vx / (vOne + System.Numerics.Vector.Abs(vx));
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x / (1.0 + Math.Abs(x));
@@ -140,10 +177,108 @@ public class SoftSignActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vOne = System.Numerics.Vector<float>.One;
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var vr = vx / (vOne + System.Numerics.Vector.Abs(vx));
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x / (1.0f + Math.Abs(x));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Calculates the derivative of the SoftSign function for each element in a tensor.
+    /// </summary>
+    /// <param name="input">The input tensor to calculate the derivative for.</param>
+    /// <returns>A new tensor containing 1 / (1 + |x|)^2 for each element.</returns>
+    public override Tensor<T> Derivative(Tensor<T> input)
+    {
+        if (input.Length == 0)
+        {
+            return new Tensor<T>(input._shape);
+        }
+
+        if (CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeDerivativeDirectCpu(input);
+        }
+
+        return base.Derivative(input);
+    }
+
+    private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vOne = System.Numerics.Vector<double>.One;
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var denom = vOne + System.Numerics.Vector.Abs(vx);
+                    var vr = vOne / (denom * denom);
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
+            {
+                double denom = 1.0 + Math.Abs(Unsafe.Add(ref inRef, i));
+                Unsafe.Add(ref outRef, i) = 1.0 / (denom * denom);
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vOne = System.Numerics.Vector<float>.One;
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var denom = vOne + System.Numerics.Vector.Abs(vx);
+                    var vr = vOne / (denom * denom);
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
+            {
+                float denom = 1.0f + Math.Abs(Unsafe.Add(ref inRef, i));
+                Unsafe.Add(ref outRef, i) = 1.0f / (denom * denom);
             }
         }
 

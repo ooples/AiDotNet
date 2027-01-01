@@ -644,28 +644,35 @@ internal sealed class TapeTrainingStepper<T>
             var accumulated = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
             var reached = new List<Tensor<T>>(parameters.Count);
             double lossSum = 0.0;
-            for (int i = 0; i < microBatchCount; i++)
+            // Give the partial tapes a shared set of scratch buffers, independent of the
+            // caller's arena. Only owned gradient copies cross this scope.
+            using (TensorArena.Create(poolWhenNested: true))
             {
-                using var tape = new GradientTape<T>(TrainingTapeOptions.Step);
-                var loss = microObjective(i);
-                if (loss is null)
-                    throw new InvalidOperationException("A training objective returned null instead of a scalar loss tensor.");
-                lossSum += loss.Length > 0 ? NumOps.ToDouble(loss[0]) : 0.0;
-                var lossForBackward = ownerNet is not null ? ownerNet.ScaleLossForMixedPrecision(mpCtx, loss) : loss;
-                var gradients = tape.ComputeGradients(lossForBackward, parameters);
-                foreach (var parameter in parameters)
+                for (int i = 0; i < microBatchCount; i++)
                 {
-                    if (parameter is null || !gradients.TryGetValue(parameter, out var gradient))
-                        continue;
-                    if (accumulated.TryGetValue(parameter, out var sum))
+                    using var tape = new GradientTape<T>(TrainingTapeOptions.AccumulatedTerm);
+                    var loss = microObjective(i);
+                    if (loss is null)
+                        throw new InvalidOperationException("A training objective returned null instead of a scalar loss tensor.");
+                    lossSum += loss.Length > 0 ? NumOps.ToDouble(loss[0]) : 0.0;
+                    var lossForBackward = ownerNet is not null ? ownerNet.ScaleLossForMixedPrecision(mpCtx, loss) : loss;
+                    var gradients = tape.ComputeGradients(lossForBackward, parameters);
+                    // Backward is complete. Recording the accumulator's in-place writes
+                    // would snapshot every gradient again on the tape we are about to drop.
+                    using var accumulation = new NoGradScope<T>();
+                    foreach (var parameter in parameters)
                     {
-                        engine.TensorAddInPlace(sum, gradient);
-                    }
-                    else
-                    {
-                        // An owned copy: the gradient's own storage is recycled when this tape is disposed.
-                        accumulated[parameter] = new Tensor<T>(gradient.ToArray(), gradient.Shape.ToArray());
-                        reached.Add(parameter);
+                        if (parameter is null || !gradients.TryGetValue(parameter, out var gradient))
+                            continue;
+                        if (accumulated.TryGetValue(parameter, out var sum))
+                        {
+                            engine.TensorAddInPlace(sum, gradient);
+                        }
+                        else
+                        {
+                            accumulated[parameter] = new Tensor<T>(gradient.ToArray(), gradient.Shape.ToArray());
+                            reached.Add(parameter);
+                        }
                     }
                 }
             }

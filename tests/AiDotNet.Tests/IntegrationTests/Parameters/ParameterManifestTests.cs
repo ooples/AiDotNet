@@ -1227,10 +1227,44 @@ public class ParameterManifestTests
 #endif
     }
 
+    [AiDotNet.Attributes.ElementWiseShape]
+    private sealed class ReplacingParameterLayer : AiDotNet.NeuralNetworks.Layers.LayerBase<double>
+    {
+        private AiDotNet.Tensors.LinearAlgebra.Tensor<double> _weights;
+
+        public ReplacingParameterLayer(int count)
+            : base(new[] { 4 }, new[] { 3 })
+        {
+            _weights = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { count });
+            RegisterTrainableParameter(_weights, AiDotNet.Tensors.Engines.PersistentTensorRole.Weights);
+        }
+
+        public override bool SupportsTraining => true;
+
+        public void ReplaceWeights(int count)
+        {
+            var next = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { count });
+            ReplaceTrainableParameter(_weights, next, AiDotNet.Tensors.Engines.PersistentTensorRole.Weights);
+            _weights = next;
+        }
+
+        protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<double> input)
+            => input;
+
+        public override AiDotNet.Tensors.LinearAlgebra.Vector<double> GetParameters()
+            => new AiDotNet.Tensors.LinearAlgebra.Vector<double>(_weights.ToArray());
+
+        public override void SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<double> parameters)
+            => parameters.AsSpan().CopyTo(_weights.AsWritableSpan());
+
+        public override void UpdateParameters(double learningRate) { }
+        public override void ResetState() { }
+    }
+
     [Fact]
     public void NeuralNetworkManifest_ParameterReplacementInvalidatesSnapshot()
     {
-        using var layer = new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(3);
+        using var layer = new ReplacingParameterLayer(15);
         var architecture = new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
             AiDotNet.Enums.InputType.OneDimensional,
             AiDotNet.Enums.NeuralNetworkTaskType.Regression,
@@ -1242,7 +1276,7 @@ public class ParameterManifestTests
         var before = network.ParameterLayout;
         Assert.Equal(15, before.MaterializedParameterCount);
 
-        _ = layer.Forward(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { 1, 2 }));
+        layer.ReplaceWeights(9);
         var after = network.ParameterLayout;
 
         Assert.NotSame(before, after);

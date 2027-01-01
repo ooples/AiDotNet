@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Graph;
@@ -61,8 +62,8 @@ public class DeclaredObjectiveFacadeTests
 
     private static readonly string[] Names =
     {
-        "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
-        "FloRNN", "ShiftNet", "UDVD",
+        "CCDM", "TEST", "TFC", "TS2Vec", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "LagLlama", "MQCNN", "MOMENT",
+        "LSTNet", "ChronosBolt", "FloRNN", "ShiftNet", "UDVD",
     };
 
     public static TheoryData<string> ModelNames()
@@ -81,6 +82,11 @@ public class DeclaredObjectiveFacadeTests
             DiffusionSteps = 10, NumSamples = 2, TrainingBatchSize = 4, NumNegatives = 2, DropoutRate = 0.0,
             AttentionDropoutRate = 0.0, Seed = 42,
         }), new[] { 12, 1 }, new[] { 4 }),
+        "LagLlama" => (new LagLlama<double>(Series(12, 4), new LagLlamaOptions<double>
+        {
+            ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2,
+            IntermediateSize = 16, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 12, 1 }, new[] { 4 }),
         "TEST" => (new TEST<double>(Series(64, 16), new TESTOptions<double>
         {
             ContextLength = 64, ForecastHorizon = 16, PatchLength = 8, HiddenDimension = 32, TextEmbeddingDimension = 32,
@@ -90,6 +96,10 @@ public class DeclaredObjectiveFacadeTests
         {
             ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 16, ProjectionDimension = 8, NumTimeLayers = 1,
             NumFreqLayers = 1, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
+        "TS2Vec" => (new TS2Vec<double>(Series(16, 4), new TS2VecOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, OutputDimension = 8, NumLayers = 2, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 4 }),
         "TSDiff" => (new TSDiff<double>(Series(16, 4), new TSDiffOptions<double>
         {
@@ -127,6 +137,16 @@ public class DeclaredObjectiveFacadeTests
             ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
             IntermediateSize = 16, MaskRatio = 0.5, Task = TimeSeriesFoundationModelTask.Imputation, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 16, 1 }),
+        "LSTNet" => (new LSTNet<double>(Series(1, 4), new LSTNetOptions<double>
+        {
+            LookbackWindow = 16, ForecastHorizon = 4, HiddenRecurrentSize = 8, HiddenSkipSize = 2, ConvolutionKernelSize = 3,
+            ConvolutionFilters = 8, SkipPeriod = 4, AutoregressiveWindow = 4, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
+        "ChronosBolt" => (new ChronosBolt<double>(Series(16, 4), new ChronosBoltOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, EncoderHiddenDim = 16, DecoderHiddenDim = 16,
+            NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, NumQuantiles = 3, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
         "FloRNN" => (new FloRNN<double>(Clip(4, 16), new FloRNNOptions
         {
             Seed = 1, NumFeatures = 8, NumResBlocks = 1, ForwardCount = 1, FlowPyramidLevels = 3,
@@ -151,11 +171,28 @@ public class DeclaredObjectiveFacadeTests
         return data;
     }
 
-    private static AdamOptimizer<double, Tensor<double>, Tensor<double>> Optimizer(NeuralNetworkBase<double> model)
-        => new(model, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+    private static AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> StepOptions()
+        => new()
         {
             MaxIterations = 1, BatchSize = 1, UseEarlyStopping = false, InitialLearningRate = 1e-3, Seed = 5,
-        });
+        };
+
+    private static AdamOptimizer<double, Tensor<double>, Tensor<double>> Optimizer(NeuralNetworkBase<double> model)
+        => new(model, StepOptions());
+
+    // Adam clears the per-fit counter when the builder starts over on all rows.
+    // Record completed work at the reset boundary without changing optimizer state.
+    private sealed class ObservedAdam(NeuralNetworkBase<double> model)
+        : AdamOptimizer<double, Tensor<double>, Tensor<double>>(model, StepOptions())
+    {
+        public int StepsBeforeReset { get; private set; }
+
+        public override void Reset()
+        {
+            StepsBeforeReset += ModelOwnStepCount;
+            base.Reset();
+        }
+    }
 
     /// <summary>
     /// Finds every model that declares its own objective. One whose <c>Train</c> is the shared step needs no entry above:
@@ -214,7 +251,7 @@ public class DeclaredObjectiveFacadeTests
             var start = built.GetParameters();
             direct.SetParameters(start);
 
-            var optimizer = Optimizer(built);
+            var optimizer = new ObservedAdam(built);
             await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureModel(built)
                 .ConfigureOptimizer(optimizer)
@@ -223,7 +260,8 @@ public class DeclaredObjectiveFacadeTests
             Assert.True(optimizer.ModelOwnStepCount > 0, $"the declared objective was not trained: {optimizer.LastModelStepDeclineReason}");
 
             direct.SetBaseTrainOptimizer(Optimizer(direct));
-            for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
+            int steps = StepsBehind(built, optimizer, rows);
+            for (int step = 0; step < steps; step++) direct.Train(x, y);
 
             AssertSameTraining(start, direct, built);
         }
@@ -231,6 +269,16 @@ public class DeclaredObjectiveFacadeTests
         {
             AiDotNetEngine.Current = previousEngine;
         }
+    }
+
+    // A forecaster starts over after the first fit and learns from every row, so only the steps of that second fit count.
+    private static int StepsBehind(
+        NeuralNetworkBase<double> built, ObservedAdam optimizer, int rows)
+    {
+        if (built is not ForecastingModelBase<double>) return optimizer.ModelOwnStepCount;
+        Assert.True(optimizer.StepsBeforeReset > 0, "The initial fit took no model steps before the final refit.");
+        Assert.Equal(rows, optimizer.ModelOwnStepCount);
+        return optimizer.ModelOwnStepCount;
     }
 
     private static void AssertSameTraining(Vector<double> start, NeuralNetworkBase<double> direct, NeuralNetworkBase<double> built)
@@ -342,7 +390,7 @@ public class DeclaredObjectiveFacadeTests
             var start = built.GetParameters();
             direct.SetParameters(start);
 
-            var optimizer = Optimizer(built);
+            var optimizer = new ObservedAdam(built);
             await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureModel(built)
                 .ConfigureOptimizer(optimizer)
@@ -352,7 +400,8 @@ public class DeclaredObjectiveFacadeTests
             Assert.True(optimizer.ModelOwnStepCount > 0, $"the model's own step was not taken: {optimizer.LastModelStepDeclineReason}");
 
             direct.SetBaseTrainOptimizer(Optimizer(direct));
-            for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
+            int steps = StepsBehind(built, optimizer, rows);
+            for (int step = 0; step < steps; step++) direct.Train(x, y);
             AssertSameTraining(start, direct, built);
         });
     }
@@ -424,7 +473,7 @@ public class DeclaredObjectiveFacadeTests
                     LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" }, DropoutRate = 0.0,
                 }), new[] { 6, 8 }, new[] { 6 });
             case "MGTSD":
-                return (new MGTSD<double>(Seeded(Series(168, 24))), new[] { 168, 1 }, new[] { 24 });
+                return (new MGTSD<double>(Seeded(Series(168, 24)), new MGTSDOptions<double> { DropoutRate = 0.0, Seed = 42 }), new[] { 168, 1 }, new[] { 24 });
             case "DCRNN":
                 return (new DCRNN<double>(Seeded(Series(4, 6)), new DCRNNOptions<double>
                 {

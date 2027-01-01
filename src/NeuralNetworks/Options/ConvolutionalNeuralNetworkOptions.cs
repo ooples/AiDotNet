@@ -5,6 +5,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the ConvolutionalNeuralNetwork.
 /// </summary>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Standard CNN training without global gradient norm clipping")]
 public class ConvolutionalNeuralNetworkOptions : ModelHyperparameterOptions
 {
     /// <summary>Creates the options with their defaults.</summary>

@@ -12,6 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// and retrieval. It achieves SOTA on 20+ benchmarks. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.1, Source = "Yan et al. 2023 (UNINEXT), image_joint_r50.yaml: SOLVER.CLIP_GRADIENTS.CLIP_VALUE = 0.1")]
 public class UNINEXTOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>

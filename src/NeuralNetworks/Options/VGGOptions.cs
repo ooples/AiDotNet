@@ -40,9 +40,10 @@ public class VGGOptions : ModelHyperparameterOptions
     }
 
     /// <summary>
-    /// Gets or sets the VGG variant to use. Default: <see cref="VGGVariant.VGG16_BN"/>.
+    /// Gets or sets the VGG variant to use. Default: <see cref="VGGVariant.VGG16"/>, the paper's configuration D.
     /// </summary>
-    public VGGVariant Variant { get; set; } = VGGVariant.VGG16_BN;
+    /// <remarks>The paper has no batch normalization; the <c>_BN</c> variants add it after every convolution, as torchvision does.</remarks>
+    public VGGVariant Variant { get; set; } = VGGVariant.VGG16;
 
     /// <summary>
     /// Gets or sets the number of output classes for classification. Default: 1000.

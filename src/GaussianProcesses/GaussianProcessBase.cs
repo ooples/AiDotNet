@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using AiDotNet.Attributes;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.LossFunctions;
@@ -53,6 +54,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     private protected void FitSelected(Matrix<T> X, Action<Matrix<T>> fit)
     {
         if (X is null) throw new ArgumentNullException(nameof(X));
+        BuildCancellation.ThrowIfRequested();
         int previousWidth = _inputFeatures;
         int width = InputFeatureSelection.InputWidth(_activeFeatures, X.Columns, previousWidth);
         var selected = InputFeatureSelection.Cut(X, _activeFeatures, width);
@@ -60,12 +62,28 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         ResetSelectedKernels();
         try
         {
-            fit(selected);
+            RunFit(() => fit(selected));
         }
         catch
         {
             _inputFeatures = previousWidth;
             ResetSelectedKernels();
+            throw;
+        }
+    }
+
+    /// <summary>Reject incomplete state after a failed fit, including refits on retained training rows.</summary>
+    private protected void RunFit(Action fit)
+    {
+        try
+        {
+            fit();
+            BuildCancellation.ThrowIfRequested();
+        }
+        catch
+        {
+            // Derived processes update their training data and factors in place.
+            _fitDiscarded = true;
             throw;
         }
 
@@ -118,7 +136,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         if (_fitDiscarded)
         {
             throw new InvalidOperationException(
-                "The model was not fitted since its features were selected. Fit it before using it.");
+                "The last fit failed or the selected features changed. Fit the model before using it.");
         }
     }
 
@@ -181,6 +199,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         var predictions = new Vector<T>(selected.Rows);
         for (int i = 0; i < selected.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var row = selected.GetRow(i);
             var (mean, _) = PredictCore(row);
             predictions[i] = mean;

@@ -182,15 +182,17 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     /// <inheritdoc />
+    [AiDotNet.Attributes.ScalarKernel("In-place SGD weight update avoids allocating temporary full-size tensors.")]
     public override void UpdateParameters(T learningRate)
     {
         EnsureWeights();
         var gradients = GetParameterGradients();
         if (gradients.Length != _weights.Length) return;
-        // w -= lr * g, written back into the same tensor.
-        var updated = Engine.TensorSubtract(
-            _weights, Engine.TensorMultiplyScalar(new Tensor<T>(_weights._shape, gradients), learningRate));
-        updated.CopyTo(_weights.AsWritableSpan());
+        // w -= lr * g, written in place without allocating temporary full-size tensors.
+        var w = _weights.AsWritableSpan();
+        var g = gradients.AsSpan();
+        for (int i = 0; i < w.Length; i++)
+            w[i] = NumOps.Subtract(w[i], NumOps.Multiply(learningRate, g[i]));
         Engine.InvalidatePersistentTensor(_weights);
     }
 

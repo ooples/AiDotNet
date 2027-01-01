@@ -227,6 +227,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
         AdditiveShapes.RequireStrength(_options.ShapeSmoothing, nameof(_options.ShapeSmoothing));
         ValidateBoostingOptions();
+        BuildCancellation.ThrowIfRequested();
 
         _numFeatures = x.Columns;
         int n = x.Rows;

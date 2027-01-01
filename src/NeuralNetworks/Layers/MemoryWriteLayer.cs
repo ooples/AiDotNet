@@ -484,7 +484,7 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
         var softmaxActivation = new SoftmaxActivation<T>();
         var attentionWeights = softmaxActivation.Activate(attentionScores);
         // Read only by ComputeAuxiliaryLoss, so it is kept only while that loss can be asked for.
-        _lastAttentionScores = IsTrainingMode && UseAuxiliaryLoss ? attentionWeights : null;
+        _lastAttentionScores = IsTrainingMode && !InferenceMode.IsActive && UseAuxiliaryLoss ? attentionWeights : null;
 
         // Read the written memory M' = M + w^T v back without building one memory per row:
         // k M'^T = k M^T + (k · v) w, and r M' = r M + (r · w) v. The attention used to be computed and dropped, so the

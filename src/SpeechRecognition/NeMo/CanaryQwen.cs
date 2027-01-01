@@ -66,6 +66,8 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     /// <inheritdoc />
     /// <remarks>The decoder's vocabulary.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    // Predict gives the decoder's scores of the first token only.
+    private protected override AxisRelation? OutputFrames => _network is null ? UnstatedFrames : AxisRelation.Fixed(1);
 
     private readonly CanaryQwenOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -113,11 +115,12 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for Canary-Qwen.");
         var network = _network ?? throw new NotSupportedException("Transcription runs on the native network.");
         int[] tokens;
+        double confidence;
         using (new Tensors.Engines.Autodiff.NoGradScope<T>())
-            tokens = network.Greedy(network.Prompt(network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false), _options.Instruction), _options.MaxTextLength);
+            tokens = network.Greedy(network.Prompt(network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false), _options.Instruction), _options.MaxTextLength, out confidence);
         return new TranscriptionResult<T>
         {
-            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Length > 0 ? 1.0 : 0.0),
+            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -131,7 +134,8 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("Canary-Qwen does not support streaming.");
 
-    // Qwen's tokenizer decodes when the vocabulary is Qwen's; otherwise each token is its vocabulary entry or code point.
+    // Qwen's tokenizer decodes when the vocabulary is Qwen's; otherwise each token is its vocabulary entry,
+    // or SentencePiece's unknown sign "⁇" without one.
     private string Text(CanaryQwenNetwork<T> network, int[] tokens)
     {
         if (network.UsesQwenVocabulary) return network.Tokenizer.Decode(tokens).Trim();
@@ -140,7 +144,7 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         foreach (int t in tokens)
         {
             if (vocabulary is not null && t < vocabulary.Length) sb.Append(vocabulary[t]);
-            else if (t <= 0x10FFFF && (t < 0xD800 || t > 0xDFFF)) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }
@@ -159,7 +163,8 @@ public partial class CanaryQwen<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         {
             SampleRate = o.SampleRate, NumMels = o.NumMels, EncoderDim = o.EncoderDim,
             NumEncoderLayers = o.NumEncoderLayers, NumAttentionHeads = o.NumAttentionHeads, FeedForwardMultiplier = o.FeedForwardMultiplier,
-            ConvKernel = o.ConvKernel, Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = o.SubsamplingChannels,
+            ConvKernel = o.ConvKernel, RelativePositions = true, DropoutRate = o.DropoutRate,
+            Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = o.SubsamplingChannels,
             VocabSize = 1,
         }, new LlamaConfiguration
         {

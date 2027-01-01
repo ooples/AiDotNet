@@ -173,6 +173,7 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         // Forward propagation: fill masked regions using previous frames (already filled ones included)
         for (int f = 1; f < numFrames; f++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (f - 1 < flows.Count)
             {
                 var prevFrame = Engine.Reshape(current[f - 1], [channels, height, width]);
@@ -415,6 +416,8 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     /// </summary>
     private protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingFrames(Tensor<T> input, Tensor<T> target)
     {
+        input = AsFrameBatch(input);
+        target = AsFrameBatch(target);
         if (!TrainsOnNetworkScale) return base.PrepareTrainingFrames(input, target);
         ChooseFrameScale([input, target]);
         return (ToUnitScale(input), PrepareTrainingTarget(target));
@@ -538,9 +541,17 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     {
         // Use the same default hole mask the training forward sees (CreateDefaultInpaintingMask) so
         // inference measures the model in the value space it was trained in. Callers with a real mask
-        // use Inpaint directly.
-        var mask = CreateDefaultInpaintingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
-        return Inpaint(input, mask);
+        // use Inpaint directly. Flatten batched 5D clips [B, T, C, H, W] to 4D [B*T, C, H, W] and
+        // restore the 5D batch axis on return so AiModelBuilder batched prediction works uniformly.
+        bool batched = input.Rank == 5;
+        var frames = batched
+            ? Engine.Reshape(input, new[] { input.Shape[0] * input.Shape[1], input.Shape[2], input.Shape[3], input.Shape[4] })
+            : input;
+        var mask = CreateDefaultInpaintingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        var output = Inpaint(frames, mask);
+        return batched
+            ? Engine.Reshape(output, new[] { input.Shape[0], input.Shape[1], output.Shape[1], output.Shape[2], output.Shape[3] })
+            : output;
     }
 
     #region Released training step
@@ -612,7 +623,9 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     }
 
     private Tensor<T> AsFrameBatch(Tensor<T> frames)
-        => frames.Rank == 3 ? Engine.Reshape(frames, new[] { 1, frames.Shape[0], frames.Shape[1], frames.Shape[2] }) : frames;
+        => frames.Rank == 3
+            ? Engine.Reshape(frames, new[] { 1, frames.Shape[0], frames.Shape[1], frames.Shape[2] })
+            : FlattenClipBatchIfRank5(frames);
 
     /// <summary>
     /// The reconstruction terms of the release's loss under the fixed centre hole, so that two calls can be compared.

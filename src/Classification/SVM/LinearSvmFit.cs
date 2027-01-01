@@ -105,6 +105,7 @@ internal static class LinearSvmFit
         double finished = 0.0;
         for (int m = 0; m < machines; m++)
         {
+            BuildCancellation.ThrowIfRequested();
             int positive = classes == 2 ? 1 : m;
             var machine = new Machine(x, columns, Array.ConvertAll(classOfRow, c => c == positive ? 1.0 : -1.0), costs, settings);
             if (result.StopReason == SolverStopReason.StoppedByCallback)
@@ -386,6 +387,7 @@ internal static class LinearSvmFit
             double[] w = Weights;
             for (int round = 0, stalled = 0; ; round++)
             {
+                BuildCancellation.ThrowIfRequested();
                 double[] margins = Margins(w);
                 double penalty = Penalty(w), objective = penalty + Loss(margins);
                 double smooth = penalty + SmoothLoss(margins, slopes, curvatures);
@@ -695,6 +697,7 @@ internal static class LinearSvmFit
         var reason = SolverStopReason.IterationLimit;
         while (history.Count < settings.MaxRounds)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int i = rows - 1; i > 0; i--)
             {
                 int other = random.Next(i + 1);

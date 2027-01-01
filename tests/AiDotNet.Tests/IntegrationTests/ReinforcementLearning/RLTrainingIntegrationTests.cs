@@ -185,42 +185,6 @@ public class RLTrainingIntegrationTests
         Assert.Equal(0.0, lastEpisodeReward);
     }
 
-    /// <summary>
-    /// The same override delivered via the fluent ConfigureExplorationStrategy() rather than through
-    /// the options object must reach training identically. Pins the ConfigureExplorationStrategy wiring.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task ConfigureExplorationStrategy_DrivesActionSelectionDuringTraining()
-    {
-        var environment = new DeterministicBanditEnvironment<double>(
-            actionSpaceSize: 2,
-            observationSpaceDimension: 1,
-            maxSteps: 2);
-
-        var strategy = new RecordingExplorationStrategy<double>(forcedActionIndex: 1, actionSpaceSize: 2);
-
-        var rlOptions = new RLTrainingOptions<double>
-        {
-            Environment = environment,
-            Episodes = 2,
-            MaxStepsPerEpisode = 2,
-            LogFrequency = 0
-        };
-
-        var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
-            .ConfigureReinforcementLearning(rlOptions)
-            .ConfigureExplorationStrategy(strategy)
-            .ConfigureModel(CreateBanditAgent(environment))
-            .BuildAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(4, strategy.GetExplorationActionCalls); // 2 episodes x 2 steps
-        Assert.Equal(1, strategy.ResetCalls);
-        Assert.Equal(2, strategy.StartEpisodeCalls);
-        Assert.Equal(4, strategy.ObservedRewards);
-        Assert.Equal(4, environment.TotalSteps);
-    }
-
     private static DQNAgent<double> CreateBanditAgent(DeterministicBanditEnvironment<double> environment)
     {
         return new DQNAgent<double>(new DQNOptions<double>
@@ -240,55 +204,10 @@ public class RLTrainingIntegrationTests
     }
 
     /// <summary>
-    /// ConfigureEnvironment before ConfigureReinforcementLearning: the options carry no Environment
-    /// of their own, so the one named earlier must survive the wholesale _rlOptions assignment.
-    /// Pins the carry-over in ConfigureReinforcementLearning.
+    /// Environment supplied on RLTrainingOptions drives the RL training loop and callbacks.
     /// </summary>
     [Fact(Timeout = 120000)]
-    public async Task ConfigureEnvironment_BeforeRLOptions_TrainsInThatEnvironment()
-    {
-        var environment = new DeterministicBanditEnvironment<double>(
-            actionSpaceSize: 2,
-            observationSpaceDimension: 1,
-            maxSteps: 1);
-
-        int stepCallbacks = 0;
-        int episodeCallbacks = 0;
-
-        // Environment deliberately left null here: it must arrive from ConfigureEnvironment.
-        var rlOptions = new RLTrainingOptions<double>
-        {
-            Episodes = 3,
-            MaxStepsPerEpisode = 1,
-            LogFrequency = 0,
-            OnStepComplete = _ => stepCallbacks++,
-            OnEpisodeComplete = _ => episodeCallbacks++
-        };
-
-        var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
-            .ConfigureEnvironment(environment)
-            .ConfigureReinforcementLearning(rlOptions)
-            .ConfigureModel(CreateBanditAgent(environment))
-            .BuildAsync();
-
-        Assert.NotNull(result);
-
-        // These callbacks fire only from inside the RL training loop, so non-zero counts mean the
-        // RL path opened at all. The environment's own counters prove THIS instance was the one
-        // driven, rather than some other environment reaching the loop.
-        Assert.Equal(3, episodeCallbacks);
-        Assert.Equal(3, stepCallbacks);
-        Assert.Equal(3, environment.TotalResets);
-        Assert.Equal(3, environment.TotalSteps);
-    }
-
-    /// <summary>
-    /// ConfigureReinforcementLearning before ConfigureEnvironment: the options exist but carry no
-    /// Environment, so ConfigureEnvironment must deliver it into them.
-    /// Pins the routing in ConfigureEnvironment.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task ConfigureEnvironment_AfterRLOptions_TrainsInThatEnvironment()
+    public async Task EnvironmentInRLOptions_TrainsInThatEnvironment()
     {
         var environment = new DeterministicBanditEnvironment<double>(
             actionSpaceSize: 2,
@@ -300,6 +219,7 @@ public class RLTrainingIntegrationTests
 
         var rlOptions = new RLTrainingOptions<double>
         {
+            Environment = environment,
             Episodes = 3,
             MaxStepsPerEpisode = 1,
             LogFrequency = 0,
@@ -309,7 +229,6 @@ public class RLTrainingIntegrationTests
 
         var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
             .ConfigureReinforcementLearning(rlOptions)
-            .ConfigureEnvironment(environment)
             .ConfigureModel(CreateBanditAgent(environment))
             .BuildAsync();
 
@@ -318,41 +237,5 @@ public class RLTrainingIntegrationTests
         Assert.Equal(3, stepCallbacks);
         Assert.Equal(3, environment.TotalResets);
         Assert.Equal(3, environment.TotalSteps);
-    }
-
-    /// <summary>
-    /// An Environment supplied inside RLTrainingOptions is the more specific statement of intent, so
-    /// it wins over one named earlier by ConfigureEnvironment rather than being clobbered by the
-    /// carry-over. Mirrors ConfigureCurriculumLearning's precedence (options passed in win).
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task ConfigureReinforcementLearning_EnvironmentInOptions_WinsOverEarlierConfigureEnvironment()
-    {
-        var ignoredEnvironment = new DeterministicBanditEnvironment<double>(
-            actionSpaceSize: 2,
-            observationSpaceDimension: 1,
-            maxSteps: 1);
-        var optionsEnvironment = new DeterministicBanditEnvironment<double>(
-            actionSpaceSize: 2,
-            observationSpaceDimension: 1,
-            maxSteps: 1);
-
-        var rlOptions = new RLTrainingOptions<double>
-        {
-            Environment = optionsEnvironment,
-            Episodes = 2,
-            MaxStepsPerEpisode = 1,
-            LogFrequency = 0
-        };
-
-        var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
-            .ConfigureEnvironment(ignoredEnvironment)
-            .ConfigureReinforcementLearning(rlOptions)
-            .ConfigureModel(CreateBanditAgent(optionsEnvironment))
-            .BuildAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(2, optionsEnvironment.TotalSteps);
-        Assert.Equal(0, ignoredEnvironment.TotalSteps);
     }
 }

@@ -122,9 +122,9 @@ internal static class PenalizedLeastSquares
             throw new ArgumentException($"x has {rows} rows but there are {weights.Length} weights.", nameof(weights));
         }
 
-        double[] design = columns == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
-        double[] target = y.AsTensor().Cast<double>().ToArray();
-        double[]? rowWeights = weights is null ? null : weights.AsTensor().Cast<double>().ToArray();
+        double[] design = columns == 0 ? Array.Empty<double>() : DoubleArrays.From(x);
+        double[] target = DoubleArrays.From(y);
+        double[]? rowWeights = weights is null ? null : DoubleArrays.From(weights);
         RequireFinite(design, nameof(x));
         RequireFinite(target, nameof(y));
         if (rowWeights is not null)
@@ -225,22 +225,89 @@ internal static class PenalizedLeastSquares
         double[] design, double[] target, int rows, int columns, double l2,
         Func<Matrix<double>, Vector<double>, Vector<double>>? ridgeSolver)
     {
-        var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(design), rows, columns);
-        var transposed = matrix.Transpose();
-        var targetVector = new Vector<double>(target);
-
-        // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
-        bool dual = columns > rows && ridgeSolver is null;
-        var gram = dual ? matrix.Multiply(transposed) : transposed.Multiply(matrix);
-        gram = RegressionEngineOps2.AddDiagonal(gram, l2);
-        var right = dual ? targetVector : transposed.Multiply(targetVector);
-
-        double[]? solution = ridgeSolver is null
-            ? SolveCholesky(gram, right)
-            : ridgeSolver(gram, right).ToArray();
-        if (solution is not null && solution.All(v => !double.IsNaN(v) && !double.IsInfinity(v)))
+        if (ridgeSolver is null)
         {
-            return dual ? transposed.Multiply(new Vector<double>(solution)).ToArray() : solution;
+            // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
+            bool dual = columns > rows;
+            int g = dual ? rows : columns;
+            var gram = new double[g * g];
+            var right = new double[g];
+
+            if (dual)
+            {
+                for (int i = 0; i < rows; i++)
+                {
+                    int rowI = i * columns;
+                    right[i] = target[i];
+                    for (int k = i; k < rows; k++)
+                    {
+                        int rowK = k * columns;
+                        double sum = 0.0;
+                        for (int j = 0; j < columns; j++) sum += design[rowI + j] * design[rowK + j];
+                        gram[i * rows + k] = sum;
+                        gram[k * rows + i] = sum;
+                    }
+                    gram[i * rows + i] += l2;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < rows; i++)
+                {
+                    int rowOffset = i * columns;
+                    double yi = target[i];
+                    for (int j = 0; j < columns; j++)
+                    {
+                        double xij = design[rowOffset + j];
+                        right[j] += xij * yi;
+                        int gramRow = j * columns;
+                        for (int k = j; k < columns; k++)
+                        {
+                            gram[gramRow + k] += xij * design[rowOffset + k];
+                        }
+                    }
+                }
+
+                for (int j = 0; j < columns; j++)
+                {
+                    gram[j * columns + j] += l2;
+                    for (int k = j + 1; k < columns; k++)
+                    {
+                        gram[k * columns + j] = gram[j * columns + k];
+                    }
+                }
+            }
+
+            double[]? fastSolution = SolveCholeskyFlat(gram, right, g);
+            if (fastSolution is not null && AllFinite(fastSolution))
+            {
+                if (!dual) return fastSolution;
+                var coeffs = new double[columns];
+                for (int i = 0; i < rows; i++)
+                {
+                    double si = fastSolution[i];
+                    int rowOffset = i * columns;
+                    for (int j = 0; j < columns; j++) coeffs[j] += design[rowOffset + j] * si;
+                }
+                return coeffs;
+            }
+        }
+        else
+        {
+            var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(design), rows, columns);
+            var transposed = matrix.Transpose();
+            var targetVector = new Vector<double>(target);
+            var gram = transposed.Multiply(matrix);
+            var gramSpan = gram.AsWritableSpan();
+            int gramCols = gram.Columns;
+            for (int i = 0; i < gram.Rows; i++) gramSpan[i * gramCols + i] += l2;
+            var right = transposed.Multiply(targetVector);
+
+            double[] solution = ridgeSolver(gram, right).ToArray();
+            if (AllFinite(solution))
+            {
+                return solution;
+            }
         }
 
         // The penalty is too small next to X'X for it to stay positive definite. The same problem as plain least
@@ -252,6 +319,66 @@ internal static class PenalizedLeastSquares
         var augmentedTarget = new double[rows + columns];
         Array.Copy(target, augmentedTarget, rows);
         return MinimumNorm(augmented, augmentedTarget, rows + columns, columns);
+    }
+
+    private static bool AllFinite(double[] values)
+    {
+        for (int i = 0; i < values.Length; i++)
+        {
+            double v = values[i];
+            if (double.IsNaN(v) || double.IsInfinity(v)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// In-place Cholesky factorization and solve on a symmetric positive definite flat row-major matrix.
+    /// Returns null if the matrix is numerically not positive definite.
+    /// </summary>
+    private static double[]? SolveCholeskyFlat(double[] a, double[] b, int n)
+    {
+        var l = new double[n * n];
+        for (int i = 0; i < n; i++)
+        {
+            int rowI = i * n;
+            for (int j = 0; j < i; j++)
+            {
+                int rowJ = j * n;
+                double sum = a[rowI + j];
+                for (int k = 0; k < j; k++) sum -= l[rowI + k] * l[rowJ + k];
+                l[rowI + j] = sum / l[rowJ + j];
+            }
+
+            double diag = a[rowI + i];
+            for (int k = 0; k < i; k++)
+            {
+                double lik = l[rowI + k];
+                diag -= lik * lik;
+            }
+
+            if (!(diag > n * MachineEpsilon * a[rowI + i])) return null;
+            l[rowI + i] = Math.Sqrt(diag);
+        }
+
+        // Forward substitution: L y = b
+        var x = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            int rowI = i * n;
+            double sum = b[i];
+            for (int k = 0; k < i; k++) sum -= l[rowI + k] * x[k];
+            x[i] = sum / l[rowI + i];
+        }
+
+        // Back substitution: L^T x = y
+        for (int i = n - 1; i >= 0; i--)
+        {
+            double sum = x[i];
+            for (int k = i + 1; k < n; k++) sum -= l[k * n + i] * x[k];
+            x[i] = sum / l[i * n + i];
+        }
+
+        return x;
     }
 
     /// <summary>
@@ -284,12 +411,12 @@ internal static class PenalizedLeastSquares
 
         // A pivot that is rounding noise next to its diagonal entry makes the system numerically singular.
         int n = a.Rows;
-        double[] entries = system.ToArray();
-        double[] lower = factor.ToArray();
+        var aSpan = a.AsSpan();
+        var factorSpan = factor.AsSpan();
         for (int i = 0; i < n; i++)
         {
-            double root = lower[i * n + i];
-            if (!(root * root > n * MachineEpsilon * entries[i * n + i])) return null;
+            double root = factorSpan[i * n + i];
+            if (!(root * root > n * MachineEpsilon * aSpan[i * n + i])) return null;
         }
 
         return LinalgDispatch<double>.CholeskySolve(b.AsTensor().Reshape(new[] { n, 1 }), factor).ToArray();
@@ -534,8 +661,18 @@ internal static class PenalizedLeastSquares
         double[]? gram = null;
         if (rows > columns && columns <= MaxGramColumns)
         {
-            var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(design), rows, columns);
-            gram = Tensor<double>.FromMatrix(matrix.Transpose().Multiply(matrix)).ToArray();
+            gram = new double[columns * columns];
+            for (int j = 0; j < columns; j++)
+            {
+                double[] fj = features[j];
+                gram[j * columns + j] = Dot(fj, fj);
+                for (int k = j + 1; k < columns; k++)
+                {
+                    double d = Dot(fj, features[k]);
+                    gram[j * columns + k] = d;
+                    gram[k * columns + j] = d;
+                }
+            }
         }
 
         var squares = features.Select(f => Dot(f, f)).ToArray();

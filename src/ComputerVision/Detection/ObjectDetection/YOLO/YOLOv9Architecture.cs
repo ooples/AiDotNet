@@ -214,17 +214,23 @@ public partial class YOLOv9Backbone<T> : NeuralNetworkBase<T>, IDetectionBackbon
     public YOLOv9Backbone(YoloBackboneOptions? options = null)
         : base(DetectionBackboneArchitecture<T>.Create(YoloBackboneOptions.OrDefault(options).InChannels,
                   YoloBackboneOptions.OrDefault(options).Seed),
-              new MeanSquaredErrorLoss<T>())
+              new MeanSquaredErrorLoss<T>(),
+              YoloBackboneOptions.OrDefault(options).MaxGradNorm)
     {
         var resolved = YoloBackboneOptions.OrDefault(options);
+        Options = resolved;
         resolved.Validate();
         _config = YoloV9Config.For(resolved.Size);
         Name = $"YOLOv9Backbone-{resolved.Size}";
         _primary = _config.BuildStages<T>();
+        ResolveStemChannels(_primary, resolved.InChannels);
         var widths = _config.StageWidths;
         OutputChannels = Taps.Select(t => widths[t]).ToArray();
         if (_config.DualBackbone)
+        {
             _dual = new YoloV9CompositeBackbone<T>(_config, new[] { 0, 2, 4, 6, 8 }, new[] { 0, 1, 3, 5, 7 });
+            ResolveStemChannels(_dual.Stages, resolved.InChannels);
+        }
 
         if (_config.Auxiliary == YoloV9AuxiliaryKind.ReversibleBackbone)
         {
@@ -240,6 +246,21 @@ public partial class YOLOv9Backbone<T> : NeuralNetworkBase<T>, IDetectionBackbon
         }
         EnsureArchitectureInitialized();
         SetTrainingMode(false);
+    }
+
+    private static void ResolveStemChannels(List<LayerBase<T>> stages, int inChannels)
+    {
+        if (stages.Count > 0 && stages[0] is YoloConv<T> stem)
+        {
+            foreach (var child in stem.Children())
+            {
+                if (child is ConvolutionalLayer<T> conv)
+                {
+                    conv.ResolveFromShape(new[] { inChannels, 4, 4 });
+                    break;
+                }
+            }
+        }
     }
 
     private IEnumerable<LayerBase<T>> AllModules()

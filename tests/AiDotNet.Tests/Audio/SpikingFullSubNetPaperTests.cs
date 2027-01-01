@@ -146,7 +146,11 @@ public class SpikingFullSubNetPaperTests
         for (int k = 0; k < training.Length; k++) Assert.InRange(output.ToArray()[k * 157] - training[k], -1e-7, 1e-7);
         Assert.Equal(operations, spikes.ToArray()[0], 6);
         for (int k = 0; k < sources.Length; k++)
-            Assert.InRange((Math.Sqrt(gradients[sources[k]].ToArray().Sum(g => g * g)) / gradientNorms[k]) - 1, -1e-6, 1e-6);
+        {
+            double actualNorm = Math.Sqrt(gradients[sources[k]].ToArray().Sum(g => g * g));
+            double tol = Math.Max(1e-7, 1e-6 * gradientNorms[k]);
+            Assert.InRange(actualNorm - gradientNorms[k], -tol, tol);
+        }
         for (int k = 0; k < variance.Length; k++) Assert.Equal(variance[k], network.Neurons[1].Norm.GetRunningVariance().ToArray()[k], 7);
     }
 

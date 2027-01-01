@@ -203,6 +203,7 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-2 }));
+        SetBaseTrainOptimizer(_optimizer);
         _options = options ?? new MemoryNetworkOptions();
         Options = _options;
         _memorySize = memorySize;

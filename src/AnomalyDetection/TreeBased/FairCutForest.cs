@@ -126,6 +126,8 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>, ITrainingNoticeS
         ValidateInput(X);
 
         int n = X.Rows;
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _inputDim = X.Columns;
         _effectiveMaxSamples = Math.Min(_maxSamples, n);
 
@@ -143,6 +145,7 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>, ITrainingNoticeS
 
         for (int t = 0; t < _numTrees; t++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Sample data
             var sampleIndices = SampleIndices(n, _effectiveMaxSamples);
             var sample = AnomalyTensorOps.SelectRows(dataTensor, sampleIndices).ToMatrix();
@@ -289,6 +292,7 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>, ITrainingNoticeS
         var totalPathLength = Tensor<T>.CreateZeros(new[] { X.Rows });
         foreach (var tree in trees)
         {
+            BuildCancellation.ThrowIfRequested();
             var leafRows = new List<Tensor<int>>();
             var leafValues = new List<Tensor<T>>();
             RoutePathLengths(columns, allRows, tree, 0, leafRows, leafValues);

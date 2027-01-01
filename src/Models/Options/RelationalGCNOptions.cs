@@ -47,6 +47,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/1703.06103
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(NumFeatures), 16, Source = "Schlichtkrull et al. (2018), R-GCN, Sec. 4: 16-dimensional node feature default")]
 public class RelationalGCNOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
@@ -68,19 +69,14 @@ public class RelationalGCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public RelationalGCNOptions(RelationalGCNOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
         SequenceLength = other.SequenceLength;
         ForecastHorizon = other.ForecastHorizon;
         NumNodes = other.NumNodes;
-        NumFeatures = other.NumFeatures;
         NumRelations = other.NumRelations;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;

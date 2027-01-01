@@ -282,8 +282,32 @@ public class PixelToSequenceDocumentTests
     [Fact(Timeout = 120000)]
     public async Task Dessurt_Predict_ReturnsOutput()
     {
-        // A batched [1, C, H, W] page keeps its batch axis: the CNN feature map becomes [B, H*W, C] tokens (#3009).
+        // A batched [1, C, H, W] page keeps its batch axis: the 16x16 PatchEmbeddingLayer emits [B, H/16*W/16, C] tokens (#3009).
         AssertPredictReturnsOutput(CreateDessurt(), 1, 16, 256);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Dessurt_Train_SmallSquarePage_DoesNotMismatchLayerNormShape()
+    {
+        await Task.Yield();
+        // Regression test: with a 32x32 image and EncoderDim=32, a plain Conv2D left [1, 32, 2, 2] NCHW,
+        // causing the following LayerNormalizationLayer (gamma [32]) to fail on the last axis (2).
+        using var model = new Dessurt<double>(
+            CreateArchitecture(32),
+            options: new DessurtOptions
+            {
+                ImageSize = 32, MaxSequenceLength = 16, EncoderDim = 32,
+                DecoderDim = 32, EncoderLayers = 1, DecoderLayers = 1,
+                NumHeads = 4, VocabSize = 64
+            });
+        using var input = CreateSmallImage(32);
+        using var output = model.Predict(input);
+        Assert.Equal(new[] { 1, 4, 64 }, output.Shape.ToArray());
+
+        using var target = new Tensor<double>(output.Shape.ToArray());
+        model.Train(input, target);
+        using var after = model.Predict(input);
+        Assert.Equal(new[] { 1, 4, 64 }, after.Shape.ToArray());
     }
 
     [Fact(Timeout = 120000)]

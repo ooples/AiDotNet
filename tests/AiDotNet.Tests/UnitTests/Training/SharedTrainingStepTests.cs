@@ -295,7 +295,13 @@ public class SharedTrainingStepTests
         {
             var output = of.Forward(x);
             var noise = CompiledStepRandom<float>.StandardNormal(output._shape, generator);
-            if (declineOnTrace) return engine.TensorAdd(output, noise);
+            if (declineOnTrace)
+            {
+                // Differ between the eager check and the compiled trace so step 0 declines on trace
+                // while still exercising CompiledStepRandom replay on the eager fallback.
+                float traceOffset = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive ? 5f : 0f;
+                return engine.TensorAdd(engine.TensorAddScalar(output, traceOffset), noise);
+            }
             float scale = 1f + 10f * Math.Abs(x[0]);
             return engine.TensorAdd(engine.TensorMultiplyScalar(output, scale), engine.TensorMultiplyScalar(noise, 0f));
         };
@@ -520,6 +526,33 @@ public class SharedTrainingStepTests
         var referenceA = eagerA.GetParameters().ToArray();
         for (int i = 0; i < finalA.Length; i++)
             Assert.True(Math.Abs(finalA[i] - referenceA[i]) <= 1e-4f, $"group A parameter {i}: {finalA[i]} vs {referenceA[i]}.");
+    }
+
+    [Fact]
+    public void AccumulatedGradientsAndCapturedInputsOutliveThePartialTapes()
+    {
+        var engine = AiDotNetEngine.Current;
+        var parameter = new Tensor<float>(new[] { 2f, 4f }, new[] { 1, 2 });
+        // The callback exposes the optimizer's gradient tensors. Clipping would mutate
+        // them in place and obscure whether a later tape reused their storage.
+        var optimizer = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.05, UseAdaptiveLearningRate = false, EnableGradientClipping = false
+            });
+        using var outer = AiDotNet.Tensors.Helpers.TensorArena.Create();
+        var input = engine.TensorMultiplyScalar(new Tensor<float>(new[] { 1f, 3f }, new[] { 1, 2 }), 2f);
+        var reports = new List<Tensor<float>>();
+        for (int run = 1; run <= 2; run++)
+        {
+            TapeTrainingStepper<float>.EagerAccumulatedObjectiveStep(new[] { parameter }, 3,
+                i => engine.ReduceSum(engine.TensorMultiply(parameter, engine.TensorMultiplyScalar(input, run * (i + 1f))), null),
+                optimizer, g => reports.Add(g[parameter]));
+        }
+        Assert.Equal(2, reports.Count);
+        Assert.Equal(new[] { 2f, 6f }, input.ToArray());
+        Assert.Equal(new[] { 4f, 12f }, reports[0].ToArray());
+        Assert.Equal(new[] { 8f, 24f }, reports[1].ToArray());
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
@@ -70,11 +71,8 @@ public class CNNBiLSTMCRFOptions : NeuralNetworkOptions
     /// Changing the copy won't affect the original, and vice versa.
     /// </para>
     /// </remarks>
-    public CNNBiLSTMCRFOptions(CNNBiLSTMCRFOptions other)
+    public CNNBiLSTMCRFOptions(CNNBiLSTMCRFOptions other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         EmbeddingDimension = other.EmbeddingDimension;
         HiddenDimension = other.HiddenDimension;
@@ -475,6 +473,7 @@ public class CNNBiLSTMCRFOptions : NeuralNetworkOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    [PaperDefault(0.015, Source = "Ma and Hovy, ACL 2016, Sec. 4.2: SGD learning rate 0.015")]
     public double LearningRate
     {
         get => _learningRate;
@@ -503,6 +502,7 @@ public class CNNBiLSTMCRFOptions : NeuralNetworkOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is outside [0, 1].</exception>
+    [PaperDefault(0.5, Source = "Ma and Hovy, ACL 2016, Sec. 4.2: dropout rate 0.5")]
     public double DropoutRate
     {
         get => _dropoutRate;

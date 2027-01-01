@@ -295,4 +295,38 @@ public class QuantumStateEncodingRegressionTests
             Assert.Contains("index 7", error.Message, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void BatchedInput_PredictsAndTrainsIndependentlyPerRow()
+    {
+        var arch = new NeuralNetworkArchitecture<double>(
+            AiDotNet.Enums.InputType.OneDimensional,
+            AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 8,
+            outputSize: 3);
+        using var model = new QuantumNeuralNetwork<double>(arch, numQubits: 3);
+
+        var batchInput = new Tensor<double>([4, 8]);
+        var batchTarget = new Tensor<double>([4, 3]);
+        for (int r = 0; r < 4; r++)
+        {
+            for (int c = 0; c < 8; c++)
+                batchInput[r, c] = (r + 1) * 0.2 - c * 0.05;
+            batchTarget[r, r % 3] = 1.0;
+        }
+
+        model.Train(batchInput, batchTarget);
+        var batchOut = model.Predict(batchInput);
+
+        Assert.Equal([4, 3], batchOut.Shape.ToArray());
+        Assert.All(batchOut.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+
+        // Row 0 in the batch must match predicting row 0 alone (row-wise normalization independence).
+        var singleRow = new Tensor<double>([8]);
+        for (int c = 0; c < 8; c++) singleRow[c] = batchInput[0, c];
+        var singleOut = model.Predict(singleRow);
+        Assert.Equal(3, singleOut.Length);
+        for (int k = 0; k < 3; k++)
+            Assert.Equal(singleOut[k], batchOut[0, k], precision: 8);
+    }
 }

@@ -106,6 +106,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Inner optimization: minimize L(W, A) = loss + lambda1*sparsity + alpha*h(W) + rho/2 * h(W)^2
             (W, A) = OptimizeInner(Xt, Z, W, A, effectiveN, d, lagDim, rho, alpha);
 
@@ -178,7 +179,9 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         int n, int d, int lagDim,
         double rho, double alpha)
     {
-        double learningRate = 1e-3;
+        double penaltyScale = Math.Max(1.0, Math.Abs(alpha) + rho);
+        double learningRateW = 1e-3 / penaltyScale;
+        double learningRateA = 1e-3;
         double prevLoss = double.PositiveInfinity;
 
         var XtT = Engine.TensorTranspose(Xt);
@@ -186,7 +189,8 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         T nT = NumOps.FromDouble(n);
         T two = NumOps.FromDouble(2.0);
         T lambda = NumOps.FromDouble(_lambda1);
-        T lr = NumOps.FromDouble(learningRate);
+        T lrW = NumOps.FromDouble(learningRateW);
+        T lrA = NumOps.FromDouble(learningRateA);
         T rhoT = NumOps.FromDouble(rho);
         T alphaT = NumOps.FromDouble(alpha);
         T notNaNBound = NumOps.FromDouble(-1.0);
@@ -195,6 +199,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
 
         for (int step = 0; step < _innerIterations; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Compute residual: R = Xt - Xt*W - Z*A  [n x d]
             var R = Engine.TensorSubtract(Engine.TensorSubtract(Xt, Engine.TensorMatMul(Xt, W)), Engine.TensorMatMul(Z, A));
 
@@ -220,8 +225,8 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             gradA = Engine.TensorAdd(gradA, Engine.TensorMultiplyScalar(Engine.TensorSign(A), lambda));
 
             // Gradient descent update, then zero diagonal of W (no self-loops)
-            W = Engine.TensorSubtract(W, Engine.TensorMultiplyScalar(gradW, lr));
-            A = Engine.TensorSubtract(A, Engine.TensorMultiplyScalar(gradA, lr));
+            W = Engine.TensorSubtract(W, Engine.TensorMultiplyScalar(gradW, lrW));
+            A = Engine.TensorSubtract(A, Engine.TensorMultiplyScalar(gradA, lrA));
             W = Engine.TensorWhere(offDiagonal, W, zeros);
 
             // Convergence check every 20 steps

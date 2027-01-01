@@ -47,6 +47,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/1906.00121
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(NumFeatures), 2, Source = "Wu et al. (2019), Graph WaveNet, Sec. 4.1: speed + time-of-day (2 input features)")]
 public class GraphWaveNetOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
@@ -68,19 +69,14 @@ public class GraphWaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public GraphWaveNetOptions(GraphWaveNetOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
         SequenceLength = other.SequenceLength;
         ForecastHorizon = other.ForecastHorizon;
         NumNodes = other.NumNodes;
-        NumFeatures = other.NumFeatures;
         ResidualChannels = other.ResidualChannels;
         DilationChannels = other.DilationChannels;
         SkipChannels = other.SkipChannels;

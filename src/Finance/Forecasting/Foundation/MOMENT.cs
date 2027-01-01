@@ -155,9 +155,15 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     private int _numFeatures;
     private double _maskRatio;
 
-    /// <summary>How many random masks were drawn.</summary>
-    [Scratch]
+    /// <summary>How many random masks were drawn. Part of the state, so a model that starts over draws the same ones.</summary>
     private int _maskDraws;
+
+    /// <inheritdoc />
+    internal override void ResetTrainingRandomState()
+    {
+        base.ResetTrainingRandomState();
+        _maskDraws = 0;
+    }
 
     #endregion
 
@@ -248,6 +254,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
@@ -284,6 +292,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);

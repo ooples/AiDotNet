@@ -116,6 +116,7 @@ public partial class XLoRAAdapter<T> : LoRAAdapterBase<T>
     /// Temporary storage for gating weights during forward pass (needed for backward pass).
     /// </summary>
     [Scratch]
+    [KeepsActivation("Retained for public GetLastGatingWeights inspection API")]
     private Tensor<T>? _lastGatingWeights;
 
     /// <summary>Construction state: the 'numberOfExperts' the layer was built with.</summary>

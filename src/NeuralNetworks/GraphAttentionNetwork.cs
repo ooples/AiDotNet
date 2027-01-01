@@ -119,6 +119,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
     /// Cached adjacency matrix for forward/backward passes.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Cached graph adjacency matrix reused across forward passes")]
     private Tensor<T>? _cachedAdjacencyMatrix;
 
     /// <summary>
@@ -360,6 +361,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 SetTrainingMode(true);
                 try
                 {

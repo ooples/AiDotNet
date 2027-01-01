@@ -51,7 +51,9 @@ internal sealed class PointTransformerV3Block<T>
 
     internal SerializedPatchAttention<T> Attention { get; }
 
-    internal Tensor<T> Forward(PointCloudLevel<T> level, Tensor<T> x, bool training)
+    internal Tensor<T>? SharedOutputBias => _preNorm && _dropPath == 0 ? _fc2.Bias : null;
+
+    internal Tensor<T> Forward(PointCloudLevel<T> level, Tensor<T> x, bool training, bool deferBias = false)
     {
         var engine = _ctx.Engine;
         if (_cpeConv is not null && _cpeLinear is not null && _cpeNorm is not null)
@@ -68,7 +70,8 @@ internal sealed class PointTransformerV3Block<T>
 
         shortcut = x;
         branch = _preNorm ? _norm2.Forward(x, training) : x;
-        branch = _fc2.Forward(engine.TensorGELU(_fc1.Forward(branch)));
+        branch = engine.TensorGELU(_fc1.Forward(branch));
+        branch = deferBias ? _fc2.ProjectWithoutBias(branch) : _fc2.Forward(branch);
         branch = PtOps.DropPath(_ctx, branch, _dropPath, training);
         x = engine.TensorAdd(shortcut, branch);
         if (!_preNorm) x = _norm2.Forward(x, training);
@@ -84,7 +87,7 @@ internal sealed class PointTransformerV3Block<T>
 
     /// <summary>The training forward over a padded level, with the factors <see cref="Draw"/> gave.</summary>
     internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> level, Tensor<T> x, Tensor<T>? attentionFactors,
-        Tensor<T>? mlpFactors)
+        Tensor<T>? mlpFactors, bool deferBias = false)
     {
         var engine = _ctx.Engine;
         if (_cpeConv is not null && _cpeLinear is not null && _cpeNorm is not null)
@@ -95,7 +98,8 @@ internal sealed class PointTransformerV3Block<T>
         if (!_preNorm) x = _norm1.Forward(x, true);
 
         branch = _preNorm ? _norm2.Forward(x, true) : x;
-        branch = _fc2.Forward(engine.TensorGELU(_fc1.Forward(branch)));
+        branch = engine.TensorGELU(_fc1.Forward(branch));
+        branch = deferBias ? _fc2.ProjectWithoutBias(branch) : _fc2.Forward(branch);
         x = engine.TensorAdd(x, PtOps.Scale(engine, branch, mlpFactors));
         return _preNorm ? x : _norm2.Forward(x, true);
     }

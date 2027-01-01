@@ -1160,7 +1160,60 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     && CoversHostRange(mArr, 0, n) && CoversHostRange(vArr, 0, n)
                     && (!useAmsgrad || CoversHostRange(vMaxArr, 0, n)))
                 {
-                    for (int i = 0; i < n; i++)
+                    int i = 0;
+                    if (!useAmsgrad && System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                    {
+                        int vecLen = System.Numerics.Vector<double>.Count;
+                        int limit = n - vecLen;
+                        var vB1 = new System.Numerics.Vector<double>(b1);
+                        var v1mB1 = new System.Numerics.Vector<double>(oneMinusB1);
+                        var vB2 = new System.Numerics.Vector<double>(b2);
+                        var v1mB2 = new System.Numerics.Vector<double>(oneMinusB2);
+                        var vBc1 = new System.Numerics.Vector<double>(bc1);
+                        var vBc2 = new System.Numerics.Vector<double>(bc2);
+                        var vLr = new System.Numerics.Vector<double>(lr);
+                        var vEps = new System.Numerics.Vector<double>(eps);
+                        for (; i <= limit; i += vecLen)
+                        {
+                            var vg = new System.Numerics.Vector<double>(gradArr, i);
+                            var vm = vB1 * new System.Numerics.Vector<double>(mArr, i) + v1mB1 * vg;
+                            var vv = vB2 * new System.Numerics.Vector<double>(vArr, i) + (v1mB2 * vg) * vg;
+                            vm.CopyTo(mArr, i);
+                            vv.CopyTo(vArr, i);
+                            var vp = new System.Numerics.Vector<double>(paramArr, i);
+                            var vmHat = vm / vBc1;
+                            var vDenom = System.Numerics.Vector.SquareRoot(vv / vBc2) + vEps;
+                            (vp - (vLr * vmHat) / vDenom).CopyTo(paramArr, i);
+                        }
+                    }
+                    else if (useAmsgrad && vMaxArr is not null && System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                    {
+                        int vecLen = System.Numerics.Vector<double>.Count;
+                        int limit = n - vecLen;
+                        var vB1 = new System.Numerics.Vector<double>(b1);
+                        var v1mB1 = new System.Numerics.Vector<double>(oneMinusB1);
+                        var vB2 = new System.Numerics.Vector<double>(b2);
+                        var v1mB2 = new System.Numerics.Vector<double>(oneMinusB2);
+                        var vBc1 = new System.Numerics.Vector<double>(bc1);
+                        var vBc2 = new System.Numerics.Vector<double>(bc2);
+                        var vLr = new System.Numerics.Vector<double>(lr);
+                        var vEps = new System.Numerics.Vector<double>(eps);
+                        for (; i <= limit; i += vecLen)
+                        {
+                            var vg = new System.Numerics.Vector<double>(gradArr, i);
+                            var vm = vB1 * new System.Numerics.Vector<double>(mArr, i) + v1mB1 * vg;
+                            var vv = vB2 * new System.Numerics.Vector<double>(vArr, i) + (v1mB2 * vg) * vg;
+                            vm.CopyTo(mArr, i);
+                            vv.CopyTo(vArr, i);
+                            var vvMax = System.Numerics.Vector.Max(new System.Numerics.Vector<double>(vMaxArr, i), vv);
+                            vvMax.CopyTo(vMaxArr, i);
+                            var vp = new System.Numerics.Vector<double>(paramArr, i);
+                            var vmHat = vm / vBc1;
+                            var vDenom = System.Numerics.Vector.SquareRoot(vvMax / vBc2) + vEps;
+                            (vp - (vLr * vmHat) / vDenom).CopyTo(paramArr, i);
+                        }
+                    }
+                    for (; i < n; i++)
                     {
                         double g = gradArr[i];
                         double mNew = b1 * mArr[i] + oneMinusB1 * g;

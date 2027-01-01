@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.NER.Options;
@@ -11,6 +12,8 @@ namespace AiDotNet.NER.Options;
 /// The step counts remain public because the exact number of optimizer steps depends
 /// on the caller's dataset and batch size.
 /// </remarks>
+[PaperDefault(nameof(LearningRate), 2e-5, Source = "Ashok and Lipton, arXiv:2305.15444 (PromptNER): Adam peak learning rate 2e-5")]
+[PaperDefault(nameof(TotalTrainingSteps), 100, Source = "Ashok and Lipton, arXiv:2305.15444 (PromptNER): linear decay schedule over training steps")]
 public sealed class PromptNEROptions : TransformerNEROptions
 {
     /// <summary>Creates the reference-paper configuration.</summary>
@@ -39,9 +42,11 @@ public sealed class PromptNEROptions : TransformerNEROptions
     }
 
     /// <summary>Gets or sets Adam's first-moment coefficient.</summary>
+    [PaperDefault(0.9, Source = "Kingma and Ba, ICLR 2015 / PromptNER reference Adam beta1 = 0.9")]
     public double AdamBeta1 { get; set; } = 0.9;
 
     /// <summary>Gets or sets Adam's second-moment coefficient.</summary>
+    [PaperDefault(0.999, Source = "Kingma and Ba, ICLR 2015 / PromptNER reference Adam beta2 = 0.999")]
     public double AdamBeta2 { get; set; } = 0.999;
 
     /// <summary>Gets or sets Adam's numerical-stability epsilon.</summary>
@@ -49,8 +54,10 @@ public sealed class PromptNEROptions : TransformerNEROptions
 
     /// <summary>Gets or sets whether global-norm gradient clipping is enabled. Default: true, at 1, as in the authors'
     /// code (tricktreat/PromptNER 3857235, args.py: max_grad_norm 1.0).</summary>
+    [PaperDefault(true, Source = "tricktreat/PromptNER 3857235, args.py: max_grad_norm 1.0 enabled by default")]
     public bool EnableGradientClipping { get; set; } = true;
 
     /// <summary>Gets or sets the global gradient-norm limit when clipping is enabled.</summary>
+    [PaperDefault(1.0, Source = "tricktreat/PromptNER 3857235, args.py: max_grad_norm = 1.0")]
     public double MaxGradientNorm { get; set; } = 1.0;
 }

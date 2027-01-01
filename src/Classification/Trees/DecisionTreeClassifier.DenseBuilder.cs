@@ -62,6 +62,8 @@ public partial class DecisionTreeClassifier<T>
     private int[] _leftCounts = new int[0];
     [Scratch]
     private int[] _rightCounts = new int[0];
+    [Scratch]
+    private int[] _nodeCounts = new int[0];
 
     private static readonly DenseTreeData<T> EmptyDenseData = new(new Matrix<T>(0, 0));
 
@@ -72,6 +74,7 @@ public partial class DecisionTreeClassifier<T>
     /// Grows the tree from the data rows <paramref name="rows"/> of <paramref name="data"/>, labelled by
     /// <paramref name="y"/> (indexed by data row). A row listed twice counts twice, as in a bootstrap sample.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Maps each row's class label to its index in ClassLabels without allocating 2D broadcast tensors.")]
     private DecisionNode<T> BuildDense(DenseTreeData<T> data, Vector<T> y, int[] rows)
     {
         int count = rows.Length;
@@ -85,19 +88,28 @@ public partial class DecisionTreeClassifier<T>
         _selectedFeatures = new int[NumFeatures];
         _leftCounts = new int[NumClasses];
         _rightCounts = new int[NumClasses];
+        _nodeCounts = new int[NumClasses];
         _denseSampleCount = count;
 
-        // Each data row's index into the class labels: the column where its label equals a class. Rows outside the
-        // sample are never read, so a label absent from the sample's classes does no harm there.
+        // Each data row's index into the class labels: avoid 2D broadcast tensor allocations per tree.
         if (data.Rows > 0)
         {
-            var engine = AiDotNetEngine.Current;
             var classes = ClassLabels ?? throw new InvalidOperationException("ClassLabels has not been initialized.");
-            var shape = new[] { data.Rows, NumClasses };
-            var matches = engine.TensorEquals(
-                engine.TensorBroadcastTo(engine.Reshape(y.AsTensor(), new[] { data.Rows, 1 }), shape),
-                engine.TensorBroadcastTo(engine.Reshape(classes.AsTensor(), new[] { 1, NumClasses }), shape));
-            _denseClasses = engine.TensorArgMax(matches, 1).ToArray();
+            int numClasses = NumClasses;
+            for (int i = 0; i < data.Rows; i++)
+            {
+                T yi = y[i];
+                int cls = 0;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    if (NumOps.Equals(yi, classes[c]))
+                    {
+                        cls = c;
+                        break;
+                    }
+                }
+                _denseClasses[i] = cls;
+            }
         }
 
         try
@@ -118,6 +130,7 @@ public partial class DecisionTreeClassifier<T>
             _selectedFeatures = new int[0];
             _leftCounts = new int[0];
             _rightCounts = new int[0];
+            _nodeCounts = new int[0];
         }
     }
 
@@ -126,7 +139,8 @@ public partial class DecisionTreeClassifier<T>
         if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => BuildDenseNode(start, count, depth));
 
         BuildCancellation.ThrowIfRequested();
-        var counts = new int[NumClasses];
+        var counts = _nodeCounts;
+        Array.Clear(counts, 0, counts.Length);
         for (int r = start; r < start + count; r++)
             counts[_denseClasses[_denseRows[r]]]++;
 
@@ -211,7 +225,16 @@ public partial class DecisionTreeClassifier<T>
             probabilities[c] = Share(ScaledCountInParts(counts[c], shift), scaledTotal, inverseTotal, inverseTotalFloat);
 
         // The first class with the most rows, as numpy's argmax.
-        int predictedClass = Array.IndexOf(counts, counts.Max());
+        int predictedClass = 0;
+        int maxCount = counts[0];
+        for (int c = 1; c < counts.Length; c++)
+        {
+            if (counts[c] > maxCount)
+            {
+                maxCount = counts[c];
+                predictedClass = c;
+            }
+        }
 
         return new DecisionNode<T>
         {

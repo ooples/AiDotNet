@@ -13,6 +13,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// model the paper's main results use.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Ke et al. 2023 (HQ-SAM): authors' training recipe does not apply global gradient norm clipping")]
 public class SAMHQOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>

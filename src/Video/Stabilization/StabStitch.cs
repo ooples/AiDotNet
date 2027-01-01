@@ -93,6 +93,8 @@ public partial class StabStitch<T> : VideoStabilizationBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 
@@ -117,11 +119,13 @@ public partial class StabStitch<T> : VideoStabilizationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            // StabStitch stabilizes by warping and stitching frames into a full output frame of the
-            // same dimensions as the input (a synthesis-style result), so use the length-preserving
-            // conv encoder-decoder rather than the global 6-affine-param regressor.
-            Layers.AddRange(LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.MeshGridRows) * 3 + Math.Max(1, _options.MeshGridCols), 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w, numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumWarpBranches)));
         }
     }
 

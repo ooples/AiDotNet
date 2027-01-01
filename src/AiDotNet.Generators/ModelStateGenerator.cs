@@ -279,10 +279,7 @@ public class ModelStateGenerator : IIncrementalGenerator
             // the exact runtime layout.
             var classification = ParameterMemberSemanticModel.ClassifyWithRegistrations(
                 member, registrations);
-            // The annotation alone decides here. A parameter setter that also clears the cache names it inside the
-            // registration call, which makes the combined classification conflicting; the cache is still one that a
-            // restore has to refresh.
-            hasScratchState |= ParameterMemberSemanticModel.Classify(member).Kind == ParameterMemberSemanticModel.Kind.Scratch;
+            hasScratchState |= classification.Kind == ParameterMemberSemanticModel.Kind.Scratch;
 
             // The same double ownership on the registry-owning bases. ModelParameterGenerator registers
             // every parameter-source member (a layer, a sub-network, an encoder), and the base's payload
@@ -576,15 +573,8 @@ public class ModelStateGenerator : IIncrementalGenerator
                or "_declaredStateRegistered" or "_stateRegistered";
 
     /// <summary>Whether this hierarchy persists trainable storage outside declared model state.</summary>
-    /// <remarks>
-    /// A model wrapper has a parameter registry but its payload is the wrapped model's plus the declared state, so
-    /// the wrapper's own parameters are carried only when they are declared. Counting the registry as persistence
-    /// left them out: a reopened adapted meta-model answered with the parameters it was loaded into.
-    /// </remarks>
     private static bool PersistsParametersSeparately(INamedTypeSymbol type)
     {
-        if (InheritsFrom(type, "AiDotNet.Models.ModelWrapperBase<")) return false;
-
         for (var current = type; current is not null; current = current.BaseType)
         {
             if (current.GetMembers("RegisterGeneratedParameterComponents")

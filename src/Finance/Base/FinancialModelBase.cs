@@ -426,6 +426,21 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     #region Forecast Head
 
     /// <summary>
+    /// Whether two neighboring layers fit in a model that runs its convolutions through <see cref="CausalConv1D"/>, or
+    /// null when neither is a convolution. That method swaps the time and channel axes around the convolution, so the
+    /// channels have to agree: the first axis of a convolution's shape and the last one of every other layer's.
+    /// </summary>
+    private protected static bool? CausalChannelsAgree(ILayer<T> previous, ILayer<T> current)
+    {
+        if (previous is not Conv1DLayer<T> && current is not Conv1DLayer<T>) return null;
+        int given = Channels(previous, previous.GetOutputShape()), taken = Channels(current, current.GetInputShape());
+        return given <= 0 || taken <= 0 || given == taken;
+
+        // A layer that takes its size from the first input has no channel count yet.
+        static int Channels(ILayer<T> layer, int[] shape) => shape.Length == 0 ? 0 : layer is Conv1DLayer<T> ? shape[0] : shape[shape.Length - 1];
+    }
+
+    /// <summary>
     /// Runs a <see cref="Conv1DLayer{T}"/> (built with zero padding) as a causal convolution over a
     /// <c>[batch, steps, channels]</c> sequence and returns <c>[batch, steps, outChannels]</c>.
     /// </summary>
@@ -518,6 +533,8 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
 
     // 0 until the architecture has been checked against the model's own sizes; the check runs once.
     private int _architectureAgreementChecked;
+    [ThreadStatic]
+    private static bool s_inForecastPipeline;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -526,7 +543,20 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     public override Tensor<T> Predict(Tensor<T> input)
     {
         RequireArchitectureAgreesWithOptions();
-        return base.Predict(input);
+        if (s_inForecastPipeline)
+            return base.Predict(input);
+
+        s_inForecastPipeline = true;
+        try
+        {
+            var preparedInput = PrepareForecastInput(input);
+            var forecast = base.Predict(preparedInput);
+            return PostProcessForecast(input, forecast, null);
+        }
+        finally
+        {
+            s_inForecastPipeline = false;
+        }
     }
 
     /// <inheritdoc/>
@@ -618,7 +648,25 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
         // Every forecast passes this check, whichever model computes it: the models override ForecastCore, not
         // Forecast, so none can return without it (#2147).
         RequireArchitectureAgreesWithInput();
-        var forecast = ForecastCore(input, quantiles);
+        Tensor<T> forecast;
+        if (s_inForecastPipeline)
+        {
+            forecast = ForecastCore(input, quantiles);
+        }
+        else
+        {
+            s_inForecastPipeline = true;
+            try
+            {
+                var preparedInput = PrepareForecastInput(input);
+                forecast = ForecastCore(preparedInput, quantiles);
+                forecast = PostProcessForecast(input, forecast, quantiles);
+            }
+            finally
+            {
+                s_inForecastPipeline = false;
+            }
+        }
         // A point forecast is what the architecture's OutputSize describes. A quantile forecast lays Q values out per
         // series, so its last axis is series x Q and would be refused against a correct architecture; the check waits
         // for the first point forecast instead.
@@ -626,6 +674,10 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
             RequireArchitectureAgreesWithOutput(forecast);
         return forecast;
     }
+
+    private protected virtual Tensor<T> PrepareForecastInput(Tensor<T> input) => input;
+
+    private protected virtual Tensor<T> PostProcessForecast(Tensor<T> input, Tensor<T> forecast, double[]? quantiles) => forecast;
 
     /// <summary>
     /// Computes the forecast <see cref="Forecast"/> returns, after the architecture check. Models override this.

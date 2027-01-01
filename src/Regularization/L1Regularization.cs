@@ -220,7 +220,30 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             ref double g = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradSpan));
             ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vStrength = new System.Numerics.Vector<double>(strength);
+                var vNegStrength = new System.Numerics.Vector<double>(-strength);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vg = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref g, i)));
+                    var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref c, i)));
+                    var penalty = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vc, vZero),
+                        vStrength,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vc, vZero),
+                            vNegStrength,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref d, i)), vg + penalty);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 double cv = Unsafe.Add(ref c, i);
                 double penalty = cv > 0.0 ? strength : (cv < 0.0 ? -strength : 0.0);
@@ -233,7 +256,30 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             ref float g = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradSpan));
             ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vStrength = new System.Numerics.Vector<float>(s);
+                var vNegStrength = new System.Numerics.Vector<float>(-s);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vg = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref g, i)));
+                    var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref c, i)));
+                    var penalty = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vc, vZero),
+                        vStrength,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vc, vZero),
+                            vNegStrength,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref d, i)), vg + penalty);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 float cv = Unsafe.Add(ref c, i);
                 float penalty = cv > 0.0f ? s : (cv < 0.0f ? -s : 0.0f);
@@ -251,7 +297,33 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
         {
             ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vStrength = new System.Numerics.Vector<double>(strength);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref s, i)));
+                    var vAbs = System.Numerics.Vector.Abs(vv);
+                    var vMag = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vAbs, vStrength),
+                        vAbs - vStrength,
+                        vZero);
+                    var vRes = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vv, vZero),
+                        vMag,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vv, vZero),
+                            -vMag,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref d, i)), vRes);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 double v = Unsafe.Add(ref s, i);
                 double abs = Math.Abs(v);
@@ -264,7 +336,33 @@ public class L1Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             float st = (float)strength;
             ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vStrength = new System.Numerics.Vector<float>(st);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref s, i)));
+                    var vAbs = System.Numerics.Vector.Abs(vv);
+                    var vMag = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vAbs, vStrength),
+                        vAbs - vStrength,
+                        vZero);
+                    var vRes = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vv, vZero),
+                        vMag,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vv, vZero),
+                            -vMag,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref d, i)), vRes);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 float v = Unsafe.Add(ref s, i);
                 float abs = Math.Abs(v);

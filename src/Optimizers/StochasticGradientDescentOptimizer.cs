@@ -298,6 +298,9 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
     }
 
     /// <inheritdoc />
+    internal override bool HasRetainedOutputOutcomeReporting => true;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         // GPU-resident step; CPU fallback when not GPU-resident.
@@ -334,9 +337,87 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
                         (float)learningRate))
                     continue;
 
+                if (TryFusedHostSgdStep(param, grad, learningRate))
+                    continue;
+
                 var update = Engine.TensorMultiplyScalar(grad, CurrentLearningRate);
                 Engine.TensorSubtractInPlace(param, update);
             }
         }
+
+        ReportRetainedOutputUpdateAccepted();
+    }
+
+    /// <summary>
+    /// Zero-allocation, single-pass SIMD host SGD update (<c>param -= lr * grad</c>) for contiguous
+    /// <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostSgdStep(Tensor<T> param, Tensor<T> grad, double learningRate)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || !param.IsContiguous || !grad.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float lr = (float)learningRate;
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vLr = new System.Numerics.Vector<float>(lr);
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    (vp - vLr * vg).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                pA[pO + i] -= lr * gA[gO + i];
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vLr = new System.Numerics.Vector<double>(learningRate);
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    (vp - vLr * vg).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                pA[pO + i] -= learningRate * gA[gO + i];
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        return true;
     }
 }

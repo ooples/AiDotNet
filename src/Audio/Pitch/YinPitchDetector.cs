@@ -78,79 +78,83 @@ public class YinPitchDetector<T> : PitchDetectorBase<T>
         int tauMax = Math.Min(frame.Length / 2, (int)(SampleRate / MinPitch));
         int tauMin = Math.Max(2, (int)(SampleRate / MaxPitch));
 
-        // Step 1: Calculate difference function
-        var difference = ComputeDifference(frame, tauMax);
-
-        // Step 2: Cumulative mean normalized difference function
-        var cmndf = ComputeCmndf(difference);
-
-        // Step 3: Absolute threshold
-        int tau = FindBestTau(cmndf, tauMin, tauMax);
-
-        if (tau < 0)
+        var cmndf = System.Buffers.ArrayPool<double>.Shared.Rent(tauMax);
+        try
         {
-            // No pitch detected
-            return null;
+            // Step 1 & 2: Compute difference function with SIMD and normalize in-place to CMNDF
+            ComputeCmndfInPlace(frame, cmndf, tauMax);
+
+            // Step 3: Absolute threshold
+            int tau = FindBestTau(cmndf, tauMin, tauMax);
+
+            if (tau < 0)
+            {
+                // No pitch detected
+                return null;
+            }
+
+            // Step 4: Parabolic interpolation
+            double refinedTau = ParabolicInterpolation(cmndf, tau, tauMax);
+
+            // Calculate pitch and confidence
+            double pitch = SampleRate / refinedTau;
+            double confidence = 1.0 - cmndf[tau];
+
+            // Validate pitch is in range
+            if (pitch < MinPitch || pitch > MaxPitch)
+            {
+                return null;
+            }
+
+            return (pitch, confidence);
         }
-
-        // Step 4: Parabolic interpolation
-        double refinedTau = ParabolicInterpolation(cmndf, tau);
-
-        // Calculate pitch and confidence
-        double pitch = SampleRate / refinedTau;
-        double confidence = 1.0 - cmndf[tau];
-
-        // Validate pitch is in range
-        if (pitch < MinPitch || pitch > MaxPitch)
+        finally
         {
-            return null;
+            System.Buffers.ArrayPool<double>.Shared.Return(cmndf);
         }
-
-        return (pitch, confidence);
     }
 
     /// <summary>
-    /// Computes the difference function d(tau).
+    /// Computes the difference function d(tau) using SIMD and normalizes it in-place to CMNDF.
     /// d(tau) = sum((x[j] - x[j+tau])^2) for j = 0..W-1
+    /// d'(tau) = d(tau) / ((1/tau) * sum(d(j)) for j=1..tau) if tau > 0, else 1
     /// </summary>
-    private double[] ComputeDifference(double[] frame, int tauMax)
+    private static void ComputeCmndfInPlace(double[] frame, double[] cmndf, int tauMax)
     {
-        var diff = new double[tauMax];
         int W = Math.Min(frame.Length / 2, tauMax);
+        int vecWidth = System.Numerics.Vector<double>.Count;
+        int simdEnd = W - (W % vecWidth);
 
-        diff[0] = 1.0; // By definition
+        cmndf[0] = 1.0;
+        double runningSum = 0.0;
 
         for (int tau = 1; tau < tauMax; tau++)
         {
-            double sum = 0;
-            for (int j = 0; j < W; j++)
+            double sum = 0.0;
+            int j = 0;
+
+            if (vecWidth > 1 && simdEnd > 0)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                for (; j < simdEnd; j += vecWidth)
+                {
+                    var v0 = new System.Numerics.Vector<double>(frame, j);
+                    var v1 = new System.Numerics.Vector<double>(frame, j + tau);
+                    var delta = v0 - v1;
+                    vSum += delta * delta;
+                }
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+            }
+
+            for (; j < W; j++)
             {
                 double delta = frame[j] - frame[j + tau];
                 sum += delta * delta;
             }
-            diff[tau] = sum;
+
+            runningSum += sum;
+            cmndf[tau] = sum / (runningSum / tau);
         }
-
-        return diff;
-    }
-
-    /// <summary>
-    /// Computes the cumulative mean normalized difference function.
-    /// d'(tau) = d(tau) / ((1/tau) * sum(d(j)) for j=1..tau) if tau > 0, else 1
-    /// </summary>
-    private double[] ComputeCmndf(double[] difference)
-    {
-        var cmndf = new double[difference.Length];
-        cmndf[0] = 1.0;
-
-        double runningSum = 0;
-        for (int tau = 1; tau < difference.Length; tau++)
-        {
-            runningSum += difference[tau];
-            cmndf[tau] = difference[tau] / (runningSum / tau);
-        }
-
-        return cmndf;
     }
 
     /// <summary>
@@ -199,9 +203,9 @@ public class YinPitchDetector<T> : PitchDetectorBase<T>
     /// <summary>
     /// Applies parabolic interpolation for sub-sample accuracy.
     /// </summary>
-    private double ParabolicInterpolation(double[] data, int tau)
+    private double ParabolicInterpolation(double[] data, int tau, int length)
     {
-        if (tau <= 0 || tau >= data.Length - 1)
+        if (tau <= 0 || tau >= length - 1)
         {
             return tau;
         }

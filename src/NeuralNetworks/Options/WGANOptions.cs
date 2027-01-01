@@ -7,32 +7,28 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// Configuration options for the WGAN neural network.
 /// </summary>
 [PaperDefault(nameof(CriticIterations), 5, Source = "Arjovsky et al. 2017, Algorithm 1: default n_critic = 5")]
+[PaperDefault(nameof(InitialLearningRate), 0.00005, Source = "Arjovsky et al. 2017, Algorithm 1 uses the same RMSProp rate 0.00005 for both networks.")]
+[PaperDefault(nameof(WeightClipValue), 0.01, Source = "Arjovsky et al. 2017, Algorithm 1 clips critic weights to [-c,c] with c = 0.01.")]
+[PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Arjovsky et al. 2017, Algorithm 1 applies RMSProp to the gradients and clips only critic weights. Zero disables the optional gradient norm cap here.")]
 public class WGANOptions : GanOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="WGANOptions"/> class carrying
     /// this model's shipped defaults.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
     public WGANOptions()
     {
+        InitialLearningRate = 0.00005;
+        MaxGradNorm = 0.0;
         WeightClipValue = 0.01;
         CriticIterations = 5;
     }
 
 
     /// <summary>
-    /// Gets or sets the weight clip value.
+    /// Bounds the absolute value of every critic parameter after each critic update.
+    /// The generator weights are unrestricted. A positive <see cref="ModelHyperparameterOptions.MaxGradNorm"/>
+    /// independently limits the gradient norm of each network before its own update.
     /// </summary>
     public double WeightClipValue { get; set; }
 
@@ -46,5 +42,9 @@ public class WGANOptions : GanOptions
     {
         // These values come from the model's constructor arguments and architectures, not these options.
         ValidateCore(requireLatentSize: false, requireChannels: false);
+        if (double.IsNaN(WeightClipValue) || double.IsInfinity(WeightClipValue) || WeightClipValue <= 0)
+            throw new ArgumentOutOfRangeException(nameof(WeightClipValue), WeightClipValue, "Weight clip value must be finite and positive.");
+        if (CriticIterations <= 0)
+            throw new ArgumentOutOfRangeException(nameof(CriticIterations), CriticIterations, "Critic iterations must be positive.");
     }
 }

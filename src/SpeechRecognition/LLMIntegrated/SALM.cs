@@ -70,6 +70,8 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
     /// <inheritdoc />
     /// <remarks>The decoder's vocabulary.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    // Predict gives the decoder's scores of the first token only.
+    private protected override AxisRelation? OutputFrames => _network is null ? UnstatedFrames : AxisRelation.Fixed(1);
 
     private readonly SALMOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -117,11 +119,12 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for SALM.");
         var network = _network ?? throw new NotSupportedException("Transcription runs on the native network.");
         int[] tokens;
+        double confidence;
         using (new Tensors.Engines.Autodiff.NoGradScope<T>())
-            tokens = network.Greedy(network.Prompt(network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false), _options.Instruction), _options.MaxTextLength);
+            tokens = network.Greedy(network.Prompt(network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false), _options.Instruction), _options.MaxTextLength, out confidence);
         return new TranscriptionResult<T>
         {
-            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Length > 0 ? 1.0 : 0.0),
+            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -135,7 +138,8 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("SALM does not support streaming.");
 
-    // Megatron's tokenizer decodes when the vocabulary is Megatron's; otherwise each token is its vocabulary entry or code point.
+    // Megatron's tokenizer decodes when the vocabulary is Megatron's; otherwise each token is its vocabulary entry,
+    // or SentencePiece's unknown sign "⁇" without one.
     private string Text(SalmNetwork<T> network, int[] tokens)
     {
         if (network.UsesMegatronVocabulary) return network.Tokenizer.Decode(tokens).Trim();
@@ -144,7 +148,7 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
         foreach (int t in tokens)
         {
             if (vocabulary is not null && t < vocabulary.Length) sb.Append(vocabulary[t]);
-            else if (t <= 0x10FFFF && (t < 0xD800 || t > 0xDFFF)) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }
@@ -163,11 +167,13 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
         {
             SampleRate = o.SampleRate, NumMels = o.NumMels, EncoderDim = o.EncoderDim, NumEncoderLayers = o.NumEncoderLayers,
             NumAttentionHeads = o.NumAttentionHeads, FeedForwardMultiplier = o.FeedForwardMultiplier, ConvKernel = o.ConvKernel,
+            RelativePositions = true, DropoutRate = o.DropoutRate,
             Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = o.SubsamplingChannels, VocabSize = 1,
         }, new ConformerAsrConfiguration
         {
             SampleRate = o.SampleRate, EncoderDim = o.AdapterDim, NumEncoderLayers = o.NumAdapterLayers, NumAttentionHeads = o.NumAdapterHeads,
-            FeedForwardMultiplier = o.FeedForwardMultiplier, ConvKernel = o.ConvKernel, Subsampling = ConformerAsrSubsampling.DepthwiseStriding4x,
+            FeedForwardMultiplier = o.FeedForwardMultiplier, ConvKernel = o.ConvKernel, RelativePositions = true, DropoutRate = o.DropoutRate,
+            Subsampling = ConformerAsrSubsampling.DepthwiseStriding4x,
             SubsamplingChannels = o.SubsamplingChannels, VocabSize = 1,
         }, new LlamaConfiguration
         {

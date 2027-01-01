@@ -19,10 +19,8 @@ public class ParakeetTDTOptions : ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public ParakeetTDTOptions(ParakeetTDTOptions other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;
@@ -31,7 +29,7 @@ public class ParakeetTDTOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         PredictionDim = other.PredictionDim;
         PredictionLayers = other.PredictionLayers;
         JointDim = other.JointDim;
@@ -41,7 +39,7 @@ public class ParakeetTDTOptions : ModelOptions
         FrequencyMaskWidth = other.FrequencyMaskWidth;
         TimeMasks = other.TimeMasks;
         TimeMaskRatio = other.TimeMaskRatio;
-        VocabSize = other.VocabSize;
+        _vocabSize = other._vocabSize;
         Vocabulary = (string[])other.Vocabulary.Clone();
         Language = other.Language;
         ModelPath = other.ModelPath;
@@ -72,9 +70,9 @@ public class ParakeetTDTOptions : ModelOptions
     /// <summary>Depthwise convolution kernel (Fast Conformer, section 3.1: 9).</summary>
     public int ConvKernel { get; set; } = 9;
 
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for the paper's relative
-    /// sinusoidal encoding (section 2.1).</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>LSTM units of the prediction network (section 3.1: a single-layer LSTM of 640 units for Conformer M and L,
     /// 320 for S).</summary>
@@ -104,10 +102,18 @@ public class ParakeetTDTOptions : ModelOptions
     /// <summary>Largest time mask as a fraction of the utterance (section 3.1: pS = 0.05).</summary>
     public double TimeMaskRatio { get; set; } = 0.05;
 
-    /// <summary>Output vocabulary size, blank (token 0) included (Parakeet: 1024 SentencePiece tokens).</summary>
-    public int VocabSize { get; set; } = 1024;
+    /// <summary>Output vocabulary size, blank (token 0) included. Parakeet has 1,024 SentencePiece tokens.</summary>
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
 
-    /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets
+    private int? _vocabSize;
+
+    /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets
     /// decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
 
@@ -123,7 +129,7 @@ public class ParakeetTDTOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         Decoder = ConformerAsrDecoder.TokenAndDuration, PredictionDim = PredictionDim, PredictionLayers = PredictionLayers, JointDim = JointDim,
         Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = SubsamplingChannels, Durations = Durations, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,

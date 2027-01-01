@@ -168,6 +168,54 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// <returns>A diagonal matrix containing the derivatives for each input element.</returns>
     public override Matrix<T> Derivative(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var jacobian = new Matrix<T>(n, n);
+            var inSpan = input.AsSpan();
+            var cells = jacobian.AsWritableSpan();
+            int stride = n + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    if (double.IsInfinity(x))
+                    {
+                        Unsafe.Add(ref outRef, i * stride) = x > 0.0 ? 1.0 : 0.0;
+                    }
+                    else
+                    {
+                        double s = 1.0 / (1.0 + Math.Exp(-x));
+                        Unsafe.Add(ref outRef, i * stride) = s + x * (s * (1.0 - s));
+                    }
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    float xF = Unsafe.Add(ref inRef, i);
+                    if (float.IsInfinity(xF))
+                    {
+                        Unsafe.Add(ref outRef, i * stride) = xF > 0.0f ? 1.0f : 0.0f;
+                    }
+                    else
+                    {
+                        double x = xF;
+                        double s = 1.0 / (1.0 + Math.Exp(-x));
+                        Unsafe.Add(ref outRef, i * stride) = (float)(s + x * (s * (1.0 - s)));
+                    }
+                }
+            }
+
+            return jacobian;
+        }
+
         // Diagonal elements are the derivative at each point; off-diagonal elements are zero for
         // element-wise activation functions
         return ElementwiseJacobian(input);
@@ -217,7 +265,7 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))

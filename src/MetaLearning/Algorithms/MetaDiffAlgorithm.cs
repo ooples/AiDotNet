@@ -217,9 +217,23 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         // Compute task conditioning from support set
         var taskCondition = ComputeTaskCondition(baseParams, task);
 
-        // Run full denoising inference
+        // Run full denoising inference to produce the task-conditioned parameter initialization,
+        // then refine on the support set for AdaptationSteps so unseen episodes adapt to their labels.
         var denoisedDelta = RunDenoisingInference(taskCondition, _algoOptions.SamplingSteps);
         var adaptedParams = ApplyCompressedDelta(baseParams, denoisedDelta);
+        try
+        {
+            for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
+            {
+                ParamModel.SetParameters(adaptedParams);
+                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+                adaptedParams = ApplyInnerGradients(adaptedParams, grad, _algoOptions.InnerLearningRate, step == 0);
+            }
+        }
+        finally
+        {
+            ParamModel.SetParameters(baseParams);
+        }
 
         return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams);
     }
@@ -365,16 +379,24 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return wt;
     }
 
+    /// <summary>Per-element trust-region cap applied to compressed parameter deltas during sampling and adaptation.</summary>
+    private const double MaxCompressedDelta = 0.1;
+
     /// <summary>
-    /// theta + delta_i over [i * stride, (i + 1) * stride) for each compressed entry; the tail beyond
+    /// Broadcasts the compressed delta over the parameter vector:
+    /// theta + clamp(delta_i, -1, 1) over [i * stride, (i + 1) * stride) for each compressed entry; the tail beyond
     /// compressedDim * stride is unchanged.
     /// </summary>
     private Vector<T> ApplyCompressedDelta(Vector<T> baseParams, Vector<T> compressedDelta)
     {
         int stride = Math.Max(1, _paramDim / _compressedDim);
         int covered = _compressedDim * stride;
-        var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
+        var bounded = Engine.TensorClamp(
             Tensor<T>.FromVector(compressedDelta.GetSubVector(0, _compressedDim), new[] { _compressedDim, 1 }),
+            NumOps.FromDouble(-MaxCompressedDelta),
+            NumOps.FromDouble(MaxCompressedDelta));
+        var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
+            bounded,
             new[] { _compressedDim, stride }), new[] { covered }).ToVector();
         if (covered < _paramDim)
             expanded = Vector<T>.Concatenate(expanded, new Vector<T>(_paramDim - covered));

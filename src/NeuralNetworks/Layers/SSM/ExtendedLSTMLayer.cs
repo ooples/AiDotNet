@@ -138,8 +138,10 @@ public partial class ExtendedLSTMLayer<T> : LayerBase<T>, IShapeContract
     // the layer output unit-scale without introducing extra trainable parameters
     // (which would change the serialized parameter layout).
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Lazily initialized output layer-normalization scale parameter")]
     private Tensor<T>? _outputNormGamma;
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Lazily initialized output layer-normalization shift parameter")]
     private Tensor<T>? _outputNormBeta;
 
     // Gradients

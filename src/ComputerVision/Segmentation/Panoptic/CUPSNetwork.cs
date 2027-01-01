@@ -255,8 +255,9 @@ internal sealed class CUPSNetwork<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>
-    /// Parameters of the cascade instance head (<see cref="CascadeMaskRCNNHead{T}"/>): the RPN (shared 3x3 conv, two
-    /// objectness logits and four deltas for each of three anchors), three stages of two FCs with a classifier over
+    /// Parameters of the cascade instance head (<see cref="CascadeMaskRCNNHead{T}"/>): the RPN (shared 3x3 conv, one
+    /// sigmoid objectness logit and four deltas for each of three anchors, matching detectron2 StandardRPNHead),
+    /// three stages of two FCs with a classifier over
     /// the K classes and the background and a class-agnostic box regressor, and the four-conv mask head with its
     /// deconvolution and per-class predictor.
     /// </summary>
@@ -264,7 +265,7 @@ internal sealed class CUPSNetwork<T> : ILayerAliasOwner<T>
     {
         const int anchors = 3, roi = 7, maskWidth = 256;
         long ch = c.FpnChannels, fc = c.BoxHeadDimension, k = c.Classes;
-        long rpn = 9 * ch * ch + ch + ch * 2 * anchors + 2 * anchors + ch * 4 * anchors + 4 * anchors;
+        long rpn = 9 * ch * ch + ch + ch * anchors + anchors + ch * 4 * anchors + 4 * anchors;
         long stage = (roi * roi * ch * fc + fc) + (fc * fc + fc) + (fc * (k + 1) + k + 1) + (fc * 4 + 4);
         long mask = 9 * ch * maskWidth + maskWidth + 3 * (9L * maskWidth * maskWidth + maskWidth)
             + (4L * maskWidth * maskWidth + maskWidth) + (maskWidth * k + k);

@@ -1,3 +1,6 @@
+using System;
+using System.Threading.Tasks;
+using Xunit;
 using AiDotNet.Models.Options;
 using AiDotNet.Interfaces;
 using AiDotNet.Classification.Boosting;
@@ -30,4 +33,31 @@ public class DARTClassifierTests : ClassificationModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new DARTClassifier<double>();
+
+    [Fact(Timeout = 120000)]
+    public async Task Predict_WrongFeatureCount_ThrowsArgumentException()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(new double[,]
+        {
+            { 1.0, 1.1 }, { 1.2, 0.9 }, { 0.8, 1.0 },
+            { 5.0, 5.1 }, { 5.2, 4.9 }, { 4.8, 5.0 }
+        });
+        var y = new Vector<double>(new double[] { 0, 0, 0, 1, 1, 1 });
+
+        var model = new DARTClassifier<double>(new DARTClassifierOptions<double>
+        {
+            NumberOfIterations = 10,
+            Seed = 42,
+        });
+        model.Train(x, y);
+
+        var fewerCols = new Matrix<double>(2, 1);
+        var extraCols = new Matrix<double>(2, 3);
+
+        Assert.Throws<ArgumentException>(() => model.Predict(fewerCols));
+        Assert.Throws<ArgumentException>(() => model.Predict(extraCols));
+        Assert.Throws<ArgumentException>(() => model.PredictProbabilities(fewerCols));
+        Assert.Throws<ArgumentException>(() => model.PredictProbabilities(extraCols));
+    }
 }

@@ -5326,13 +5326,14 @@ public static partial class LayerHelper<T>
         var alpha = configuration.Alpha;
 
         // Initial convolution: 3x3, stride 2
-        int firstConvChannels = MakeScaledChannels(32, alpha);
+        int firstConvChannels = MakeDivisibleChannels(32, alpha);
         yield return new ConvolutionalLayer<T>(
             outputDepth: firstConvChannels,
             kernelSize: 3,
             stride: 2,
             padding: 1,
-            activationFunction: new IdentityActivation<T>());
+            activationFunction: new IdentityActivation<T>(),
+            biasMode: BiasMode.Never);
 
         currentHeight = (currentHeight + 2 * 1 - 3) / 2 + 1;
         currentWidth = (currentWidth + 2 * 1 - 3) / 2 + 1;
@@ -5358,7 +5359,7 @@ public static partial class LayerHelper<T>
         // Add inverted residual blocks
         foreach (var (expansion, outChannels, numBlocks, stride) in blockConfigs)
         {
-            int scaledOutChannels = MakeScaledChannels(outChannels, alpha);
+            int scaledOutChannels = MakeDivisibleChannels(outChannels, alpha);
 
             // First block in each stage may have stride > 1
             yield return new InvertedResidualBlock<T>(
@@ -5366,7 +5367,10 @@ public static partial class LayerHelper<T>
                 expansionRatio: expansion,
                 stride: stride,
                 useSE: false,
-                activationFunction: new ReLU6Activation<T>());
+                activationFunction: new ReLU6Activation<T>())
+            {
+                Reference = InvertedResidualReference.MobileNetV2
+            };
 
             // Update dimensions after first block
             currentHeight = (currentHeight + stride - 1) / stride;
@@ -5381,7 +5385,10 @@ public static partial class LayerHelper<T>
                     expansionRatio: expansion,
                     stride: 1,
                     useSE: false,
-                    activationFunction: new ReLU6Activation<T>());
+                    activationFunction: new ReLU6Activation<T>())
+                {
+                    Reference = InvertedResidualReference.MobileNetV2
+                };
             }
         }
 
@@ -5399,7 +5406,8 @@ public static partial class LayerHelper<T>
             kernelSize: 1,
             stride: 1,
             padding: 0,
-            activationFunction: new IdentityActivation<T>());
+            activationFunction: new IdentityActivation<T>(),
+            biasMode: BiasMode.Never);
 
         yield return new BatchNormalizationLayer<T>();
         yield return new ActivationLayer<T>(activationFunction: new ReLU6Activation<T>());
@@ -5409,6 +5417,8 @@ public static partial class LayerHelper<T>
 
         // Flatten
         yield return new FlattenLayer<T>();
+
+        yield return new DropoutLayer<T>(configuration.DropoutRate);
 
         // Classification head — outputs raw logits. Pair with CrossEntropyWithLogitsLoss<T>
         // (multi-class) or BinaryCrossEntropyWithLogitsLoss<T> (binary).
@@ -5446,26 +5456,27 @@ public static partial class LayerHelper<T>
         // For small inputs (<=64), use stride 1 to preserve spatial resolution.
         bool smallInput = currentHeight <= 64 && currentWidth <= 64;
         int stemStride = smallInput ? 1 : 2;
-        int firstConvChannels = MakeScaledChannels(16, alpha);
+        int firstConvChannels = MakeDivisibleChannels(16, alpha);
         yield return new ConvolutionalLayer<T>(
             outputDepth: firstConvChannels,
             kernelSize: 3,
             stride: stemStride,
             padding: 1,
-            activationFunction: new IdentityActivation<T>());
+            activationFunction: new IdentityActivation<T>(),
+            biasMode: BiasMode.Never);
 
         currentHeight = (currentHeight + 2 * 1 - 3) / stemStride + 1;
         currentWidth = (currentWidth + 2 * 1 - 3) / stemStride + 1;
 
-        yield return new BatchNormalizationLayer<T>();
+        yield return new BatchNormalizationLayer<T>(epsilon: MobileNetV3NormEpsilon, momentum: MobileNetV3NormMomentum);
         yield return new ActivationLayer<T>(activationFunction: new HardSwishActivation<T>());
 
         int currentChannels = firstConvChannels;
 
         // Get block configurations based on variant
         var blockConfigs = isLarge
-            ? GetMobileNetV3LargeBlocks(alpha)
-            : GetMobileNetV3SmallBlocks(alpha);
+            ? ScaleMobileNetV3Blocks(GetMobileNetV3LargeBlocks(1.0), alpha)
+            : ScaleMobileNetV3Blocks(GetMobileNetV3SmallBlocks(), alpha);
 
         // Add inverted residual blocks
         foreach (var block in blockConfigs)
@@ -5477,7 +5488,10 @@ public static partial class LayerHelper<T>
                 seRatio: 4,
                 activationFunction: block.useHardSwish ? new HardSwishActivation<T>() : new ReLUActivation<T>(),
                 kernelSize: block.kernelSize,
-                expandedChannels: block.expandedChannels);
+                expandedChannels: block.expandedChannels)
+            {
+                Reference = InvertedResidualReference.MobileNetV3
+            };
 
             // Update dimensions after block
             currentHeight = (currentHeight + block.stride - 1) / block.stride;
@@ -5486,15 +5500,16 @@ public static partial class LayerHelper<T>
         }
 
         // Final convolution layers
-        int penultimateChannels = isLarge ? MakeScaledChannels(960, alpha) : MakeScaledChannels(576, alpha);
+        int penultimateChannels = 6 * MakeDivisibleChannels(isLarge ? 160 : 96, alpha);
         yield return new ConvolutionalLayer<T>(
             outputDepth: penultimateChannels,
             kernelSize: 1,
             stride: 1,
             padding: 0,
-            activationFunction: new IdentityActivation<T>());
+            activationFunction: new IdentityActivation<T>(),
+            biasMode: BiasMode.Never);
 
-        yield return new BatchNormalizationLayer<T>();
+        yield return new BatchNormalizationLayer<T>(epsilon: MobileNetV3NormEpsilon, momentum: MobileNetV3NormMomentum);
         yield return new ActivationLayer<T>(activationFunction: new HardSwishActivation<T>());
 
         // Global average pooling
@@ -5513,6 +5528,8 @@ public static partial class LayerHelper<T>
 
         // Flatten
         yield return new FlattenLayer<T>();
+
+        yield return new DropoutLayer<T>(configuration.DropoutRate);
 
         // Classification head — outputs raw logits. Pair with CrossEntropyWithLogitsLoss<T>
         // (multi-class) or BinaryCrossEntropyWithLogitsLoss<T> (binary).
@@ -5551,25 +5568,59 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Gets MobileNetV3-Small block configurations.
     /// </summary>
-    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3SmallBlocks(double alpha)
+    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3SmallBlocks()
     {
         // MobileNetV3-Small, Howard et al. 2019 Table 2 (torchvision mobilenet_v3_small's InvertedResidualConfig):
         // out, exp size, kernel, stride, SE, hard-swish. Blocks 4-11 use 5x5 depthwise kernels.
-        int S(int channels) => MakeScaledChannels(channels, alpha);
         return new[]
         {
-            (S(16), S(16), 3, 2, true, false),
-            (S(24), S(72), 3, 2, false, false),
-            (S(24), S(88), 3, 1, false, false),
-            (S(40), S(96), 5, 2, true, true),
-            (S(40), S(240), 5, 1, true, true),
-            (S(40), S(240), 5, 1, true, true),
-            (S(48), S(120), 5, 1, true, true),
-            (S(48), S(144), 5, 1, true, true),
-            (S(96), S(288), 5, 2, true, true),
-            (S(96), S(576), 5, 1, true, true),
-            (S(96), S(576), 5, 1, true, true)
+            (16, 16, 3, 2, true, false),
+            (24, 72, 3, 2, false, false),
+            (24, 88, 3, 1, false, false),
+            (40, 96, 5, 2, true, true),
+            (40, 240, 5, 1, true, true),
+            (40, 240, 5, 1, true, true),
+            (48, 120, 5, 1, true, true),
+            (48, 144, 5, 1, true, true),
+            (96, 288, 5, 2, true, true),
+            (96, 576, 5, 1, true, true),
+            (96, 576, 5, 1, true, true)
         };
+    }
+
+    /// <summary>
+    /// The blocks at another width. An expansion is its published multiple of the block's scaled input, as in the authors'
+    /// code; that gives the paper's 4.0M parameters for Large at 0.75, where scaling the expansion itself does not.
+    /// </summary>
+    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> ScaleMobileNetV3Blocks(
+        IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> blocks, double alpha)
+    {
+        int inputs = 16;
+        foreach (var block in blocks)
+        {
+            int scaledInputs = MakeDivisibleChannels(inputs, alpha);
+            yield return (MakeDivisibleChannels(block.outChannels, alpha),
+                MakeDivisibleChannels(scaledInputs * (double)block.expandedChannels / inputs, 1.0),
+                block.kernelSize, block.stride, block.useSE, block.useHardSwish);
+            inputs = block.outChannels;
+        }
+    }
+
+    // Howard et al. 2019, Sec. 6: "batch-normalization layers with average decay of 0.99". The epsilon is the one of the
+    // authors' code (tensorflow/models, slim/nets/mobilenet) and torchvision, which the paper does not state.
+    internal const double MobileNetV3NormEpsilon = 1e-3;
+    internal const double MobileNetV3NormMomentum = 0.99;
+
+    /// <summary>
+    /// The width of a MobileNet layer: <paramref name="channels"/> times the width multiplier, rounded to a multiple of 8
+    /// and one step up when the rounding would take off more than 10% (<c>_make_divisible</c> in the authors' code and in
+    /// torchvision).
+    /// </summary>
+    internal static int MakeDivisibleChannels(double channels, double widthMultiplier)
+    {
+        double scaled = channels * widthMultiplier;
+        int rounded = Math.Max(8, (int)(scaled + 4) / 8 * 8);
+        return rounded < 0.9 * scaled ? rounded + 8 : rounded;
     }
 
     /// <summary>
@@ -7644,7 +7695,8 @@ public static partial class LayerHelper<T>
         // neither match the target frame (shape-mismatch in the loss) nor train stably. Restoring
         // the decoder makes the backbone produce a full-resolution frame and train without the
         // divergence the truncated stack caused.
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
+        const double negativeSlope = 0.1;
+        var relu = new LeakyReLUActivation<T>(negativeSlope) as IActivationFunction<T>;
 
         // --- Encoder: downsample 8x, 2C -> 32 -> 64 -> 96 ---
         yield return new ConvolutionalLayer<T>(32, 3, 1, 1, relu);
@@ -10720,8 +10772,12 @@ public static partial class LayerHelper<T>
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
 
-        // Patch embedding
-        yield return new ConvolutionalLayer<T>(hiddenDim, 16, 16, 0);
+        // Dessurt's ViT-style patch embedding: non-overlapping 16x16 patches projected to hiddenDim and
+        // flattened into a [batch, patches, hiddenDim] token sequence before LayerNorm, positional embedding,
+        // and self-attention. A plain ConvolutionalLayer leaves the tensor channel-first as
+        // [batch, hiddenDim, patchRows, patchColumns], causing LayerNormalizationLayer (gamma [hiddenDim])
+        // to mismatch the last spatial axis (patchColumns) during forward/training.
+        yield return new PatchEmbeddingLayer<T>(16, hiddenDim);
         yield return new LayerNormalizationLayer<T>();
 
         // Dessurt's encoder had NO positional signal at all: _encoderPositionEmbeddings
@@ -11127,9 +11183,15 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(textDim, reluActivation);
         yield return new DenseLayer<T>(textDim, reluActivation);
 
-        // Graph reasoning module
+        // Multimodal context block (Zhang et al. 2020, Sec. 3.2): project into graphDim,
+        // then run multi-head self-attention + residual FFN across all fused visual and text nodes
+        // so text node scores attend to visual context (and vice versa).
         yield return new DenseLayer<T>(graphDim, reluActivation);
-        yield return new DenseLayer<T>(graphDim, reluActivation);
+        int numHeads = graphDim >= 8 && graphDim % 8 == 0 ? 8
+            : graphDim >= 4 && graphDim % 4 == 0 ? 4
+            : graphDim >= 2 && graphDim % 2 == 0 ? 2
+            : 1;
+        yield return new TransformerEncoderBlock<T>(graphDim, numHeads, graphDim * 2, dropoutRate: 0.0);
 
         // Multi-task extraction heads
         yield return new DenseLayer<T>(numEntityTypes, identityActivation);
@@ -14690,6 +14752,13 @@ public static partial class LayerHelper<T>
         int numLayers = 4,
         double dropout = 0.1,
         int convKernelSize = 4)
+        => CreateDefaultMambaLayers(architecture, contextLength, forecastHorizon, numFeatures,
+            modelDim, stateDim, expandFactor, numLayers, dropout, convKernelSize, 0);
+
+    internal static IEnumerable<ILayer<T>> CreateDefaultMambaLayers(
+        NeuralNetworkArchitecture<T> architecture, int contextLength, int forecastHorizon, int numFeatures,
+        int modelDim, int stateDim, int expandFactor, int numLayers, double dropout, int convKernelSize,
+        double selectionNormEpsilon)
     {
         // === Input Embedding ===
         // Projects each timestep from numFeatures to modelDim.
@@ -14710,7 +14779,8 @@ public static partial class LayerHelper<T>
                 modelDimension: modelDim,
                 stateDimension: stateDim,
                 expandFactor: expandFactor,
-                convKernelSize: convKernelSize);
+                convKernelSize: convKernelSize,
+                selectionNormEpsilon: selectionNormEpsilon);
         }
 
         // === Output Projection ===
@@ -16900,25 +16970,25 @@ public static partial class LayerHelper<T>
     {
         // --- Feature extractor: observable market data -> latent stock features e ---
         // Span consumed by FactorVAE<T> as FeatureExtractorLayerCount.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new BatchNormalizationLayer<T>();
+        yield return new FullyConnectedLayer<T>(numFeatures, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new BatchNormalizationLayer<T>(hiddenDimension);
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new BatchNormalizationLayer<T>();
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new BatchNormalizationLayer<T>(hiddenDimension);
 
         // --- Factor PREDICTOR (the prior p(z | x)): features only, no future returns ---
         // This is the head used at prediction time, when the future is unknown. Emits mean and
         // log-variance over the factors, so it must be LINEAR: log-variance is signed (negative for
         // sub-unit variance) and the mean is unbounded. DenseLayer(n, null) falls back to ReLU, which
         // would clip both to >= 0 and corrupt the distribution — hence the explicit IdentityActivation.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
 
         // --- Factor ENCODER (the posterior q(z | y, x)): features CONCATENATED with future returns ---
         // Training-only: it is allowed to see the realized returns, which is what lets it identify the
         // factors that actually explained them. The KL term then pulls the prior towards this.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension + numAssets, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
 
         // --- Factor DECODER: the paper's LINEAR factor structure, y = alpha + beta * z (eq 18-19) ---
         // Not an MLP over [factors, features]. This is the "dynamic factor model" half of the paper:
@@ -16932,13 +17002,13 @@ public static partial class LayerHelper<T>
         // signed, and DenseLayer(n, null) would fall back to ReLU and clip them.
         //
         // Alpha head (FactorVAEAlphaLayerCount layers): features -> per-stock idiosyncratic return.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new IdentityActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, numAssets, (IActivationFunction<T>)new IdentityActivation<T>());
 
         // Beta head (FactorVAEBetaLayerCount layers): features -> numAssets x numFactors exposures,
         // emitted flat and reshaped by the model.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension,
             numAssets * numFactors, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
@@ -17954,23 +18024,23 @@ public static partial class LayerHelper<T>
         int sequenceLength = 756,
         double dropoutRate = 0.1)
     {
-        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): batch
-        // normalisation, a ReLU feed-forward network and dropout; then normalisation, dropout and the second
-        // feed-forward network that emits each firm's score. Firms interact only through the GAT layer's attention
-        // over their TMFG neighbours. The shared cross-asset attention trunk used here before attended over every
-        // asset with no residual path, so it averaged all the firms' tokens into nearly one vector (the
-        // across-asset variance fell from ~40% to ~0.01%): the shared ReLU head then gave every firm the same sign,
-        // all zero or all positive, so the allocation could neither exclude a firm nor read the graph attention.
-        yield return new BatchNormalizationLayer<T>();
+        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): normalisation,
+        // a ReLU feed-forward network and dropout; then normalisation, dropout and the second feed-forward network that
+        // emits each firm's score. LayerNormalization normalises each firm across its feature channels rather than
+        // across the firm axis, avoiding small-universe batch-statistic collapse and train/eval drift while remaining
+        // strictly permutation-equivariant across assets. Firms interact only through the GAT layer's attention over
+        // their TMFG neighbours.
+        if (hiddenDimension > 1)
+            yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-        yield return new BatchNormalizationLayer<T>();
+        if (hiddenDimension > 1)
+            yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-
-        // Non-negative scores with exact zeros, which the sum-normalizing allocation layer turns into
-        // a sparse, long-only, fully invested portfolio.
-        // One score per asset token, with weights shared across assets (#3004).
-        yield return new DenseLayer<T>(1, (IActivationFunction<T>)new ReLUActivation<T>());
+        // Linear score head: ForecastNative applies ReLU so inference emits non-negative scores with exact zeros
+        // (for the sum-normalizing Importance Layer), while SharpeTrainingLoss uses a smooth softplus surrogate so
+        // small asset universes never suffer dead-ReLU gradient collapse.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -21051,7 +21121,7 @@ public static partial class LayerHelper<T>
         var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
 
         // Mel projection
-        yield return new DenseLayer<T>(hiddenDim, geluActivation);
+        yield return new FullyConnectedLayer<T>(numMels, hiddenDim, geluActivation);
         yield return new LayerNormalizationLayer<T>();
 
         // Self-similarity Transformer encoder
@@ -21753,46 +21823,6 @@ public static partial class LayerHelper<T>
             }
 
             prevDim = dim;
-        }
-
-        // CTC output projection
-        yield return new FullyConnectedLayer<T>(vocabSize, (IActivationFunction<T>?)null);
-    }
-
-    /// <summary>Creates default layers for Fast Conformer (8x downsampled Conformer).</summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultFastConformerLayers(
-        int encoderDim = 512, int numLayers = 17,
-        int numHeads = 8, int feedForwardDim = 2048,
-        int convKernelSize = 9, int downsampleFactor = 8,
-        int numMels = 80, int vocabSize = 5000,
-        double dropoutRate = 0.1)
-    {
-        var geluActivation = (IActivationFunction<T>)new GELUActivation<T>();
-
-        // 8x depthwise-separable convolution downsampling front-end
-        yield return new FullyConnectedLayer<T>(encoderDim / 2, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        yield return new FullyConnectedLayer<T>(encoderDim, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Conformer encoder layers (macaron-style: FF / Attention / Conv / FF)
-        for (int i = 0; i < numLayers; i++)
-        {
-            // First half-step feed-forward
-            yield return new FullyConnectedLayer<T>(feedForwardDim, geluActivation);
-            yield return new FullyConnectedLayer<T>(encoderDim, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            // Multi-head self-attention
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (encoderDim) / (numHeads));
-            yield return new LayerNormalizationLayer<T>();
-
-            // Second half-step feed-forward
-            yield return new FullyConnectedLayer<T>(feedForwardDim, geluActivation);
-            yield return new FullyConnectedLayer<T>(encoderDim, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
         // CTC output projection
@@ -27849,7 +27879,7 @@ public static partial class LayerHelper<T>
         yield return new SpyNetLayer<T>(numLevels: numLevels);
 
         // Feature extraction
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures, 3, null);
 
         // Residual blocks. residualScale is the BasicVSR++ paper default (0.2);
         // callers tuning the architecture can override to balance gradient
@@ -27870,8 +27900,8 @@ public static partial class LayerHelper<T>
             yield return new DeformableConvolutionalLayer<T>(
                 outputChannels: numFeatures,
                 kernelSize: 3, padding: 1, deformGroups: deformGroups);
-            yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
-            yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
+            yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures, 3, null);
+            yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures, 3, null);
         }
 
         // Upsampler (mmagic BasicVSRPlusPlus.upsample, Chan et al. 2022): upconv1 (mid -> 4 mid) and upconv2
@@ -27881,16 +27911,16 @@ public static partial class LayerHelper<T>
         const int hrChannels = 64;
         if (scaleFactor == 4)
         {
-            yield return new ConvolutionalLayer<T>(numFeatures * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+            yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures * 4, 3, new LeakyReLUActivation<T>(0.1));
             yield return new PixelShuffleLayer<T>(2);
         }
 
-        yield return new ConvolutionalLayer<T>(hrChannels * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(hrChannels * 4, 3, new LeakyReLUActivation<T>(0.1));
         yield return new PixelShuffleLayer<T>(2);
-        yield return new ConvolutionalLayer<T>(hrChannels, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(hrChannels, 3, new LeakyReLUActivation<T>(0.1));
 
         // conv_last
-        yield return new ConvolutionalLayer<T>(channels, 3, 1, 1);
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(channels, 3, null);
     }
 
     /// <summary>
@@ -28022,6 +28052,16 @@ public static partial class LayerHelper<T>
         int mlpDim = 3072,
         int numClasses = 1000)
     {
+        return CreateVisionTransformerLayers(patchSize, hiddenDim, numLayers, numHeads, mlpDim, numClasses, dropoutRate: 0.0);
+    }
+
+    /// <summary>The Vision Transformer's layers with dropout (Dosovitskiy et al. 2021, Appendix B.1).</summary>
+    internal static IEnumerable<ILayer<T>> CreateVisionTransformerLayers(
+        int patchSize, int hiddenDim, int numLayers, int numHeads, int mlpDim, int numClasses, double dropoutRate)
+    {
+        // The ε of the authors' code and of torchvision; the paper does not state one.
+        const double normEpsilon = 1e-6;
+
         // Patch embedding layer
         yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
 
@@ -28030,13 +28070,16 @@ public static partial class LayerHelper<T>
         // ViT far behind the reference at equal steps.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderBlock<T>(hiddenDim, numHeads, mlpDim,
-                ffnActivation: new GELUActivation<T>(), normPlacement: TransformerNormPlacement.PreNorm);
+            var block = new TransformerEncoderBlock<T>(hiddenDim, numHeads, mlpDim, dropoutRate,
+                new ExactGELUActivation<T>(), TransformerNormPlacement.PreNorm, normEpsilon) { DropsHiddenUnits = true };
+            // The projections have biases. One on the keys would cancel in the softmax, so the layer has none.
+            ((MultiHeadAttentionLayer<T>)block.AttentionLayer).ConfigureProjectionBiases(query: true, value: true);
+            yield return block;
         }
 
         // y = LN(z_L^0) (paper eq. 4): the final LayerNorm before the head. Applied to every token; the CLS slice
         // that follows reads the same normalized z_L^0.
-        yield return new LayerNormalizationLayer<T>(hiddenDim);
+        yield return new LayerNormalizationLayer<T>(hiddenDim, normEpsilon);
 
         // Classification head: a linear layer emitting logits (the paper's MLP head at fine-tuning). The softmax
         // belongs to the loss during training and to Predict at inference; a softmax here made a logits loss train
@@ -30824,6 +30867,11 @@ public static partial class LayerHelper<T>
         // Embeddings dropout (paper: 0.5) applied before the contextual encoder.
         if (embeddingsDropout > 0) yield return new DropoutLayer<T>(embeddingsDropout);
 
+        // Project incoming token embeddings into hiddenDimension so the lazy transformer encoder
+        // stack operates at the configured HiddenDimension rather than adopting the raw input
+        // feature width unchanged.
+        yield return new DenseLayer<T>(hiddenDimension);
+
         // Stacked contextual encoder. Kept LAZY (no embeddingSize) for the same reason the
         // shared span-NER factory does: the eager constructor materializes every block up front,
         // which at BERT-Large scale is prohibitive under the generated-test memory budget.
@@ -31997,6 +32045,8 @@ public static partial class LayerHelper<T>
     {
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
+        if (hiddenDimension < 2) throw new ArgumentOutOfRangeException(nameof(hiddenDimension),
+            "The denoiser requires at least two features for layer normalization.");
 
         // The denoising MLP runs ONCE PER reverse-diffusion step (DiffusionSteps x
         // NumGranularities times per Predict), so its hidden width must be the per-position model
@@ -32015,7 +32065,7 @@ public static partial class LayerHelper<T>
             // Per-granularity processing
             for (int g = 0; g < numGranularities; g++)
             {
-                yield return new BatchNormalizationLayer<T>();
+                yield return new LayerNormalizationLayer<T>();
                 yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
             }
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);

@@ -94,6 +94,8 @@ public partial class GaVS<T> : VideoStabilizationBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         SmoothingWindowSize = _options.SmoothingWindow;
         InitializeLayers();
     }
@@ -119,13 +121,19 @@ public partial class GaVS<T> : VideoStabilizationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            // GaVS performs generalized adaptive (dense) stabilization whose output is a stabilized
-            // frame of the same dimensions as the input. Use the length-preserving conv
-            // encoder-decoder rather than the global 6-affine-param regressor.
-            Layers.AddRange(LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(Math.Max(8, _options.GazeHiddenDim), 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w, numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumGazeHeads)));
         }
     }
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+        => ApplyTemporalWindowSmoothing(output, _options.SmoothingWindow);
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);

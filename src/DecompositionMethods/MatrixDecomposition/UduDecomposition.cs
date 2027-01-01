@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -77,10 +78,6 @@ public class UduDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     protected override void Decompose()
     {
-        int n = A.Rows;
-        U = new Matrix<T>(n, n);
-        D = new Vector<T>(n);
-
         ComputeDecomposition(_algorithm);
     }
 
@@ -131,11 +128,70 @@ public class UduDecomposition<T> : MatrixDecompositionBase<T>
             return (new Matrix<T>(0, 0), new Vector<T>(0));
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeUnpivotedUduDouble(matrix);
+        }
+
         var reversed = Engine.TensorFlip(Tensor<T>.FromMatrix(matrix), new[] { 0, 1 }).ToMatrix();
         var (lower, diagonal) = ComputeUnpivotedLdl(reversed);
         var upper = Engine.TensorFlip(Tensor<T>.FromMatrix(lower), new[] { 0, 1 }).ToMatrix();
         var d = Engine.TensorFlip(Tensor<T>.FromVector(diagonal), new[] { 0 }).ToVector();
         return (upper, d);
+    }
+
+    private static (Matrix<T> U, Vector<T> D) ComputeUnpivotedUduDouble(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        var upperMat = new Matrix<T>(n, n);
+        var diagVec = new Vector<T>(n);
+
+        var srcSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref upperMat).AsWritableSpan();
+        var dSpan = Unsafe.As<Vector<T>, Vector<double>>(ref diagVec).AsWritableSpan();
+
+        var work = new double[n * n];
+        srcSpan.CopyTo(work);
+        var colBuf = new double[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            uSpan[i * n + i] = 1.0;
+        }
+
+        for (int j = n - 1; j >= 0; j--)
+        {
+            double pivot = work[j * n + j];
+            dSpan[j] = pivot;
+
+            if (j == 0)
+            {
+                break;
+            }
+
+            double invPivot = 1.0 / pivot;
+            for (int i = 0; i < j; i++)
+            {
+                double val = work[i * n + j];
+                colBuf[i] = val;
+                uSpan[i * n + j] = val * invPivot;
+            }
+
+            var colSlice = new ReadOnlySpan<double>(colBuf, 0, j);
+            for (int i = 0; i < j; i++)
+            {
+                double mult = uSpan[i * n + j];
+                if (mult == 0.0)
+                {
+                    continue;
+                }
+
+                var rowSlice = new Span<double>(work, i * n, j);
+                AxpyDouble(rowSlice, colSlice, -mult);
+            }
+        }
+
+        return (upperMat, diagVec);
     }
 
     /// <summary>
@@ -179,7 +235,51 @@ public class UduDecomposition<T> : MatrixDecompositionBase<T>
             return new Vector<T>(0);
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return SolveDouble(b);
+        }
+
         return SolveFactored(Tensor<T>.FromVector(b, new[] { b.Length, 1 }).ToMatrix()).GetColumn(0);
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b)
+    {
+        int n = U.Rows;
+        var result = new Vector<T>(n);
+        var uMat = U;
+        var dVec = D;
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMat).AsSpan();
+        var dSpan = Unsafe.As<Vector<T>, Vector<double>>(ref dVec).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+
+        // Backward substitution: U y = b (unit upper triangular)
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int rem = n - (i + 1);
+            double sum = rem > 0 ? DotDouble(uSpan.Slice(i * n + i + 1, rem), xSpan.Slice(i + 1, rem)) : 0.0;
+            xSpan[i] = bSpan[i] - sum;
+        }
+
+        // Diagonal scaling: z = D^-1 y
+        for (int i = 0; i < n; i++)
+        {
+            xSpan[i] /= dSpan[i];
+        }
+
+        // Forward substitution: U^T x = z (unit lower triangular, row-scatter form)
+        for (int i = 0; i < n - 1; i++)
+        {
+            double xi = xSpan[i];
+            if (xi != 0.0)
+            {
+                int rem = n - (i + 1);
+                AxpyDouble(xSpan.Slice(i + 1, rem), uSpan.Slice(i * n + i + 1, rem), -xi);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

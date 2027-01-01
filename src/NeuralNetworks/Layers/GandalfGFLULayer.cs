@@ -257,11 +257,42 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
             + "the file with the version of AiDotNet that saved it.");
     }
 
+    /// <summary>
+    /// Differentiable row max of a <c>[1, numFeatures]</c> tensor via a binary tree of
+    /// <c>max(a, b) = b + relu(a - b)</c> so compiled training plans propagate gradients through the
+    /// maximum identically to eager execution (compiled <c>ReduceMax</c> currently drops its backward gradient).
+    /// </summary>
+    private Tensor<T> RowMax(Tensor<T> row)
+    {
+        var cur = row;
+        int len = _numFeatures;
+        while (len > 1)
+        {
+            int half = len / 2;
+            var left = Engine.TensorNarrow(cur, dim: 1, start: 0, length: half);
+            var right = Engine.TensorNarrow(cur, dim: 1, start: half, length: half);
+            var pairMax = Engine.TensorAdd(right, Engine.ReLU(Engine.TensorSubtract(left, right)));
+            if ((len & 1) != 0)
+            {
+                var tail = Engine.TensorNarrow(cur, dim: 1, start: 2 * half, length: 1);
+                cur = Engine.TensorConcatenate(new[] { pairMax, tail }, 1);
+                len = half + 1;
+            }
+            else
+            {
+                cur = pairMax;
+                len = half;
+            }
+        }
+
+        return cur;
+    }
+
     /// <summary>Stage <paramref name="stage"/>'s feature mask <c>t_softmax(M[d], relu(t[d]))</c>, <c>[1, numFeatures]</c>.</summary>
     private Tensor<T> StageMask(int stage, Tensor<T> relaxedSparsity)
     {
         var row = Engine.Reshape(_maskLogits[stage], new[] { 1, _numFeatures });
-        var max = Engine.ReduceMax(row, new[] { 1 }, keepDims: true, out _);                     // [1, 1]
+        var max = RowMax(row);                                                                    // [1, 1]
         var shifted = Engine.TensorSubtract(row, Engine.TensorBroadcastTo(max, new[] { 1, _numFeatures }));
         var t = Engine.Reshape(Engine.TensorNarrow(relaxedSparsity, dim: 0, start: stage, length: 1), new[] { 1, 1 });
         var w = Engine.TensorAddScalar(

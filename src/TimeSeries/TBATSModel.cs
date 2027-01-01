@@ -161,9 +161,10 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var state = (double[])StartingState.Clone();
         var fitted = new double[n];
         double[] disturbances = Disturbances();
-        Filter(series, _activePeriods, _harmonics, Damping, Weights(), state, disturbances, fitted);
+        var trig = PrecomputeHarmonics(_activePeriods, _harmonics);
+        Filter(series, trig, Damping, Weights(), state, disturbances, fitted);
         int beyond = Math.Max(positions.Max() - n + 1, 0);
-        double[] ahead = beyond > 0 ? Ahead(state, disturbances, ArimaEstimation.EnsureHorizon(beyond)) : Array.Empty<double>();
+        double[] ahead = beyond > 0 ? Ahead(state, disturbances, ArimaEstimation.EnsureHorizon(beyond), trig) : Array.Empty<double>();
         double[] correction = SeparateErrors
             ? ArimaEstimation.PredictAt(ErrorModel(), NoDifferencing, Errors(series, fitted), positions)
             : new double[positions.Length];
@@ -206,8 +207,9 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var state = (double[])StartingState.Clone();
         var fitted = new double[series.Length];
         double[] disturbances = Disturbances();
-        Filter(series, _activePeriods, _harmonics, Damping, Weights(), state, disturbances, fitted);
-        double[] forecast = Ahead(state, disturbances, horizon);
+        var trig = PrecomputeHarmonics(_activePeriods, _harmonics);
+        Filter(series, trig, Damping, Weights(), state, disturbances, fitted);
+        double[] forecast = Ahead(state, disturbances, horizon, trig);
         if (SeparateErrors)
         {
             double[] correction = ArimaEstimation.ForecastSeries(ErrorModel(), NoDifferencing, Errors(series, fitted), horizon);
@@ -314,25 +316,65 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         return value;
     }
 
-    // Moves the state one step on, given the error of the prediction it made (zero when forecasting): the level
-    // takes the trend, the trend is damped, and every harmonic turns by its frequency.
-    private static void Advance(double[] state, int[] periods, int[] harmonics, double phi, double[] smoothing, double error)
+    private readonly struct HarmonicTrig
     {
-        double level = state[0], trend = state[1];
-        state[0] = level + phi * trend + smoothing[0] * error;
-        state[1] = phi * trend + smoothing[1] * error;
-        int k = 2;
+        internal readonly double[] Cos;
+        internal readonly double[] Sin;
+        internal readonly int[] SmoothingOffset;
+
+        internal HarmonicTrig(double[] cos, double[] sin, int[] smoothingOffset)
+        {
+            Cos = cos;
+            Sin = sin;
+            SmoothingOffset = smoothingOffset;
+        }
+    }
+
+    private static HarmonicTrig PrecomputeHarmonics(int[] periods, int[] harmonics)
+    {
+        int total = 0;
+        for (int i = 0; i < harmonics.Length; i++) total += harmonics[i];
+        var cos = new double[total];
+        var sin = new double[total];
+        var smoothingOffset = new int[total];
+        int idx = 0;
         for (int i = 0; i < periods.Length; i++)
         {
+            double step = 2.0 * Math.PI / periods[i];
+            int offset = 2 + 2 * i;
             for (int j = 1; j <= harmonics[i]; j++)
             {
-                double frequency = 2.0 * Math.PI * j / periods[i];
-                double cos = Math.Cos(frequency), sin = Math.Sin(frequency);
-                double first = state[k], second = state[k + 1];
-                state[k] = first * cos + second * sin + smoothing[2 + 2 * i] * error;
-                state[k + 1] = -first * sin + second * cos + smoothing[3 + 2 * i] * error;
-                k += 2;
+                double frequency = step * j;
+                cos[idx] = Math.Cos(frequency);
+                sin[idx] = Math.Sin(frequency);
+                smoothingOffset[idx] = offset;
+                idx++;
             }
+        }
+
+        return new HarmonicTrig(cos, sin, smoothingOffset);
+    }
+
+    // Moves the state one step on, given the error of the prediction it made (zero when forecasting): the level
+    // takes the trend, the trend is damped, and every harmonic turns by its frequency.
+    private static void Advance(double[] state, in HarmonicTrig trig, double phi, double[] smoothing, double error)
+    {
+        double level = state[0], trend = state[1];
+        double dampedTrend = phi * trend;
+        state[0] = level + dampedTrend + smoothing[0] * error;
+        state[1] = dampedTrend + smoothing[1] * error;
+        double[] cosArr = trig.Cos;
+        double[] sinArr = trig.Sin;
+        int[] offsets = trig.SmoothingOffset;
+        int k = 2;
+        for (int h = 0; h < cosArr.Length; h++)
+        {
+            double cos = cosArr[h], sin = sinArr[h];
+            int off = offsets[h];
+            double first = state[k], second = state[k + 1];
+            state[k] = first * cos + second * sin + smoothing[off] * error;
+            state[k + 1] = -first * sin + second * cos + smoothing[off + 1] * error;
+            k += 2;
         }
     }
 
@@ -371,67 +413,85 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     // disturbance d, and d, not the innovation e alone, moves the level, the trend and the harmonics. Returns the sum of the
     // squared innovations, or infinity when the walk leaves the finite numbers.
     private static double Filter(
-        double[] series, int[] periods, int[] harmonics, double phi, double[] weights, double[] state, double[] disturbances,
+        double[] series, in HarmonicTrig trig, double phi, double[] weights, double[] state, double[] disturbances,
         double[]? predictions)
     {
         double total = 0.0;
+        bool hasArma = disturbances.Length > 0;
         for (int t = 0; t < series.Length; t++)
         {
-            double expected = ExpectedDisturbance(weights, disturbances);
+            double expected = hasArma ? ExpectedDisturbance(weights, disturbances) : 0.0;
             double prediction = Observe(state, phi) + expected;
             double innovation = series[t] - prediction;
             if (predictions is not null) predictions[t] = prediction;
             total += innovation * innovation;
-            Remember(disturbances, expected + innovation, innovation);
-            Advance(state, periods, harmonics, phi, weights, expected + innovation);
+            double disturbance = expected + innovation;
+            if (hasArma) Remember(disturbances, disturbance, innovation);
+            Advance(state, trig, phi, weights, disturbance);
         }
 
         return double.IsNaN(total) || double.IsInfinity(total) ? double.PositiveInfinity : total;
     }
 
+    private static readonly double[] AdmissibleZeros = new double[200];
+    private static readonly double AdmissibleGrowthLimit = Math.Pow(1.01, 200);
+
     // Whether a wrong starting state is forgotten: every eigenvalue of D = F - g w' lies inside the unit circle, up to the
     // 1.01 the reference packages allow (some seasonal states always sit on it). It is read off the growth of a state that is
     // carried on over observations of zero, x -> D x, which costs no more than walking the series. The ARMA coefficients
     // must be stationary and invertible.
-    private static bool IsAdmissible(int[] periods, int[] harmonics, double phi, double[] weights, int order)
+    private static bool IsAdmissible(
+        in HarmonicTrig trig, double phi, double[] weights, int order,
+        double[] stateBuf, double[] distBuf, double[] arBuf, double[] maBuf)
     {
-        int smoothing = weights.Length - 2 * order;
-        double[] ar = weights.Skip(smoothing).Take(order).Select(value => -value).ToArray();
-        double[] ma = weights.Skip(smoothing + order).ToArray();
-        if (!ArimaEstimation.IsInvertibleMa(ar) || !ArimaEstimation.IsInvertibleMa(ma)) return false;
+        if (order > 0)
+        {
+            int smoothing = weights.Length - 2 * order;
+            for (int i = 0; i < order; i++)
+            {
+                arBuf[i] = -weights[smoothing + i];
+                maBuf[i] = weights[smoothing + order + i];
+            }
+            if (!ArimaEstimation.IsInvertibleMa(arBuf) || !ArimaEstimation.IsInvertibleMa(maBuf)) return false;
+        }
 
-        const int Steps = 200;
-        double[] state = Enumerable.Repeat(1.0, 2 + 2 * harmonics.Sum()).ToArray();
-        double[] disturbances = Enumerable.Repeat(1.0, 2 * order).ToArray();
-        var zeros = new double[Steps];
-        double Size() => Math.Sqrt(state.Sum(value => value * value) + disturbances.Sum(value => value * value));
-        Filter(zeros, periods, harmonics, phi, weights, state, disturbances, null);
-        double before = Size();
-        Filter(zeros, periods, harmonics, phi, weights, state, disturbances, null);
-        double after = Size();
-        return !double.IsNaN(after) && !double.IsInfinity(after) && after <= before * Math.Pow(1.01, Steps);
+        for (int i = 0; i < stateBuf.Length; i++) stateBuf[i] = 1.0;
+        for (int i = 0; i < distBuf.Length; i++) distBuf[i] = 1.0;
+        Filter(AdmissibleZeros, trig, phi, weights, stateBuf, distBuf, null);
+        double beforeSq = 0.0;
+        for (int i = 0; i < stateBuf.Length; i++) beforeSq += stateBuf[i] * stateBuf[i];
+        for (int i = 0; i < distBuf.Length; i++) beforeSq += distBuf[i] * distBuf[i];
+        double before = Math.Sqrt(beforeSq);
+        Filter(AdmissibleZeros, trig, phi, weights, stateBuf, distBuf, null);
+        double afterSq = 0.0;
+        for (int i = 0; i < stateBuf.Length; i++) afterSq += stateBuf[i] * stateBuf[i];
+        for (int i = 0; i < distBuf.Length; i++) afterSq += distBuf[i] * distBuf[i];
+        double after = Math.Sqrt(afterSq);
+        return !double.IsNaN(after) && !double.IsInfinity(after) && after <= before * AdmissibleGrowthLimit;
     }
 
     // The starting state of the reference packages (De Livera, Hyndman and Snyder, section 3.1): the errors a zero state
     // leaves at the starting weights are linear in the true state, so a regression of them gives it.
-    private static double[] SeedByRegression(double[] series, int[] periods, int[] harmonics, double phi, double[] weights)
+    private static double[] SeedByRegression(double[] series, in HarmonicTrig trig, double phi, double[] weights)
     {
         int n = series.Length;
-        int states = 2 + 2 * harmonics.Sum();
-        double[] Errors(double[] observed, double[] state)
-        {
-            var predictions = new double[n];
-            Filter(observed, periods, harmonics, phi, weights, state, Array.Empty<double>(), predictions);
-            return observed.Zip(predictions, (value, prediction) => value - prediction).ToArray();
-        }
+        int states = 2 + 2 * trig.Cos.Length;
+        var predictions = new double[n];
+        var unit = new double[states];
+        Filter(series, trig, phi, weights, unit, Array.Empty<double>(), predictions);
+        var target = new double[n];
+        for (int t = 0; t < n; t++) target[t] = series[t] - predictions[t];
 
-        double[] target = Errors(series, new double[states]);
+        var zeros = new double[n];
         var columns = new double[states][];
         for (int k = 0; k < states; k++)
         {
-            var unit = new double[states];
+            Array.Clear(unit, 0, states);
             unit[k] = 1.0;
-            columns[k] = Errors(new double[n], unit).Select(value => -value).ToArray();
+            Filter(zeros, trig, phi, weights, unit, Array.Empty<double>(), predictions);
+            var col = new double[n];
+            Array.Copy(predictions, col, n);
+            columns[k] = col;
         }
 
         return ArimaEstimation.LeastSquares(columns, target);
@@ -509,6 +569,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             int limit = Math.Max(1, (periods[i] - 1) / 2);
             while (harmonics[i] < limit)
             {
+                if (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) return harmonics;
                 harmonics[i]++;
                 double score = Aic(harmonics);
                 if (score < best)
@@ -527,7 +588,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     }
 
     // The forecasts 1 to `steps` ahead of a state, on the model's scale.
-    private double[] Ahead(double[] state, double[] disturbances, int steps)
+    private double[] Ahead(double[] state, double[] disturbances, int steps, in HarmonicTrig trig)
     {
         var working = (double[])state.Clone();
         var remembered = (double[])disturbances.Clone();
@@ -540,7 +601,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             double expected = ExpectedDisturbance(weights, remembered);
             forecast[h] = Observe(working, phi) + expected;
             Remember(remembered, expected, 0.0);
-            Advance(working, _activePeriods, _harmonics, phi, weights, expected);
+            Advance(working, trig, phi, weights, expected);
         }
 
         return forecast;
@@ -802,15 +863,34 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var initial = new double[smoothing];
         initial[0] = 0.09;
         initial[1] = 0.05;
-        double[] seed = SeedByRegression(series, periods, harmonics, phi, initial);
+        HarmonicTrig trig = PrecomputeHarmonics(periods, harmonics);
+        double[] seed = SeedByRegression(series, trig, phi, initial);
 
         // The smoothing weights and the ARMA coefficients are estimated together: the likelihood of equation 9 is, for a given
         // Box-Cox parameter, the sum of squared innovations. (The ARMA part was fitted afterwards to errors the weights had
         // already been chosen to make small, and did not reach the level and the season it forecast.)
+        double bestObjective = double.PositiveInfinity;
+        double[]? bestCheckpoint = null;
+        var stateScratch = new double[seed.Length];
+        var distScratch = new double[2 * order];
+        var admissibleState = new double[seed.Length];
+        var admissibleDist = new double[2 * order];
+        var arBuf = new double[order];
+        var maBuf = new double[order];
         double InnovationSquares(double[] weights)
         {
-            double total = Filter(series, periods, harmonics, phi, weights, (double[])seed.Clone(), new double[2 * order], null);
-            return double.IsInfinity(total) || !IsAdmissible(periods, harmonics, phi, weights, order) ? double.PositiveInfinity : total;
+            Array.Copy(seed, stateScratch, seed.Length);
+            if (distScratch.Length > 0) Array.Clear(distScratch, 0, distScratch.Length);
+            double total = Filter(series, trig, phi, weights, stateScratch, distScratch, null);
+            double score = double.IsInfinity(total) || double.IsNaN(total) || !IsAdmissible(trig, phi, weights, order, admissibleState, admissibleDist, arBuf, maBuf)
+                ? double.PositiveInfinity
+                : total;
+            if (score < bestObjective)
+            {
+                bestObjective = score;
+                bestCheckpoint = (double[])weights.Clone();
+            }
+            return score;
         }
 
         // The objective has several basins (on the airline series one start stopped 5.5% above the minimum, with
@@ -840,8 +920,18 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             }
         }
 
-        double[] best = HoltWintersEstimation.MinimizeFromStarts(
-            InnovationSquares, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+        double[] best;
+        try
+        {
+            best = HoltWintersEstimation.MinimizeFromStarts(
+                InnovationSquares, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+        }
+        catch (OperationCanceledException) when (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested)
+        {
+            // Keep the lowest finite InnovationSquares checkpoint evaluated before cancellation without re-evaluating.
+            best = bestCheckpoint ?? starts[0];
+        }
+
         _smoothing = best.Take(smoothing).ToArray();
         _arCoefficients = ArimaEstimation.ToVector<T>(best.Skip(smoothing).Take(order).ToArray());
         _maCoefficients = ArimaEstimation.ToVector<T>(best.Skip(smoothing + order).ToArray());
@@ -852,9 +942,15 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var disturbances = new double[2 * order];
         var levels = new double[n];
         var trends = new double[n];
+        bool hasArma = disturbances.Length > 0;
         for (int t = 0; t < n; t++)
         {
-            Filter(new[] { series[t] }, periods, harmonics, phi, best, state, disturbances, null);
+            double expected = hasArma ? ExpectedDisturbance(best, disturbances) : 0.0;
+            double prediction = Observe(state, phi) + expected;
+            double innovation = series[t] - prediction;
+            double disturbance = expected + innovation;
+            if (hasArma) Remember(disturbances, disturbance, innovation);
+            Advance(state, trig, phi, best, disturbance);
             levels[t] = state[0];
             trends[t] = state[1];
         }

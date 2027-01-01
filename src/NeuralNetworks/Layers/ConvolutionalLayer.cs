@@ -453,6 +453,20 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         return null;
     }
 
+    // A zero-filled shape probe only compares bias and activation. Two convolution
+    // algorithms can agree there and round real inputs differently. Keep the decision
+    // cold until a nonzero frame arrives. Never download a device tensor to check it.
+    private static bool IsZeroProbe(Tensor<T> input)
+    {
+        if (!input.IsContiguous || input.HasPendingGpuData) return false;
+        var values = input.AsSpanUnmarked();
+        var comparer = EqualityComparer<T>.Default;
+        var zero = MathHelper.GetNumericOperations<T>().Zero;
+        for (int i = 0; i < values.Length; i++)
+            if (!comparer.Equals(values[i], zero)) return false;
+        return true;
+    }
+
     private const int MaxVerificationProbes = 3;
 
     // Input shapes a layer keeps verdicts for (see VerdictFor).
@@ -565,6 +579,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     // 37,120 against its true 3,584, the extra 33,536 being a cached [1,3,16,16] input and a
     // [1,128,16,16] output. It also made a model appear to change size once a forward had run.
     [Scratch]
+    [KeepsActivation("Gated on ShouldCacheForBackward; else-branch resets to empty [0,0,0,0] sentinel for non-null Shape access")]
     private Tensor<T> _lastInput;
 
     /// <summary>
@@ -592,6 +607,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     // 37,120 against its true 3,584, the extra 33,536 being a cached [1,3,16,16] input and a
     // [1,128,16,16] output. It also made a model appear to change size once a forward had run.
     [Scratch]
+    [KeepsActivation("Gated on ShouldCacheForBackward; else-branch resets to empty [0,0,0,0] sentinel for non-null Shape access")]
     private Tensor<T> _lastOutput;
     [Scratch]
     private Tensor<T>? _lastOutputGpu;
@@ -1417,7 +1433,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // real tensor while preserving the strict InputDepth check below. Without this, the
         // convolution computed the correct HxW result but continued reporting the materialization
         // probe's 1x1 extent to shape validation, serialization, and downstream layer sizing.
-        int[] reportedInputShape = GetInputShape();
+        int[] reportedInputShape = InputShape;
         int spatialShapeOffset = input.Rank == 4 ? 1 : 0;
         if ((input.Rank == 3 || input.Rank == 4)
             && reportedInputShape.Length == 3
@@ -1493,8 +1509,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // denoise-loop arena — aliasing scratch recycled by the per-step Reset (#1668).
         // ShouldCacheForBackward is additionally false in eval mode and inside an
         // InferenceMode scope.
-        bool cacheBwd = ShouldCacheForBackward;
-        if (cacheBwd)
+        if (ShouldCacheForBackward)
         {
             _lastInput = input4D;
         }
@@ -1502,8 +1517,8 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         {
             // Empty-shape sentinel matches the ctor's initial state and lets
             // ParameterCount / Serialize logic that reads _lastInput.Shape continue
-            // to work without an NRE.
-            _lastInput = new Tensor<T>([0, 0, 0, 0]);
+            // to work without an NRE. Reused statically to avoid per-forward allocation.
+            _lastInput = Empty4DSentinel;
         }
 
         // === Convolution ===
@@ -1514,7 +1529,6 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         int outputHeight = CalculateOutputDimension(input4D.Shape[2], KernelSize, Stride, Padding);
         int outputWidth = CalculateOutputDimension(input4D.Shape[3], KernelSize, Stride, Padding);
         int batchSize_conv = input4D.Shape[0];
-        int[] expectedShape = [batchSize_conv, OutputDepth, outputHeight, outputWidth];
 
         // === Try FusedConv2D: Conv + Bias + Activation in single kernel ===
         // Eliminates 2 intermediate allocations and enables kernel-level optimization
@@ -1583,6 +1597,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
             Tensor<T> TrackedConv2DInto()
             {
                 const int dilation = 1;
+                int[] expectedShape = [batchSize_conv, OutputDepth, outputHeight, outputWidth];
 
                 object[] CreateBackwardState() =>
                 [
@@ -1718,9 +1733,13 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
                 // can still select the optimized route without adding a probe to the graph.
                 useOptimized = false;
             }
+            else if (IsZeroProbe(input4D))
+            {
+                useOptimized = false;
+            }
             else
             {
-                // First inference forward at this shape: run both once and keep the fast route only
+                // Run both on the first real input at this shape and keep the fast route only
                 // when it reproduces the reference bit for bit. AiDotNet.Tensors 0.129.7 unifies
                 // the allocating and destination convolution paths, so the optimized route should
                 // now pass this guard without sacrificing deterministic serialize/replay behavior.
@@ -1757,13 +1776,13 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // for the entire inference branch). When the tape IS active, clear
         // the cache so a prior non-tape step's output can't keep its tensor
         // rooted in parallel with the tape's intermediates.
-        if (cacheBwd)
+        if (ShouldCacheForBackward)
         {
             _lastOutput = result;
         }
         else
         {
-            _lastOutput = new Tensor<T>([0, 0, 0, 0]);
+            _lastOutput = Empty4DSentinel;
         }
 
         // Return with matching dimensions to preserve original tensor rank
@@ -1815,6 +1834,8 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // Reshape back to 4D
         return flatResult.Reshape(gradOutput._shape);
     }
+
+    private static readonly Tensor<T> Empty4DSentinel = new Tensor<T>([0, 0, 0, 0]);
 
     [AiDotNet.Attributes.Buffer]
     private Tensor<T>? _kernelsVelocity;
@@ -1878,13 +1899,11 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            // CPU SGD using in-place ops to preserve tensor identity (cached references like _biasReshaped4D)
-            var scaledKernelGrad = Engine.TensorMultiplyScalar(_kernelsGradient, learningRate);
-            Engine.TensorSubtractInPlace(_kernels, scaledKernelGrad);
+            // CPU SGD using zero-allocation in-place SIMD ops to preserve tensor identity (cached references like _biasReshaped4D)
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_kernels, _kernelsGradient, learningRate, Engine);
             if (UseBias && _biasesGradient is not null)
             {
-                var scaledBiasGrad = Engine.TensorMultiplyScalar(_biasesGradient, learningRate);
-                Engine.TensorSubtractInPlace(_biases, scaledBiasGrad);
+                LayerParameterUpdateHelper.SgdUpdateInPlace(_biases, _biasesGradient, learningRate, Engine);
             }
         }
 
@@ -1964,19 +1983,11 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void ResetState()
     {
-        // Clear cached values from forward pass (CPU). Use zero-sized placeholders when
-        // the layer hasn't yet seen input (InputDepth still -1) — same lazy-init pattern
-        // as the constructor.
-        if (InputDepth > 0)
-        {
-            _lastInput = new Tensor<T>([OutputDepth, InputDepth, KernelSize, KernelSize]);
-            _lastOutput = new Tensor<T>([OutputDepth, InputDepth, KernelSize, KernelSize]);
-        }
-        else
-        {
-            _lastInput = new Tensor<T>([0, 0, 0, 0]);
-            _lastOutput = new Tensor<T>([0, 0, 0, 0]);
-        }
+        // Reset has no activations. Keep the same empty NCHW sentinels as
+        // construction and taped forward. In particular, a depthwise layer
+        // must not allocate two dense [out, in, k, k] buffers to forget a clip.
+        _lastInput = new Tensor<T>([0, 0, 0, 0]);
+        _lastOutput = new Tensor<T>([0, 0, 0, 0]);
         _addedBatchDimension = false;
         _lastOutputGpu = null;
     }

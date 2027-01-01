@@ -62,10 +62,14 @@ namespace AiDotNet.NeuralNetworks;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Deep Residual Learning for Image Recognition", "https://arxiv.org/abs/1512.03385", Year = 2016, Authors = "Kaiming He, Xiangyu Zhang, Shaoqing Ren, Jian Sun")]
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.1, Momentum = 0.9, WeightDecay = 1e-4, ReferenceBatchSize = 256,
+                VelocityIncludesLearningRate = true, MaxGradientNorm = 0,
                 Schedule = LearningRateSchedulerType.ReduceOnPlateau,
-                Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4.")]
+                Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4. The authors' released networks are Caffe's, whose velocity carries the learning rate. The paper names no gradient clipping, and torchvision's reference training has none.")]
 public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool FitsPaperRateToBatch => true;
+
     /// <inheritdoc/>
     private protected override bool RowsPredictIndependently(int sampleRank)
         => InferenceForwardDeclaredBy(typeof(ResNetNetwork<T>)) && !HasBatchSizeDependentWeights();
@@ -172,14 +176,15 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
         }
 
         var inputShape = architecture.GetInputShape();
-        if (inputShape[0] != options.InputChannels ||
-            inputShape[1] != options.InputHeight ||
-            inputShape[2] != options.InputWidth)
+        var expectedInputShape = options.InputShape;
+        if (inputShape[0] != expectedInputShape[0] ||
+            inputShape[1] != expectedInputShape[1] ||
+            inputShape[2] != expectedInputShape[2])
         {
             throw new ArgumentException(
                 $"Architecture input shape [{inputShape[0]}, {inputShape[1]}, {inputShape[2]}] " +
                 $"does not match options input shape " +
-                $"[{options.InputChannels}, {options.InputHeight}, {options.InputWidth}].",
+                $"[{expectedInputShape[0]}, {expectedInputShape[1]}, {expectedInputShape[2]}].",
                 nameof(architecture));
         }
     }
@@ -446,6 +451,7 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
                 { "NumClasses", _options.NumClasses },
                 { "UsesBottleneck", _options.UsesBottleneck },
                 { "BlockCounts", _options.BlockCounts },
+                { "BaseChannels", _options.BaseChannels },
                 { "Expansion", _options.Expansion },
                 { "InputShape", Architecture.GetInputShape() },
                 { "OutputShape", Layers.Count > 0 ? Layers[Layers.Count - 1].GetOutputShape() : Array.Empty<int>() },

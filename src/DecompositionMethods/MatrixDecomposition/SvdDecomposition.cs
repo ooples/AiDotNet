@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -160,6 +162,32 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         RelativeTolerance = _relativeTolerance
             ?? Math.Max(A.Rows, A.Columns) * MachineEpsilon;
 
+        if (typeof(T) == typeof(double))
+        {
+            var sRef = S;
+            var sSpan = Unsafe.As<Vector<T>, Vector<double>>(ref sRef).AsSpan();
+            if (sSpan.Length == 0)
+            {
+                Rank = 0;
+            }
+            else
+            {
+                double largest = sSpan[0];
+                for (int i = 1; i < sSpan.Length; i++)
+                {
+                    if (sSpan[i] > largest) largest = sSpan[i];
+                }
+                double cutoffD = RelativeTolerance * largest;
+                int rank = 0;
+                for (int i = 0; i < sSpan.Length; i++)
+                {
+                    if (sSpan[i] > cutoffD) rank++;
+                }
+                Rank = rank;
+            }
+            return;
+        }
+
         var cutoff = SingularValueCutoff();
 
         Rank = S.Length == 0
@@ -227,6 +255,11 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
             return new Vector<T>(n);
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return SolveDouble(b, l, n);
+        }
+
         // Pseudoinverse solve x = V_l diag(1/s) U_l^T b over the singular values above the cutoff
         // (the rest contribute nothing): the minimum-norm least-squares solution.
         T cutoff = SingularValueCutoff();
@@ -242,6 +275,87 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         var scaled = Engine.TensorMultiply(projected, weights.Reshape(new[] { l, 1 }));
         var x = Engine.TensorMatMul(Engine.TensorTranspose(vtL), scaled);
         return x.Reshape(new[] { n }).ToVector();
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b, int l, int n)
+    {
+        var sRef = S;
+        var sSpan = Unsafe.As<Vector<T>, Vector<double>>(ref sRef).AsSpan();
+        double largest = sSpan[0];
+        for (int i = 1; i < l; i++)
+        {
+            if (sSpan[i] > largest) largest = sSpan[i];
+        }
+        double cutoff = RelativeTolerance * largest;
+
+        int m = U.Rows;
+        int uCols = U.Columns;
+        var uRef = U;
+        var vtRef = Vt;
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref uRef).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var vtSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref vtRef).AsSpan();
+
+        var projected = new double[l];
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        // projected = U_l^T * b
+        for (int i = 0; i < m; i++)
+        {
+            double bi = bSpan[i];
+            if (bi == 0.0) continue;
+            int rowOff = i * uCols;
+            int j = 0;
+            if (l >= simdWidth)
+            {
+                var vBi = new System.Numerics.Vector<double>(bi);
+                var vpSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(projected.AsSpan(0, l));
+                var vuSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(uSpan.Slice(rowOff, l));
+                for (int v = 0; v < vpSpan.Length; v++)
+                {
+                    vpSpan[v] += vBi * vuSpan[v];
+                }
+                j = vpSpan.Length * simdWidth;
+            }
+            for (; j < l; j++)
+            {
+                projected[j] += bi * uSpan[rowOff + j];
+            }
+        }
+
+        // Scale by 1 / s_i for s_i > cutoff
+        for (int i = 0; i < l; i++)
+        {
+            projected[i] = sSpan[i] > cutoff ? projected[i] / sSpan[i] : 0.0;
+        }
+
+        // x = Vt_l^T * projected
+        var result = new Vector<T>(n);
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+        for (int i = 0; i < l; i++)
+        {
+            double pi = projected[i];
+            if (pi == 0.0) continue;
+            int rowOff = i * n;
+            int j = 0;
+            if (n >= simdWidth)
+            {
+                var vPi = new System.Numerics.Vector<double>(pi);
+                var vxSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(xSpan.Slice(0, n));
+                var vvSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(vtSpan.Slice(rowOff, n));
+                for (int v = 0; v < vxSpan.Length; v++)
+                {
+                    vxSpan[v] += vPi * vvSpan[v];
+                }
+                j = vxSpan.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                xSpan[j] += pi * vtSpan[rowOff + j];
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -268,6 +382,44 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         if (m == 0 || n == 0)
         {
             return (Matrix<T>.CreateIdentity(m), new Vector<T>(0), Matrix<T>.CreateIdentity(n));
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            var aSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+            var colMajor = new double[m * n];
+            for (int i = 0; i < m; i++)
+            {
+                int rowOff = i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    colMajor[j * m + i] = aSpan[rowOff + j];
+                }
+            }
+
+            var (uArr, sArr, vArr) = DenseSvd.Compute(colMajor, m, n, full);
+            int uCols = full ? m : sArr.Length;
+            int vtRows = full ? n : sArr.Length;
+
+            var uMat = new Matrix<T>(m, uCols);
+            var uOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMat).AsWritableSpan();
+            for (int j = 0; j < uCols; j++)
+            {
+                int srcOff = j * m;
+                for (int i = 0; i < m; i++)
+                {
+                    uOut[i * uCols + j] = uArr[srcOff + i];
+                }
+            }
+
+            var sVec = new Vector<T>(sArr.Length);
+            sArr.AsSpan().CopyTo(Unsafe.As<Vector<T>, Vector<double>>(ref sVec).AsWritableSpan());
+
+            // V stored by column is V^T stored by row.
+            var vtMat = new Matrix<T>(vtRows, n);
+            vArr.AsSpan(0, vtRows * n).CopyTo(Unsafe.As<Matrix<T>, Matrix<double>>(ref vtMat).AsWritableSpan());
+
+            return (uMat, sVec, vtMat);
         }
 
         var (u, s, v) = DenseSvd.Compute(ToColumnMajor(Tensor<T>.FromMatrix(matrix)), m, n, full);

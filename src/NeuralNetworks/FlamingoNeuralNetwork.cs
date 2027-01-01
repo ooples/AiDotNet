@@ -1,4 +1,4 @@
-﻿using AiDotNet.Optimizers;
+using AiDotNet.Optimizers;
 using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.ActivationFunctions;
@@ -777,8 +777,36 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     /// <inheritdoc/>
     public Tensor<T> ExtractPerceiverFeatures(Tensor<T> image)
     {
+        if (image.Rank == 4)
+        {
+            if (image.Shape[0] != 1)
+                throw new ArgumentException($"ExtractPerceiverFeatures expects a single [C, H, W] or [1, C, H, W] image; got batch size {image.Shape[0]}.", nameof(image));
+            image = Engine.Reshape(image, [image.Shape[1], image.Shape[2], image.Shape[3]]);
+        }
+
         var visionFeatures = ExtractVisionFeatures(image);
         return ExtractPerceiverFeaturesNative(visionFeatures);
+    }
+
+    private Tensor<T> ExtractPerceiverFeaturesForModelForward(Tensor<T> input)
+    {
+        if (input.Rank == 4)
+        {
+            int batch = input.Shape[0];
+            int c = input.Shape[1], h = input.Shape[2], w = input.Shape[3];
+            var rows = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var single = Engine.Reshape(
+                    Engine.TensorSlice(input, [b, 0, 0, 0], [1, c, h, w]),
+                    [c, h, w]);
+                var feat = ExtractPerceiverFeaturesNative(ExtractVisionFeaturesNative(single));
+                rows[b] = Engine.Reshape(feat, [1, feat.Shape[0], feat.Shape[1]]);
+            }
+            return Engine.TensorConcatenate(rows, 0);
+        }
+
+        return ExtractPerceiverFeatures(input);
     }
 
     private Tensor<T> ExtractVisionFeatures(Tensor<T> image) => ExtractVisionFeaturesNative(image);
@@ -1182,7 +1210,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
         SetTrainingMode(false);
         return Accelerate(input, () =>
         {
-            var features = ExtractPerceiverFeatures(input);
+            var features = ExtractPerceiverFeaturesForModelForward(input);
             return features;
         });
     }
@@ -1197,7 +1225,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
         // increase prediction loss even after a successful optimizer step. Run the same
         // vision/perceiver graph used by PredictCore while the caller-owned tape is active.
         EnsureLayerRandomSeedsWired();
-        return ExtractPerceiverFeatures(input);
+        return ExtractPerceiverFeaturesForModelForward(input);
     }
 
     /// <inheritdoc/>

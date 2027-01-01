@@ -82,7 +82,9 @@ public class DenseBlockGpuInferenceScopeTests
     public async Task GpuInference_PeakDeviceMemory_DoesNotHoldEveryConcatenation()
     {
         await Task.Yield();
-        const int deepLayers = 16, growth = 16, batch = 4, channels = 16, size = 32;
+        // The device allocator rounds a buffer up to 2^k or 1.5 * 2^k elements and counts what it reserved. Fifteen layers
+        // give 256 output channels, 2^20 floats, so the output's own size is what the allocator counts for it.
+        const int deepLayers = 15, growth = 16, batch = 4, channels = 16, size = 32;
         DirectGpuTensorEngine? gpu = null;
         try { gpu = new DirectGpuTensorEngine(); }
         catch (System.Exception ex) { _output.WriteLine($"No GPU engine: {ex.GetType().Name}: {ex.Message}"); }

@@ -215,6 +215,11 @@ public partial class Tacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         _postCbhg = new CbhgLayer<T>(o.MelChannels, o.PostBankSize, o.CbhgChannels,
             new[] { o.PostProjectionChannels, o.MelChannels }, o.CbhgChannels, o.CbhgChannels);
         _linearProjection = new DenseLayer<T>(o.FftSize / 2 + 1, identity);
+        // Their inputs are not the output of the layer before them in the list, which would size them otherwise.
+        _decoderPrenet[0].ResolveShapesOnly(new[] { o.MelChannels });
+        _decoderInput.ResolveShapesOnly(new[] { o.AttentionDim + encoderWidth });
+        _frameProjection.ResolveShapesOnly(new[] { o.DecoderRnnDim });
+        _linearProjection.ResolveShapesOnly(new[] { _postCbhg.OutputChannels });
 
         var encoder = new List<ILayer<T>> { _embedding };
         encoder.AddRange(_encoderPrenet);

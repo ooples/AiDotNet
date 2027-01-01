@@ -9,6 +9,7 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -135,6 +136,28 @@ public class CategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
         target = EnsureTargetMatchesPredicted(predicted, target);
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted._shape.Length > 0
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            return ComputeTapeLossDirectCpu(
+                predicted.AsSpan(),
+                target.AsSpan(),
+                predicted._shape[predicted._shape.Length - 1],
+                _labelSmoothing);
+        }
+
         target = SmoothTarget(target);
         // Categorical CE per sample = -Σ_class target * log(predicted + eps),
         // summed over the class (last) axis, then averaged over any remaining
@@ -265,6 +288,88 @@ public class CategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
 
             float res = (float)(-sum);
             return Unsafe.As<float, T>(ref res);
+        }
+    }
+
+    private static Tensor<T> ComputeTapeLossDirectCpu(
+        ReadOnlySpan<T> pSpan,
+        ReadOnlySpan<T> ySpan,
+        int numClasses,
+        double labelSmoothing)
+    {
+        int n = pSpan.Length;
+        int numSamples = numClasses > 0 ? n / numClasses : 1;
+        const double eps = 1e-7;
+        bool smooth = labelSmoothing > 0.0 && numClasses > 0;
+        double keep = 1.0 - labelSmoothing;
+        double add = smooth ? labelSmoothing / numClasses : 0.0;
+        double sum = 0.0;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            if (smooth)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, i);
+                    if (p < eps) p = eps;
+                    else if (p > 1.0) p = 1.0;
+                    double y = keep * Unsafe.Add(ref yRef, i) + add;
+                    sum += y * Math.Log(p);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double y = Unsafe.Add(ref yRef, i);
+                    if (y == 0.0) continue;
+                    double p = Unsafe.Add(ref pRef, i);
+                    if (p < eps) p = eps;
+                    else if (p > 1.0) p = 1.0;
+                    sum += y * Math.Log(p);
+                }
+            }
+
+            double val = -(sum / numSamples);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            if (smooth)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double p = Unsafe.Add(ref pRef, i);
+                    if (p < eps) p = eps;
+                    else if (p > 1.0) p = 1.0;
+                    double y = keep * Unsafe.Add(ref yRef, i) + add;
+                    sum += y * Math.Log(p);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double y = Unsafe.Add(ref yRef, i);
+                    if (y == 0.0) continue;
+                    double p = Unsafe.Add(ref pRef, i);
+                    if (p < eps) p = eps;
+                    else if (p > 1.0) p = 1.0;
+                    sum += y * Math.Log(p);
+                }
+            }
+
+            float val = (float)(-(sum / numSamples));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
         }
     }
 }

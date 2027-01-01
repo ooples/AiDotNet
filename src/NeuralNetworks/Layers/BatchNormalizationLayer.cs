@@ -899,7 +899,14 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         // input activation, and in inference (ShouldCacheForBackward is false
         // in eval mode), where it held every BN input of the last forward.
         bool tapeActive = AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
-        _lastInput = tapeActive || !ShouldCacheForBackward ? null : input;
+        if (!tapeActive)
+        {
+            SaveForBackward(ref _lastInput, input);
+        }
+        else
+        {
+            _lastInput = null;
+        }
 
         // Batch statistics are taken over every value a feature has in this batch: the batch
         // axis AND, for convolutional (channels-first) inputs, every spatial position. That is
@@ -976,8 +983,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 output = Engine.BatchNorm(input, _gamma, _beta, NumOps.ToDouble(_epsilon), out batchMean, out batchVariance);
             }
 
-            _lastMean = batchMean;
-            _lastVariance = batchVariance;
+            SaveForBackward(ref _lastMean, batchMean);
+            SaveForBackward(ref _lastVariance, batchVariance);
             // Ensure batch statistics match running statistics shape
             // Engine.BatchNorm may return different shapes based on input configuration
             if (batchMean.Length != _runningMean.Length)
@@ -989,13 +996,15 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
 
                 // Copy what we can, using first value for padding if needed
                 int copyLen = Math.Min(batchMean.Length, _runningMean.Length);
-                T meanFillValue = copyLen > 0 ? batchMean.Data.Span[0] : NumOps.Zero;
-                T varFillValue = copyLen > 0 ? batchVariance.Data.Span[0] : NumOps.One;
+                var meanSpan = batchMean.Data.Span;
+                var varSpan = batchVariance.Data.Span;
+                T meanFillValue = copyLen > 0 ? meanSpan[0] : NumOps.Zero;
+                T varFillValue = copyLen > 0 ? varSpan[0] : NumOps.One;
 
                 for (int i = 0; i < _runningMean.Length; i++)
                 {
-                    newMeanData[i] = i < copyLen ? batchMean.Data.Span[i] : meanFillValue;
-                    newVarData[i] = i < copyLen ? batchVariance.Data.Span[i] : varFillValue;
+                    newMeanData[i] = i < copyLen ? meanSpan[i] : meanFillValue;
+                    newVarData[i] = i < copyLen ? varSpan[i] : varFillValue;
                 }
 
                 batchMean = new Tensor<T>(_runningMean._shape, new Vector<T>(newMeanData));
@@ -1024,9 +1033,10 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             // A forward that is not a training step (the fused session's lazy-shape pass, its replay and zero-gradient
             // checks) normalizes as training does but must not advance the statistics: the step that follows would
             // see one extra EMA update (running variance off by (1 − momentum)·momentumⁿ after n steps).
-            if (!AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            if (!AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward
+                && !AiDotNet.Training.CompiledStepRandom<T>.IsHoldingRunningStats)
             {
+                using var noGrad = tapeActive ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
                 // Recalibration (see OverwriteRunningStatistics) replaces the statistics outright: momentum 0.
                 T momentum = OverwriteRunningStatistics ? NumOps.Zero : _momentum;
                 T oneMinusMomentum = NumOps.Subtract(NumOps.One, momentum);
@@ -1078,8 +1088,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             //      step (they were built off-tape), silently zeroing the affine-parameter grads.
             // mean/variance are constant running stats here (batch=1 never updates them), so the
             // captured references stay valid across compiled-plan replays.
-            _lastMean = _runningMean;
-            _lastVariance = _runningVariance;
+            SaveForBackward(ref _lastMean, _runningMean);
+            SaveForBackward(ref _lastVariance, _runningVariance);
 
             // Compute the affine scale/shift ON-TAPE every step (NOT cached) so gamma and beta keep
             // their gradients through this batch=1 training fallback — the property #639 wanted from the
@@ -1114,8 +1124,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             // output = gamma * (input - runningMean) / sqrt(runningVar + epsilon) + beta
 
             // Cache running stats for backward pass support (needed when training with BN in eval mode)
-            _lastMean = _runningMean;
-            _lastVariance = _runningVariance;
+            SaveForBackward(ref _lastMean, _runningMean);
+            SaveForBackward(ref _lastVariance, _runningVariance);
 
             // No tape: one fused BatchNormInference over the live gamma, beta and running statistics.
             // They are persistent tensors, so a GPU engine keeps them resident and uploads nothing per
@@ -1145,13 +1155,29 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 // layout; passing it through keeps a device-resident activation from being re-staged.
                 bool alreadyNchw = rank == 4 && channelAxis == 1;
                 var folded = alreadyNchw ? input : Engine.Reshape(input, [outer, input.Shape[channelAxis], inner, 1]);
+                // When capturing a compiled inference graph (GraphMode.IsActive && !tapeActive),
+                // copy _runningMean/_runningVariance into fresh pinned tensors so ConvBnFusionPass
+                // sees clean non-RewrittenInPlace tensors with the latest live statistics without
+                // ever replacing _runningMean/_runningVariance or invalidating CompiledTapeTrainingStep.
+                Tensor<T> inferenceMean = _runningMean;
+                Tensor<T> inferenceVariance = _runningVariance;
+                if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                    && _runningMean.Length > 0 && _runningVariance.Length > 0)
+                {
+                    var freshMean = TensorAllocator.RentPinned<T>([_runningMean.Length]);
+                    _runningMean.Data.Span.CopyTo(freshMean.AsWritableSpan());
+                    var freshVar = TensorAllocator.RentPinned<T>([_runningVariance.Length]);
+                    _runningVariance.Data.Span.CopyTo(freshVar.AsWritableSpan());
+                    inferenceMean = freshMean;
+                    inferenceVariance = freshVar;
+                }
                 // A caller that applies ReLU next (ForwardThenReLU) gets it in the same pass, on a rank-4 input.
                 bool fuseReLU = _fuseReLUNext && alreadyNchw;
                 var normalized = fuseReLU
-                    ? Engine.BatchNormInference(folded, _gamma, _beta, _runningMean, _runningVariance,
+                    ? Engine.BatchNormInference(folded, _gamma, _beta, inferenceMean, inferenceVariance,
                         NumOps.ToDouble(_epsilon), FusedActivationType.ReLU)
                     : Engine.BatchNormInference(
-                        folded, _gamma, _beta, _runningMean, _runningVariance, NumOps.ToDouble(_epsilon));
+                        folded, _gamma, _beta, inferenceMean, inferenceVariance, NumOps.ToDouble(_epsilon));
                 _reluApplied = fuseReLU;
                 var fusedResult = alreadyNchw ? normalized : Engine.Reshape(normalized, input.Shape.ToArray());
 
@@ -1416,13 +1442,9 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         }
         else
         {
-            // Production-grade: Use Engine operations instead of manual loops
-            Engine.TensorSubtractInPlace(_gamma, Engine.TensorMultiplyScalar(_gammaGradient, learningRate));
-            Engine.TensorSubtractInPlace(_beta, Engine.TensorMultiplyScalar(_betaGradient, learningRate));
-
-            // Notify GPU that tensor data has changed
-            Engine.InvalidatePersistentTensor(_gamma);
-            Engine.InvalidatePersistentTensor(_beta);
+            // Zero-allocation fused in-place SGD update (avoids temporary scaled-gradient tensors)
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _gamma, _gammaGradient, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _beta, _betaGradient, learningRate, NumOps);
         }
     }
 

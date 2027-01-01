@@ -418,7 +418,7 @@ public partial class LayoutLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector
     /// The pad token's rows (token id 0, BERT's and LayoutLM's <c>pad_token_id</c>) as a key-padding mask, so the
     /// encoder ignores them as HF's <c>attention_mask</c> does: appending padding rows leaves the real tokens' outputs
     /// unchanged. Rows are <c>(token id, x0, y0, x1, y1)</c> (<c>[seq, 5]</c> or <c>[batch, seq, 5]</c>) or bare ids.
-    /// Null when nothing is padded, so an unpadded input takes the unmasked attention.
+    /// Null when nothing is padded and no plan is traced, so an unpadded input takes the unmasked attention.
     /// </summary>
     private protected override Tensor<T>? KeyPaddingMask(Tensor<T> input)
     {
@@ -426,19 +426,19 @@ public partial class LayoutLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector
         bool packed = input.Rank >= 2 && input.Shape[input.Rank - 1] == 5;
         int width = packed ? 5 : 1;
         int tokens = input.Length / width;
-        var values = input.Cast<double>().ToArray();
-        var mask = new double[tokens];
-        bool anyPadding = false;
-        for (int i = 0; i < tokens; i++)
+        double[] Mask(Tensor<T> rows)
         {
-            bool real = values[i * width] != PadTokenId;
-            mask[i] = real ? 1.0 : 0.0;
-            anyPadding |= !real;
+            var values = rows.Cast<double>().ToArray();
+            var mask = new double[tokens];
+            for (int i = 0; i < tokens; i++) mask[i] = values[i * width] != PadTokenId ? 1.0 : 0.0;
+            return mask;
         }
 
-        if (!anyPadding) return null;
+        // A plan being traced also serves later inputs, which may be padded where this one is not.
+        bool tracing = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive;
+        if (!tracing && !Mask(input).Contains(0.0)) return null;
         int seq = packed ? input.Shape[input.Rank - 2] : input.Shape[input.Rank - 1];
-        return new Tensor<double>(mask, new[] { tokens / seq, seq }).Cast<T>();
+        return LayoutSpatialAttentionBias.FromValues("LayoutKeyPaddingMask", input, new[] { tokens / seq, seq }, Mask);
     }
 
     /// <summary>LayoutLM's (BERT's) pad token id.</summary>

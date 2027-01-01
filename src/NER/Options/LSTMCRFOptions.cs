@@ -66,11 +66,8 @@ public class LSTMCRFOptions : NeuralNetworkOptions
     /// <b>For Beginners:</b> Creates an independent copy. Changes to the copy won't affect the original.
     /// </para>
     /// </remarks>
-    public LSTMCRFOptions(LSTMCRFOptions other)
+    public LSTMCRFOptions(LSTMCRFOptions other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         EmbeddingDimension = other.EmbeddingDimension;
         HiddenDimension = other.HiddenDimension;

@@ -80,7 +80,8 @@
     "lists": {
       "proven": false,
       "missing": [
-        "OptionsFidelityBaselines.cs: 1 for EmotiVoiceOptions"
+        "src/AiDotNet.Generators/OptionsFidelityBaselines.cs: 1 for EmotiVoiceOptions",
+        "tests/AiDotNet.Tests/ModelDone/ModelGateBaseline.txt: 10 for EmotiVoice`1"
       ]
     },
     "start": {

@@ -56,21 +56,52 @@ internal sealed partial class Sam2Network<T>
             int k = points.Shape[1];
             bool pad = boxes is null;
             int count = k + (pad ? 1 : 0);
-            var fourier = new Tensor<T>(new[] { n, count, p });
-            // Kind 0 is padding (not-a-point), kinds 1 to 4 the point embeddings of labels 0 to 3.
+            if (labels.LazySource is null)
+            {
+                for (int b = 0; b < n; b++)
+                    for (int i = 0; i < k; i++)
+                    {
+                        int label = (int)Math.Round(NumOps.ToDouble(labels[b, i]));
+                        if (label != -1 && label is < 0 or > 3)
+                            throw new ArgumentException($"Point label {label} is not -1, 0, 1, 2 or 3.", nameof(labels));
+                    }
+            }
+            // Use the same engine-op path for both eager and traced inputs so eager and compiled
+            // runs compute identical Fourier features with zero rounding drift.
+            Tensor<T> pts = points;
+            Tensor<T> lbls = labels;
+            if (pad)
+            {
+                var padPts = new Tensor<T>(new[] { n, 1, 2 });
+                var padLbls = new Tensor<T>(new[] { n, 1 });
+                padLbls.AsWritableSpan().Fill(NumOps.FromDouble(-1));
+                pts = _engine.TensorConcatenate(new[] { pts, padPts }, 1);
+                lbls = _engine.TensorConcatenate(new[] { lbls, padLbls }, 1);
+            }
+            int half = p / 2;
+            var gaussData = new double[2 * half];
+            for (int j = 0; j < half; j++)
+            {
+                gaussData[j] = 2 * Math.PI * _gaussian[0, j];
+                gaussData[half + j] = 2 * Math.PI * _gaussian[1, j];
+            }
+            var gauss = new Tensor<double>(gaussData, new[] { 2, half }).Cast<T>();
+            var norm = _engine.TensorSubtract(
+                _engine.TensorMultiplyScalar(
+                    _engine.TensorAddScalar(pts, NumOps.FromDouble(0.5)),
+                    NumOps.FromDouble(2.0 / c.ImageSize)),
+                _engine.TensorFullLike(pts, NumOps.One));
+            var angles = _engine.TensorMatMul(_engine.Reshape(norm, new[] { n * count, 2 }), gauss);
+            var sinCos = _engine.TensorConcatenate(new[] { _engine.TensorSin(angles), _engine.TensorCos(angles) }, 1);
+            var lbls3d = _engine.Reshape(lbls, new[] { n, count, 1 });
             var kinds = new Tensor<T>[5];
-            for (int i = 0; i < kinds.Length; i++) kinds[i] = new Tensor<T>(new[] { n, count, 1 });
-            for (int b = 0; b < n; b++)
-                for (int i = 0; i < count; i++)
-                {
-                    int label = i < k ? (int)Math.Round(NumOps.ToDouble(labels[b, i])) : -1;
-                    if (label == -1) { kinds[0][b, i, 0] = NumOps.One; continue; }
-                    double x = (NumOps.ToDouble(points[b, i, 0]) + 0.5) / c.ImageSize, y = (NumOps.ToDouble(points[b, i, 1]) + 0.5) / c.ImageSize;
-                    var f = Fourier(x, y);
-                    for (int j = 0; j < p; j++) fourier[(b * count + i) * p + j] = NumOps.FromDouble(f[j]);
-                    if (label is < 0 or > 3) throw new ArgumentException($"Point label {label} is not -1, 0, 1, 2 or 3.", nameof(labels));
-                    kinds[label + 1][b, i, 0] = NumOps.One;
-                }
+            kinds[0] = _engine.TensorEquals(lbls3d, NumOps.FromDouble(-1));
+            for (int kind = 1; kind < 5; kind++)
+                kinds[kind] = _engine.TensorEquals(lbls3d, NumOps.FromDouble(kind - 1));
+            var notPad = _engine.ScalarMinusTensor(NumOps.One, kinds[0]);
+            var fourier = _engine.TensorMultiply(
+                _engine.Reshape(sinCos, new[] { n, count, p }),
+                _engine.TensorBroadcastTo(notPad, new[] { n, count, p }));
             var shape = new[] { n, count, p };
             Tensor<T> Kind(Tensor<T> mask, BiasFreeLinearLayer<T> embedding) => _engine.TensorMultiply(
                 _engine.TensorBroadcastTo(mask, shape), _engine.TensorBroadcastTo(_engine.Reshape(Value(embedding), new[] { 1, 1, p }), shape));
@@ -142,11 +173,19 @@ internal sealed partial class Sam2Network<T>
     /// single-mask output if it is stable, else the best of the three).
     /// </summary>
     public (Tensor<T> Logits, Tensor<T> Iou, Tensor<T> ObjectScore) DecodeMasks(Tensor<T> embedding, Tensor<T>? highRes0, Tensor<T>? highRes1,
-        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask)
+        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask, bool primaryOnly = false)
     {
         var (masks, iou, _, objectScore) = DecodeAll(embedding, highRes0, highRes1, positional, sparse, dense);
-        var (logits, chosenIou, _) = SelectOutputs(masks, iou, multimask);
+        var (logits, chosenIou, _) = primaryOnly ? PrimaryMask(masks, iou) : SelectOutputs(masks, iou, multimask);
         return (logits, chosenIou, objectScore);
+    }
+
+    // Only the primary mask receives automatic foreground supervision.
+    internal (Tensor<T> Logits, Tensor<T> Iou, int Token) PrimaryMask(Tensor<T> masks, Tensor<T> iou)
+    {
+        int n = masks.Shape[0], side = masks.Shape[2];
+        return (_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { n, 1, side, side }),
+            _engine.TensorSlice(iou, new[] { 0, 0 }, new[] { n, 1 }), 0);
     }
 
     /// <summary>
@@ -164,38 +203,31 @@ internal sealed partial class Sam2Network<T>
             return (_engine.TensorSlice(masks, new[] { 0, 1, 0, 0 }, new[] { n, m - 1, side, side }),
                 _engine.TensorSlice(iou, new[] { 0, 1 }, new[] { n, m - 1 }), 1);
         if (Training)
-            return (_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { n, 1, side, side }),
-                _engine.TensorSlice(iou, new[] { 0, 0 }, new[] { n, 1 }), 0);
+            return PrimaryMask(masks, iou);
 
         // Dynamic multimask via stability: keep the single-mask output where its stability (the area above +δ over the
         // area above −δ) reaches the threshold, else the multimask output with the highest predicted IoU.
-        var chosenMasks = new Tensor<T>[n];
-        var chosenIou = new Tensor<T>[n];
-        var all = masks.ToArray();
-        for (int i = 0; i < n; i++)
+        // A captured program must choose again on every invocation. Keep the comparisons,
+        // the strict IoU tie break and the per-image choices in the tensor graph.
+        var (primary, primaryScore, _) = PrimaryMask(masks, iou);
+        if (m < 2) return (primary, primaryScore, 0);
+        var axes = new[] { 2, 3 };
+        var above = _engine.ReduceSum(_engine.TensorGreaterThan(primary, NumOps.FromDouble(c.StabilityDelta)), axes, false);
+        var within = _engine.ReduceSum(_engine.TensorGreaterThan(primary, NumOps.FromDouble(-c.StabilityDelta)), axes, false);
+        // Zero area is stable. Compare areas directly to avoid division by zero.
+        var unstable = _engine.TensorLessThan(above, _engine.TensorMultiplyScalar(within, NumOps.FromDouble(c.StabilityThreshold)));
+        var chosen = primary;
+        var score = primaryScore;
+        for (int k = 1; k < m; k++)
         {
-            int index = 0;
-            double above = 0, within = 0;
-            for (int j = 0; j < side * side; j++)
-            {
-                double v = NumOps.ToDouble(all[i * m * side * side + j]);
-                if (v > c.StabilityDelta) above++;
-                if (v > -c.StabilityDelta) within++;
-            }
-            double stability = within > 0 ? above / within : 1.0;
-            if (stability < c.StabilityThreshold)
-            {
-                double best = double.NegativeInfinity;
-                for (int k = 1; k < m; k++)
-                {
-                    double score = NumOps.ToDouble(iou[i, k]);
-                    if (score > best) { best = score; index = k; }
-                }
-            }
-            chosenMasks[i] = _engine.TensorSlice(masks, new[] { i, index, 0, 0 }, new[] { 1, 1, side, side });
-            chosenIou[i] = _engine.TensorSlice(iou, new[] { i, index }, new[] { 1, 1 });
+            var candidate = _engine.TensorSlice(iou, new[] { 0, k }, new[] { n, 1 });
+            var use = k == 1 ? unstable : _engine.TensorMultiply(unstable, _engine.TensorGreaterThan(candidate, score));
+            var logits = _engine.TensorSlice(masks, new[] { 0, k, 0, 0 }, new[] { n, 1, side, side });
+            chosen = _engine.TensorWhere(_engine.TensorBroadcastTo(_engine.Reshape(use, new[] { n, 1, 1, 1 }),
+                primary.Shape.ToArray()), logits, chosen);
+            score = _engine.TensorWhere(use, candidate, score);
         }
-        return (n == 1 ? chosenMasks[0] : _engine.TensorConcatenate(chosenMasks, 0), n == 1 ? chosenIou[0] : _engine.TensorConcatenate(chosenIou, 0), 0);
+        return (chosen, score, 0);
     }
 
     /// <summary>
@@ -241,6 +273,15 @@ internal sealed partial class Sam2Network<T>
             Attend(FinalAttention, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
 
         var image = _engine.Reshape(_engine.TensorPermute(keys, new[] { 0, 2, 1 }), new[] { n, p, g, g });
+        // The transposed convolutions resolve their engine through the active model lease.
+        // Carry the bound device's recorder into both pixel shuffles so their inputs
+        // remain live when the compiled program receives a different image.
+        using var recordingLease = _engine is AiDotNet.Tensors.Engines.Export.TracingEngine recorder
+            && !ReferenceEquals(AiDotNet.Engines.ModelEngineLease.Current?.Engine, recorder)
+            ? AiDotNet.Engines.ModelEngineLease.Create(recorder, ownsEngine: false,
+                options: AiDotNet.Engines.ModelEngineLease.CurrentOptions)
+            : null;
+        using var recordingScope = recordingLease?.Enter();
         Tensor<T> up;
         if (highRes0 is null || highRes1 is null)
         {

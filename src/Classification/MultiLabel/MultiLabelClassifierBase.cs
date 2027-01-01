@@ -61,6 +61,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.DeclareOptions(nameof(Options), () => Options);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -177,7 +178,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
     /// <summary>
     /// Gets the classifier options.
     /// </summary>
-    protected ClassifierOptions<T> Options { get; }
+    protected ClassifierOptions<T> Options { get; private set; }
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
@@ -250,6 +251,9 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         NumLabels = labels.Columns;
         NumClasses = 2; // Binary classification per label
         TrainMultiLabelCore(features, labels);
+
+        // Training replaces the per-label classifiers; the registry must describe the new ones.
+        InvalidateParameterComponents();
     }
 
     /// <summary>
@@ -692,11 +696,14 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = SerializeInternalUnchecked();
+            // The declared state carries what training built (the per-label classifiers), so it goes along.
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(
+                DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is MultiLabelClassifierBase<T> copyBase)
             {
-                copyBase.DeserializeInternalUnchecked(serialized);
+                copyBase.DeserializeInternalUnchecked(
+                    AiDotNet.Models.ModelStateEnvelope.ExtractOwned(copyBase.DeclaredState, serialized));
             }
             else
             {

@@ -95,6 +95,13 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
     // Relative position bias table: (2*windowSize-1)^2 entries for each head
     private Tensor<T> _relativePositionBiasTable;
     private readonly int[,] _relativePositionIndex;
+    [Scratch]
+    private readonly Tensor<int> _relativePositionIndexTensor;
+
+    // Cached index/mask tensors keyed by spatial dimensions to avoid per-step allocations
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int H, int W, int Shift), Tensor<int>> _cyclicShiftIndexCache = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int H, int W), (Tensor<int> PartitionOrder, Tensor<int> ReverseOrder, int NumWindowsH, int NumWindowsW)> _windowOrderCache = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int Batch, int H, int W, int NumWindowsH, int NumWindowsW, int Shift), Tensor<T>> _attentionMaskCache = new();
 
     // MLP layers
     [SubLayerInput("_dim")]
@@ -197,6 +204,12 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
 
         // Compute relative position index for windows
         _relativePositionIndex = ComputeRelativePositionIndex(windowSize);
+        int windowArea = windowSize * windowSize;
+        var flatBiasIndices = new int[windowArea * windowArea];
+        for (int i = 0; i < windowArea; i++)
+            for (int j = 0; j < windowArea; j++)
+                flatBiasIndices[i * windowArea + j] = _relativePositionIndex[i, j];
+        _relativePositionIndexTensor = new Tensor<int>(flatBiasIndices, [flatBiasIndices.Length]);
 
         // MLP (2-layer with GELU)
         int mlpHiddenDim = dim * mlpRatio;
@@ -326,24 +339,81 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         return merged;
     }
 
-    private static Tensor<int> CreateIndices(int[] values)
-    {
-        return new Tensor<int>((int[])values.Clone(), [values.Length]);
-    }
-
     private Tensor<T> CyclicShift(Tensor<T> x, int h, int w, int shift)
     {
-        var order = new int[h * w];
-        for (int i = 0; i < h; i++)
+        if (_cyclicShiftIndexCache.Count > 16) _cyclicShiftIndexCache.Clear();
+        var indices = _cyclicShiftIndexCache.GetOrAdd((h, w, shift), static key =>
         {
-            for (int j = 0; j < w; j++)
+            int kh = key.H, kw = key.W, ks = key.Shift;
+            var order = new int[kh * kw];
+            for (int i = 0; i < kh; i++)
             {
-                int srcI = (i - shift % h + h) % h;
-                int srcJ = (j - shift % w + w) % w;
-                order[i * w + j] = srcI * w + srcJ;
+                for (int j = 0; j < kw; j++)
+                {
+                    int srcI = (i - ks % kh + kh) % kh;
+                    int srcJ = (j - ks % kw + kw) % kw;
+                    order[i * kw + j] = srcI * kw + srcJ;
+                }
             }
-        }
-        return Engine.TensorGather(x, CreateIndices(order), axis: 1);
+            return new Tensor<int>(order, [order.Length]);
+        });
+        return Engine.TensorGather(x, indices, axis: 1);
+    }
+
+    private (Tensor<int> PartitionOrder, Tensor<int> ReverseOrder, int NumWindowsH, int NumWindowsW) GetWindowOrders(int h, int w)
+    {
+        if (_windowOrderCache.Count > 16) _windowOrderCache.Clear();
+        return _windowOrderCache.GetOrAdd((h, w), key =>
+        {
+            int kh = key.H, kw = key.W;
+            int padH = (_windowSize - kh % _windowSize) % _windowSize;
+            int padW = (_windowSize - kw % _windowSize) % _windowSize;
+            int paddedH = kh + padH;
+            int paddedW = kw + padW;
+            int numWindowsH = paddedH / _windowSize;
+            int numWindowsW = paddedW / _windowSize;
+
+            var partOrder = new int[paddedH * paddedW];
+            int destination = 0;
+            int padIndex = kh * kw;
+            for (int wh = 0; wh < numWindowsH; wh++)
+            {
+                for (int ww = 0; ww < numWindowsW; ww++)
+                {
+                    for (int i = 0; i < _windowSize; i++)
+                    {
+                        for (int j = 0; j < _windowSize; j++)
+                        {
+                            int row = wh * _windowSize + i;
+                            int col = ww * _windowSize + j;
+                            partOrder[destination++] = row < kh && col < kw
+                                ? row * kw + col
+                                : padIndex;
+                        }
+                    }
+                }
+            }
+
+            var revOrder = new int[kh * kw];
+            int winArea = _windowSize * _windowSize;
+            for (int row = 0; row < kh; row++)
+            {
+                int wh = row / _windowSize;
+                int localRow = row % _windowSize;
+                for (int col = 0; col < kw; col++)
+                {
+                    int ww = col / _windowSize;
+                    int localCol = col % _windowSize;
+                    int window = wh * numWindowsW + ww;
+                    revOrder[row * kw + col] = window * winArea + localRow * _windowSize + localCol;
+                }
+            }
+
+            return (new Tensor<int>(partOrder, [partOrder.Length]),
+                    new Tensor<int>(revOrder, [revOrder.Length]),
+                    numWindowsH,
+                    numWindowsW);
+        });
     }
 
     private (Tensor<T> windows, int numWindowsH, int numWindowsW) WindowPartition(
@@ -355,8 +425,6 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         // Pad if necessary to make dimensions divisible by window size
         int padH = (_windowSize - h % _windowSize) % _windowSize;
         int padW = (_windowSize - w % _windowSize) % _windowSize;
-        int paddedH = h + padH;
-        int paddedW = w + padW;
 
         Tensor<T> source;
         if (padH > 0 || padW > 0)
@@ -371,33 +439,11 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
             source = x;
         }
 
-        int numWindowsH = paddedH / _windowSize;
-        int numWindowsW = paddedW / _windowSize;
+        var (partOrder, _, numWindowsH, numWindowsW) = GetWindowOrders(h, w);
         int numWindows = numWindowsH * numWindowsW;
         int windowArea = _windowSize * _windowSize;
 
-        var order = new int[paddedH * paddedW];
-        int destination = 0;
-        int padIndex = h * w;
-        for (int wh = 0; wh < numWindowsH; wh++)
-        {
-            for (int ww = 0; ww < numWindowsW; ww++)
-            {
-                for (int i = 0; i < _windowSize; i++)
-                {
-                    for (int j = 0; j < _windowSize; j++)
-                    {
-                        int row = wh * _windowSize + i;
-                        int col = ww * _windowSize + j;
-                        order[destination++] = row < h && col < w
-                            ? row * w + col
-                            : padIndex;
-                    }
-                }
-            }
-        }
-
-        var gathered = Engine.TensorGather(source, CreateIndices(order), axis: 1);
+        var gathered = Engine.TensorGather(source, partOrder, axis: 1);
         var windows = Engine.Reshape(gathered, [batch * numWindows, windowArea, c]);
         return (windows, numWindowsH, numWindowsW);
     }
@@ -409,21 +455,8 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
 
         var windowSequence = Engine.Reshape(
             windows, [batch, numWindows * _windowSize * _windowSize, c]);
-        var order = new int[h * w];
-        for (int row = 0; row < h; row++)
-        {
-            for (int col = 0; col < w; col++)
-            {
-                int wh = row / _windowSize;
-                int ww = col / _windowSize;
-                int localRow = row % _windowSize;
-                int localCol = col % _windowSize;
-                int window = wh * numWindowsW + ww;
-                order[row * w + col] = window * _windowSize * _windowSize
-                    + localRow * _windowSize + localCol;
-            }
-        }
-        return Engine.TensorGather(windowSequence, CreateIndices(order), axis: 1);
+        var (_, revOrder, _, _) = GetWindowOrders(h, w);
+        return Engine.TensorGather(windowSequence, revOrder, axis: 1);
     }
 
     private Tensor<T> WindowedSelfAttention(
@@ -464,12 +497,8 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
 
         // Gather the paper's learned relative-position bias table into
         // [1, heads, windowArea, windowArea] and broadcast across windows.
-        var biasIndices = new int[windowArea * windowArea];
-        for (int i = 0; i < windowArea; i++)
-            for (int j = 0; j < windowArea; j++)
-                biasIndices[i * windowArea + j] = _relativePositionIndex[i, j];
         var relativeBias = Engine.TensorGather(
-            _relativePositionBiasTable, CreateIndices(biasIndices), axis: 0);
+            _relativePositionBiasTable, _relativePositionIndexTensor, axis: 0);
         relativeBias = Engine.Reshape(relativeBias, [windowArea, windowArea, _numHeads]);
         relativeBias = Engine.TensorPermute(relativeBias, [2, 0, 1]);
         relativeBias = Engine.Reshape(relativeBias, [1, _numHeads, windowArea, windowArea]);
@@ -502,6 +531,10 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         int paddedW = numWindowsW * _windowSize;
         bool hasPadding = paddedH != h || paddedW != w;
         if (shift == 0 && !hasPadding) return null;
+
+        var cacheKey = (batch, h, w, numWindowsH, numWindowsW, shift);
+        if (_attentionMaskCache.TryGetValue(cacheKey, out var cachedMask))
+            return cachedMask;
 
         int windowArea = _windowSize * _windowSize;
         int windowsPerBatch = numWindowsH * numWindowsW;
@@ -556,6 +589,8 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
                 [batch * windowsPerBatch, 1, windowArea, windowArea]);
         }
 
+        if (_attentionMaskCache.Count > 16) _attentionMaskCache.Clear();
+        _attentionMaskCache[cacheKey] = mask;
         return mask;
     }
 

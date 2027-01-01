@@ -36,51 +36,70 @@ public class OrthogonalInitializationStrategy<T> : InitializationStrategyBase<T>
     /// <inheritdoc />
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
     {
-        // Generate random matrix and orthogonalize via Gram-Schmidt
+        // Generate random matrix and orthogonalize via column-major Gram-Schmidt using a pooled buffer
+        // so large conv/linear layers do not fragment the LOH with multi-hundred-MB double[] arrays.
         int rows = Math.Max(inputSize, outputSize);
         int cols = Math.Min(inputSize, outputSize);
-        var flat = new double[rows * cols];
-        for (int i = 0; i < flat.Length; i++)
-            flat[i] = SampleGaussian(0, 1.0);
-
-        // Simple Gram-Schmidt orthogonalization
-        for (int c = 0; c < cols; c++)
+        int total = rows * cols;
+        var pool = System.Buffers.ArrayPool<double>.Shared;
+        double[] flat = pool.Rent(total);
+        try
         {
-            // Subtract projections onto previous columns
-            for (int prev = 0; prev < c; prev++)
+            for (int i = 0; i < total; i++)
+                flat[i] = SampleGaussian(0, 1.0);
+
+            // Column-major layout: column c lives contiguously at flat[c * rows .. (c + 1) * rows].
+            // Each previous column is already unit-normalized, so projection is simply dot(col_c, col_prev).
+            for (int c = 0; c < cols; c++)
             {
-                double dot = 0, normSq = 0;
-                for (int r = 0; r < rows; r++)
+                int colOffset = c * rows;
+                for (int prev = 0; prev < c; prev++)
                 {
-                    dot += flat[r * cols + c] * flat[r * cols + prev];
-                    normSq += flat[r * cols + prev] * flat[r * cols + prev];
-                }
-                if (normSq > 1e-10)
-                {
-                    double scale = dot / normSq;
+                    int prevOffset = prev * rows;
+                    double dot = 0;
                     for (int r = 0; r < rows; r++)
-                        flat[r * cols + c] -= scale * flat[r * cols + prev];
+                        dot += flat[colOffset + r] * flat[prevOffset + r];
+
+                    if (Math.Abs(dot) > 1e-12)
+                    {
+                        for (int r = 0; r < rows; r++)
+                            flat[colOffset + r] -= dot * flat[prevOffset + r];
+                    }
+                }
+
+                // Normalize column to unit length
+                double colNormSq = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    double v = flat[colOffset + r];
+                    colNormSq += v * v;
+                }
+                double colNorm = Math.Sqrt(colNormSq);
+                if (colNorm > 1e-10)
+                {
+                    double invNorm = 1.0 / colNorm;
+                    for (int r = 0; r < rows; r++)
+                        flat[colOffset + r] *= invNorm;
                 }
             }
 
-            // Normalize column
-            double colNorm = 0;
-            for (int r = 0; r < rows; r++)
-                colNorm += flat[r * cols + c] * flat[r * cols + c];
-            colNorm = Math.Sqrt(colNorm);
-            if (colNorm > 1e-10)
+            // Apply gain and copy to tensor
+            if (Math.Abs(_gain - 1.0) > 1e-12)
             {
-                for (int r = 0; r < rows; r++)
-                    flat[r * cols + c] *= _gain / colNorm;
+                for (int i = 0; i < total; i++)
+                    flat[i] *= _gain;
             }
-        }
 
-        // Copy to tensor
-        var span = weights.AsWritableSpan();
-        int len = Math.Min(span.Length, flat.Length);
-        ConversionsHelper.FromDoubles<T>(flat.AsSpan(0, len), span.Slice(0, len));
-        // Zero any remaining elements
-        span.Slice(len).Fill(NumOps.Zero);
+            var span = weights.AsWritableSpan();
+            int len = Math.Min(span.Length, total);
+            ConversionsHelper.FromDoubles<T>(flat.AsSpan(0, len), span.Slice(0, len));
+            // Zero any remaining elements
+            span.Slice(len).Fill(NumOps.Zero);
+        }
+        finally
+        {
+            pool.Return(flat);
+        }
     }
 
     /// <inheritdoc />

@@ -469,11 +469,165 @@ internal static class ClusteringTensorOps
         return rowPairs(tiled, ToTensor(data)).ToVector();
     }
 
+    private static bool CanPairMatricesDirectly<T>()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    /// <summary>
+    /// Computes pairwise Euclidean (or squared Euclidean) distances directly between rows of <paramref name="x"/> and
+    /// <paramref name="y"/> without materializing expanded [n*m, d] intermediate tensors. When <paramref name="symmetric"/>
+    /// is true (x and y are the same matrix), only the upper triangle is computed and mirrored with a zero diagonal.
+    /// </summary>
+    internal static Matrix<T> PairwiseEuclideanDirect<T>(Matrix<T> x, Matrix<T> y, bool squared, bool symmetric = false)
+    {
+        if (x.Columns != y.Columns)
+        {
+            throw new ArgumentException(
+                $"Matrix columns must match: x has {x.Columns}, y has {y.Columns}.");
+        }
+
+        if (symmetric && x.Rows != y.Rows)
+        {
+            throw new ArgumentException(
+                $"Symmetric pairwise distance requires equal row counts: x has {x.Rows}, y has {y.Rows}.");
+        }
+
+        int n = x.Rows;
+        int m = y.Rows;
+        int d = x.Columns;
+        if (n == 0 || m == 0)
+        {
+            return new Matrix<T>(n, m);
+        }
+
+        if (!CanPairMatricesDirectly<T>())
+        {
+            var fallback = PairwiseRowReduce(x, y, squared ? RowSquaredEuclidean<T> : RowEuclidean<T>);
+            if (symmetric)
+            {
+                var numOps = MathHelper.GetNumericOperations<T>();
+                var span = fallback.AsWritableSpan();
+                for (int i = 0; i < n; i++)
+                {
+                    span[i * n + i] = numOps.Zero;
+                }
+            }
+            return fallback;
+        }
+
+        var result = new Matrix<T>(n, m);
+        if (d == 0)
+        {
+            return result;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            long work = symmetric ? (long)n * (n - 1) / 2 * d : (long)n * m * d;
+            AiDotNet.Tensors.Helpers.CpuParallelSettings.ParallelForOrSerial(0, n, work, i =>
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                int xOff = i * d;
+                int rOff = i * m;
+                int jStart = symmetric ? i + 1 : 0;
+                if (symmetric)
+                {
+                    Unsafe.Add(ref rRef, rOff + i) = 0.0;
+                }
+
+                for (int j = jStart; j < m; j++)
+                {
+                    int yOff = j * d;
+                    double sum = 0.0;
+                    for (int c = 0; c < d; c++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, xOff + c) - Unsafe.Add(ref yRef, yOff + c);
+                        sum += diff * diff;
+                    }
+
+                    double val;
+                    if (squared)
+                    {
+                        val = sum;
+                    }
+                    else
+                    {
+                        val = Math.Sqrt(sum);
+                        if (double.IsNaN(val) || double.IsInfinity(val))
+                        {
+                            val = ScaledEuclideanDouble(ref xRef, xOff, ref yRef, yOff, d);
+                        }
+                    }
+
+                    Unsafe.Add(ref rRef, rOff + j) = val;
+                    if (symmetric)
+                    {
+                        Unsafe.Add(ref rRef, j * m + i) = val;
+                    }
+                }
+            });
+            return result;
+        }
+        else
+        {
+            long work = symmetric ? (long)n * (n - 1) / 2 * d : (long)n * m * d;
+            AiDotNet.Tensors.Helpers.CpuParallelSettings.ParallelForOrSerial(0, n, work, i =>
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                int xOff = i * d;
+                int rOff = i * m;
+                int jStart = symmetric ? i + 1 : 0;
+                if (symmetric)
+                {
+                    Unsafe.Add(ref rRef, rOff + i) = 0.0f;
+                }
+
+                for (int j = jStart; j < m; j++)
+                {
+                    int yOff = j * d;
+                    float sum = 0.0f;
+                    for (int c = 0; c < d; c++)
+                    {
+                        float diff = Unsafe.Add(ref xRef, xOff + c) - Unsafe.Add(ref yRef, yOff + c);
+                        sum += diff * diff;
+                    }
+
+                    float val;
+                    if (squared)
+                    {
+                        val = sum;
+                    }
+                    else
+                    {
+                        val = (float)Math.Sqrt(sum);
+                        if (float.IsNaN(val) || float.IsInfinity(val))
+                        {
+                            val = ScaledEuclideanFloat(ref xRef, xOff, ref yRef, yOff, d);
+                        }
+                    }
+
+                    Unsafe.Add(ref rRef, rOff + j) = val;
+                    if (symmetric)
+                    {
+                        Unsafe.Add(ref rRef, j * m + i) = val;
+                    }
+                }
+            });
+            return result;
+        }
+    }
+
     /// <summary>Exact squared Euclidean distances between every row of x and every row of y, as [x.Rows, y.Rows].</summary>
-    internal static Matrix<T> SquaredDistances<T>(Matrix<T> x, Matrix<T> y) => PairwiseRowReduce(x, y, RowSquaredEuclidean<T>);
+    internal static Matrix<T> SquaredDistances<T>(Matrix<T> x, Matrix<T> y) => PairwiseEuclideanDirect(x, y, squared: true);
 
     /// <summary>Exact Euclidean distances between every row of x and every row of y, as [x.Rows, y.Rows].</summary>
-    internal static Matrix<T> Distances<T>(Matrix<T> x, Matrix<T> y) => PairwiseRowReduce(x, y, RowEuclidean<T>);
+    internal static Matrix<T> Distances<T>(Matrix<T> x, Matrix<T> y) => PairwiseEuclideanDirect(x, y, squared: false);
 
     /// <summary>Squared Euclidean distance from one point to every row of data.</summary>
     internal static Vector<T> SquaredDistancesToPoint<T>(Vector<T> point, Matrix<T> data)

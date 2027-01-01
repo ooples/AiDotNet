@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using SysVector = System.Numerics.Vector;
+using VecDouble = System.Numerics.Vector<double>;
 using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
@@ -274,12 +276,83 @@ internal static class SelectorTensorOps
     }
 
     /// <summary>Column sample variances (divisor n - 1) of an [n, m] tensor, as [m].</summary>
-    public static Tensor<T> ColumnSampleVariance<T>(Tensor<T> x) =>
-        ColumnMeanOfSquares(FilterStatisticTensorOps.CenterColumns(x), x.Shape[0] - 1);
+    public static Tensor<T> ColumnSampleVariance<T>(Tensor<T> x)
+    {
+        if (typeof(T) == typeof(double) && IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2 && x.Shape[0] > 1 && x.Shape[1] > 0)
+            return ColumnVarianceDouble<T>(x, x.Shape[0] - 1);
+        return ColumnMeanOfSquares(FilterStatisticTensorOps.CenterColumns(x), x.Shape[0] - 1);
+    }
 
     /// <summary>Column population variances (divisor n) of an [n, m] tensor, as [m].</summary>
-    public static Tensor<T> ColumnVariance<T>(Tensor<T> x) =>
-        ColumnMeanOfSquares(FilterStatisticTensorOps.CenterColumns(x), x.Shape[0]);
+    public static Tensor<T> ColumnVariance<T>(Tensor<T> x)
+    {
+        if (typeof(T) == typeof(double) && IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2 && x.Shape[0] > 0 && x.Shape[1] > 0)
+            return ColumnVarianceDouble<T>(x, x.Shape[0]);
+        return ColumnMeanOfSquares(FilterStatisticTensorOps.CenterColumns(x), x.Shape[0]);
+    }
+
+    private static Tensor<T> ColumnVarianceDouble<T>(Tensor<T> x, int divisor)
+    {
+        int n = x.Shape[0];
+        int m = x.Shape[1];
+        var result = new Tensor<T>(new[] { m });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        double[] means = System.Buffers.ArrayPool<double>.Shared.Rent(m);
+        try
+        {
+            Array.Clear(means, 0, m);
+            ref double mRef = ref means[0];
+            for (int r = 0; r < n; r++)
+            {
+                int rowOff = r * m;
+                int j = 0;
+                for (; j <= m - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)), mv + xv);
+                }
+                for (; j < m; j++)
+                    Unsafe.Add(ref mRef, j) += Unsafe.Add(ref src, rowOff + j);
+            }
+
+            double invN = 1.0 / n;
+            for (int j = 0; j < m; j++)
+                Unsafe.Add(ref mRef, j) *= invN;
+
+            for (int r = 0; r < n; r++)
+            {
+                int rowOff = r * m;
+                int j = 0;
+                for (; j <= m - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                    var d = xv - mv;
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, j)), vv + d * d);
+                }
+                for (; j < m; j++)
+                {
+                    double d = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref mRef, j);
+                    Unsafe.Add(ref dst, j) += d * d;
+                }
+            }
+
+            double invDiv = 1.0 / divisor;
+            for (int j = 0; j < m; j++)
+                Unsafe.Add(ref dst, j) *= invDiv;
+
+            return result;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<double>.Shared.Return(means);
+        }
+    }
 
     /// <summary>
     /// Lag products <c>sum_{i &lt; n - lag} x[i, j] * x[i + lag, j]</c> of every column of an [n, m] tensor, as [m].
@@ -1271,6 +1344,12 @@ internal static class SelectorTensorOps
     /// </summary>
     public static Tensor<T> FClassif<T>(Tensor<T> x, Vector<T> target, out Tensor<T> pValues)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return FClassifDirect(x.AsSpan(), x.Shape[0], x.Shape[1], target, out pValues);
+        }
+
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int n = x.Shape[0];
@@ -1285,10 +1364,216 @@ internal static class SelectorTensorOps
             return PreprocessingTensorOps.Filled(new[] { p }, ops.Zero);
         }
 
+        if (typeof(T) == typeof(double) && IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2 && p > 0)
+        {
+            var scoresDirect = FClassifDouble<T>(x, classIndex, k, dfBetween, dfWithin);
+            pValues = FilterStatisticTensorOps.FSurvival(scoresDirect, dfBetween, dfWithin);
+            return scoresDirect;
+        }
+
         var between = ClassScatter(x, new Tensor<int>(classIndex, new[] { n }), k, out var within);
         var msb = engine.TensorDivideScalar(between, ops.FromDouble(dfBetween));
         var msw = engine.TensorDivideScalar(within, ops.FromDouble(dfWithin));
         var scores = SeparationRatio(msb, msw, 1e-10);
+        pValues = FilterStatisticTensorOps.FSurvival(scores, dfBetween, dfWithin);
+        return scores;
+    }
+
+    internal static Tensor<T> FClassifMatrix<T>(Matrix<T> data, Vector<T> target, out Tensor<T> pValues)
+    {
+        return FClassifDirect(data.AsSpan(), data.Rows, data.Columns, target, out pValues);
+    }
+
+    private static Tensor<T> FClassifDirect<T>(ReadOnlySpan<T> xSpan, int n, int p, Vector<T> target, out Tensor<T> pValues)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        PreprocessingTensorOps.ClassLabels(target, out var classes, out var classIndex);
+        int k = classes.Length;
+        int dfBetween = k - 1;
+        int dfWithin = n - k;
+        if (dfBetween <= 0 || dfWithin <= 0)
+        {
+            pValues = PreprocessingTensorOps.Filled(new[] { p }, ops.One);
+            return PreprocessingTensorOps.Filled(new[] { p }, ops.Zero);
+        }
+
+        var scores = new Tensor<T>(new[] { p });
+        if (p == 0)
+        {
+            pValues = new Tensor<T>(new[] { 0 });
+            return scores;
+        }
+
+        int kp = k * p;
+        int[] classCounts = ArrayPool<int>.Shared.Rent(k);
+        double[] classSums = ArrayPool<double>.Shared.Rent(kp);
+        double[] totalSums = ArrayPool<double>.Shared.Rent(p);
+        double[] between = ArrayPool<double>.Shared.Rent(p);
+        double[] within = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(classCounts, 0, k);
+            Array.Clear(classSums, 0, kp);
+            Array.Clear(totalSums, 0, p);
+            Array.Clear(between, 0, p);
+            Array.Clear(within, 0, p);
+
+            ref double classSumRef = ref MemoryMarshal.GetReference(classSums.AsSpan());
+            ref double totalSumRef = ref MemoryMarshal.GetReference(totalSums.AsSpan());
+            ref double withinRef = ref MemoryMarshal.GetReference(within.AsSpan());
+            int vecCount = VecDouble.Count;
+            bool useSimd = SysVector.IsHardwareAccelerated && p >= vecCount;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int c = classIndex[i];
+                    classCounts[c]++;
+                    int rowOff = i * p;
+                    int cOff = c * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            var vcs = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref classSumRef, cOff + j)));
+                            var vts = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref totalSumRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref classSumRef, cOff + j)), vcs + v);
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref totalSumRef, j)), vts + v);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref src, rowOff + j);
+                        Unsafe.Add(ref classSumRef, cOff + j) += v;
+                        Unsafe.Add(ref totalSumRef, j) += v;
+                    }
+                }
+
+                double invN = 1.0 / n;
+                for (int j = 0; j < p; j++)
+                    totalSums[j] *= invN;
+
+                for (int c = 0; c < k; c++)
+                {
+                    int cnt = classCounts[c];
+                    if (cnt == 0) continue;
+                    double invCnt = 1.0 / cnt;
+                    int cOff = c * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double cm = classSums[cOff + j] * invCnt;
+                        classSums[cOff + j] = cm;
+                        double d = cm - totalSums[j];
+                        between[j] += cnt * d * d;
+                    }
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    int cOff = classIndex[i] * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            var vcm = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref classSumRef, cOff + j)));
+                            var diff = v - vcm;
+                            var vw = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref withinRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref withinRef, j)), vw + diff * diff);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref classSumRef, cOff + j);
+                        Unsafe.Add(ref withinRef, j) += d * d;
+                    }
+                }
+
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+                double invDfB = 1.0 / dfBetween;
+                double invDfW = 1.0 / dfWithin;
+                for (int j = 0; j < p; j++)
+                {
+                    double msb = between[j] * invDfB;
+                    double msw = within[j] * invDfW;
+                    Unsafe.Add(ref dst, j) = msw > 1e-10 ? msb / msw : (msb > 1e-10 ? double.PositiveInfinity : 0.0);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int c = classIndex[i];
+                    classCounts[c]++;
+                    int rowOff = i * p;
+                    int cOff = c * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref src, rowOff + j);
+                        Unsafe.Add(ref classSumRef, cOff + j) += v;
+                        Unsafe.Add(ref totalSumRef, j) += v;
+                    }
+                }
+
+                double invN = 1.0 / n;
+                for (int j = 0; j < p; j++)
+                    totalSums[j] *= invN;
+
+                for (int c = 0; c < k; c++)
+                {
+                    int cnt = classCounts[c];
+                    if (cnt == 0) continue;
+                    double invCnt = 1.0 / cnt;
+                    int cOff = c * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double cm = classSums[cOff + j] * invCnt;
+                        classSums[cOff + j] = cm;
+                        double d = cm - totalSums[j];
+                        between[j] += cnt * d * d;
+                    }
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    int cOff = classIndex[i] * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref classSumRef, cOff + j);
+                        Unsafe.Add(ref withinRef, j) += d * d;
+                    }
+                }
+
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+                double invDfB = 1.0 / dfBetween;
+                double invDfW = 1.0 / dfWithin;
+                for (int j = 0; j < p; j++)
+                {
+                    double msb = between[j] * invDfB;
+                    double msw = within[j] * invDfW;
+                    Unsafe.Add(ref dst, j) = (float)(msw > 1e-10 ? msb / msw : (msb > 1e-10 ? double.PositiveInfinity : 0.0));
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(classCounts);
+            ArrayPool<double>.Shared.Return(classSums);
+            ArrayPool<double>.Shared.Return(totalSums);
+            ArrayPool<double>.Shared.Return(between);
+            ArrayPool<double>.Shared.Return(within);
+        }
+
         pValues = FilterStatisticTensorOps.FSurvival(scores, dfBetween, dfWithin);
         return scores;
     }
@@ -1300,6 +1585,12 @@ internal static class SelectorTensorOps
     /// </summary>
     public static Tensor<T> FRegression<T>(Tensor<T> x, Vector<T> target, out Tensor<T> pValues)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return FRegressionDirect(x.AsSpan(), x.Shape[0], x.Shape[1], target, out pValues);
+        }
+
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int n = x.Shape[0];
@@ -1309,6 +1600,13 @@ internal static class SelectorTensorOps
         {
             pValues = PreprocessingTensorOps.Filled(new[] { p }, ops.One);
             return PreprocessingTensorOps.Filled(new[] { p }, ops.Zero);
+        }
+
+        if (typeof(T) == typeof(double) && IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2 && p > 0)
+        {
+            var scoresDirect = FRegressionDouble<T>(x, target, dfResidual);
+            pValues = FilterStatisticTensorOps.FSurvival(scoresDirect, 1, dfResidual);
+            return scoresDirect;
         }
 
         var xc = FilterStatisticTensorOps.CenterColumns(x);
@@ -1328,6 +1626,424 @@ internal static class SelectorTensorOps
         var scores = SeparationRatio(ssRegression, msResidual, 1e-10);
         pValues = FilterStatisticTensorOps.FSurvival(scores, 1, dfResidual);
         return scores;
+    }
+
+    internal static Tensor<T> FRegressionMatrix<T>(Matrix<T> data, Vector<T> target, out Tensor<T> pValues)
+    {
+        return FRegressionDirect(data.AsSpan(), data.Rows, data.Columns, target, out pValues);
+    }
+
+    private static Tensor<T> FRegressionDirect<T>(ReadOnlySpan<T> xSpan, int n, int p, Vector<T> target, out Tensor<T> pValues)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int dfResidual = n - 2;
+        if (dfResidual <= 0)
+        {
+            pValues = PreprocessingTensorOps.Filled(new[] { p }, ops.One);
+            return PreprocessingTensorOps.Filled(new[] { p }, ops.Zero);
+        }
+
+        var scores = new Tensor<T>(new[] { p });
+        if (p == 0)
+        {
+            pValues = new Tensor<T>(new[] { 0 });
+            return scores;
+        }
+
+        double[] meanX = ArrayPool<double>.Shared.Rent(p);
+        double[] sxx = ArrayPool<double>.Shared.Rent(p);
+        double[] sxy = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(meanX, 0, p);
+            Array.Clear(sxx, 0, p);
+            Array.Clear(sxy, 0, p);
+
+            ref double meanXRef = ref MemoryMarshal.GetReference(meanX.AsSpan());
+            ref double sxxRef = ref MemoryMarshal.GetReference(sxx.AsSpan());
+            ref double sxyRef = ref MemoryMarshal.GetReference(sxy.AsSpan());
+            int vecCount = VecDouble.Count;
+            bool useSimd = SysVector.IsHardwareAccelerated && p >= vecCount;
+            double invN = 1.0 / n;
+            double invDfR = 1.0 / dfResidual;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+                ref double ySrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                double sumY = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    sumY += Unsafe.Add(ref ySrc, i);
+                    int rowOff = i * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            var vm = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanXRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanXRef, j)), vm + v);
+                        }
+                    }
+                    for (; j < p; j++)
+                        Unsafe.Add(ref meanXRef, j) += Unsafe.Add(ref src, rowOff + j);
+                }
+
+                double meanY = sumY * invN;
+                for (int j = 0; j < p; j++)
+                    meanX[j] *= invN;
+
+                double syy = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySrc, i) - meanY;
+                    syy += dy * dy;
+                    int rowOff = i * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        var vDy = new VecDouble(dy);
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            var vm = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanXRef, j)));
+                            var dx = v - vm;
+                            var vsxx = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)));
+                            var vsxy = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxyRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)), vsxx + dx * dx);
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxyRef, j)), vsxy + dx * vDy);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref meanXRef, j);
+                        Unsafe.Add(ref sxxRef, j) += dx * dx;
+                        Unsafe.Add(ref sxyRef, j) += dx * dy;
+                    }
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    sxy[j] = sxx[j] > 1e-10 ? sxy[j] / sxx[j] : 0.0;
+                    sxx[j] = 0.0;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySrc, i) - meanY;
+                    int rowOff = i * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        var vDy = new VecDouble(dy);
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            var vm = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanXRef, j)));
+                            var vBeta = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxyRef, j)));
+                            var vRes = vDy - vBeta * (v - vm);
+                            var vSsRes = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)), vSsRes + vRes * vRes);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double res = dy - Unsafe.Add(ref sxyRef, j) * (Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref meanXRef, j));
+                        Unsafe.Add(ref sxxRef, j) += res * res;
+                    }
+                }
+
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                {
+                    double ssRes = sxx[j];
+                    double ssReg = syy - ssRes;
+                    if (ssReg < 0.0) ssReg = 0.0;
+                    double msRes = ssRes * invDfR;
+                    Unsafe.Add(ref dst, j) = msRes > 1e-10 ? ssReg / msRes : (ssReg > 1e-10 ? double.PositiveInfinity : 0.0);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+                ref float ySrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+                double sumY = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    sumY += Unsafe.Add(ref ySrc, i);
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                        Unsafe.Add(ref meanXRef, j) += Unsafe.Add(ref src, rowOff + j);
+                }
+
+                double meanY = sumY * invN;
+                for (int j = 0; j < p; j++)
+                    meanX[j] *= invN;
+
+                double syy = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySrc, i) - meanY;
+                    syy += dy * dy;
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref meanXRef, j);
+                        Unsafe.Add(ref sxxRef, j) += dx * dx;
+                        Unsafe.Add(ref sxyRef, j) += dx * dy;
+                    }
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    sxy[j] = sxx[j] > 1e-10 ? sxy[j] / sxx[j] : 0.0;
+                    sxx[j] = 0.0;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySrc, i) - meanY;
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double res = dy - Unsafe.Add(ref sxyRef, j) * (Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref meanXRef, j));
+                        Unsafe.Add(ref sxxRef, j) += res * res;
+                    }
+                }
+
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                {
+                    double ssRes = sxx[j];
+                    double ssReg = syy - ssRes;
+                    if (ssReg < 0.0) ssReg = 0.0;
+                    double msRes = ssRes * invDfR;
+                    Unsafe.Add(ref dst, j) = (float)(msRes > 1e-10 ? ssReg / msRes : (ssReg > 1e-10 ? double.PositiveInfinity : 0.0));
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(meanX);
+            ArrayPool<double>.Shared.Return(sxx);
+            ArrayPool<double>.Shared.Return(sxy);
+        }
+
+        pValues = FilterStatisticTensorOps.FSurvival(scores, 1, dfResidual);
+        return scores;
+    }
+
+    private static Tensor<T> FClassifDouble<T>(Tensor<T> x, int[] classIndex, int k, int dfBetween, int dfWithin)
+    {
+        int n = x.Shape[0];
+        int p = x.Shape[1];
+        var scores = new Tensor<T>(new[] { p });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        int[] counts = System.Buffers.ArrayPool<int>.Shared.Rent(k);
+        double[] classMeans = System.Buffers.ArrayPool<double>.Shared.Rent(k * p);
+        double[] overallMean = System.Buffers.ArrayPool<double>.Shared.Rent(p);
+        double[] within = System.Buffers.ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(counts, 0, k);
+            Array.Clear(classMeans, 0, k * p);
+            Array.Clear(overallMean, 0, p);
+            Array.Clear(within, 0, p);
+
+            ref double cmRef = ref classMeans[0];
+            ref double omRef = ref overallMean[0];
+            ref double wRef = ref within[0];
+
+            for (int r = 0; r < n; r++)
+            {
+                int ci = classIndex[r];
+                counts[ci]++;
+                int rowOff = r * p;
+                int cmOff = ci * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var cmv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cmRef, cmOff + j)));
+                    var omv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref omRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cmRef, cmOff + j)), cmv + xv);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref omRef, j)), omv + xv);
+                }
+                for (; j < p; j++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + j);
+                    Unsafe.Add(ref cmRef, cmOff + j) += v;
+                    Unsafe.Add(ref omRef, j) += v;
+                }
+            }
+
+            double invN = 1.0 / n;
+            for (int j = 0; j < p; j++)
+                Unsafe.Add(ref omRef, j) *= invN;
+
+            for (int c = 0; c < k; c++)
+            {
+                if (counts[c] > 0)
+                {
+                    double invC = 1.0 / counts[c];
+                    int cmOff = c * p;
+                    for (int j = 0; j < p; j++)
+                        Unsafe.Add(ref cmRef, cmOff + j) *= invC;
+                }
+            }
+
+            for (int r = 0; r < n; r++)
+            {
+                int ci = classIndex[r];
+                int rowOff = r * p;
+                int cmOff = ci * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var cmv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cmRef, cmOff + j)));
+                    var d = xv - cmv;
+                    var wv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref wRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref wRef, j)), wv + d * d);
+                }
+                for (; j < p; j++)
+                {
+                    double d = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref cmRef, cmOff + j);
+                    Unsafe.Add(ref wRef, j) += d * d;
+                }
+            }
+
+            double invDfB = 1.0 / dfBetween;
+            double invDfW = 1.0 / dfWithin;
+            const double eps = 1e-10;
+
+            for (int j = 0; j < p; j++)
+            {
+                double om = Unsafe.Add(ref omRef, j);
+                double between = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    double d = Unsafe.Add(ref cmRef, c * p + j) - om;
+                    between += counts[c] * d * d;
+                }
+                double msb = between * invDfB;
+                double msw = Unsafe.Add(ref wRef, j) * invDfW;
+                Unsafe.Add(ref dst, j) = msw > eps
+                    ? msb / msw
+                    : (msb > eps ? double.PositiveInfinity : 0.0);
+            }
+
+            return scores;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(counts);
+            System.Buffers.ArrayPool<double>.Shared.Return(classMeans);
+            System.Buffers.ArrayPool<double>.Shared.Return(overallMean);
+            System.Buffers.ArrayPool<double>.Shared.Return(within);
+        }
+    }
+
+    private static Tensor<T> FRegressionDouble<T>(Tensor<T> x, Vector<T> target, int dfResidual)
+    {
+        int n = x.Shape[0];
+        int p = x.Shape[1];
+        var scores = new Tensor<T>(new[] { p });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        double[] meanX = System.Buffers.ArrayPool<double>.Shared.Rent(p);
+        double[] sxx = System.Buffers.ArrayPool<double>.Shared.Rent(p);
+        double[] sxy = System.Buffers.ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(meanX, 0, p);
+            Array.Clear(sxx, 0, p);
+            Array.Clear(sxy, 0, p);
+
+            ref double mxRef = ref meanX[0];
+            ref double sxxRef = ref sxx[0];
+            ref double sxyRef = ref sxy[0];
+
+            double meanY = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                meanY += Unsafe.Add(ref yRef, r);
+                int rowOff = r * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mxRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mxRef, j)), mv + xv);
+                }
+                for (; j < p; j++)
+                    Unsafe.Add(ref mxRef, j) += Unsafe.Add(ref src, rowOff + j);
+            }
+
+            double invN = 1.0 / n;
+            meanY *= invN;
+            for (int j = 0; j < p; j++)
+                Unsafe.Add(ref mxRef, j) *= invN;
+
+            double ssTotal = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double yc = Unsafe.Add(ref yRef, r) - meanY;
+                ssTotal += yc * yc;
+                var vYc = new System.Numerics.Vector<double>(yc);
+                int rowOff = r * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mxRef, j)));
+                    var xc = xv - mv;
+                    var xxv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)));
+                    var xyv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxyRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)), xxv + xc * xc);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxyRef, j)), xyv + xc * vYc);
+                }
+                for (; j < p; j++)
+                {
+                    double xc = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref mxRef, j);
+                    Unsafe.Add(ref sxxRef, j) += xc * xc;
+                    Unsafe.Add(ref sxyRef, j) += xc * yc;
+                }
+            }
+
+            double invDfR = 1.0 / dfResidual;
+            const double eps = 1e-10;
+            for (int j = 0; j < p; j++)
+            {
+                double xx = Unsafe.Add(ref sxxRef, j);
+                double xy = Unsafe.Add(ref sxyRef, j);
+                double ssReg = xx > eps ? (xy * xy) / xx : 0.0;
+                double ssRes = ssTotal - ssReg;
+                if (ssRes < 0.0) ssRes = 0.0;
+                double msRes = ssRes * invDfR;
+                Unsafe.Add(ref dst, j) = msRes > eps
+                    ? ssReg / msRes
+                    : (ssReg > eps ? double.PositiveInfinity : 0.0);
+            }
+
+            return scores;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<double>.Shared.Return(meanX);
+            System.Buffers.ArrayPool<double>.Shared.Return(sxx);
+            System.Buffers.ArrayPool<double>.Shared.Return(sxy);
+        }
     }
 
     /// <summary>
@@ -1356,6 +2072,12 @@ internal static class SelectorTensorOps
     /// <exception cref="ArgumentException">Any feature value is negative.</exception>
     public static Tensor<T> Chi2<T>(Tensor<T> x, Vector<T> target, out Tensor<T> pValues)
     {
+        if (IsDirectCpu<T>() && IsDirectTensor(x) && x.Rank == 2
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return Chi2Direct(x.AsSpan(), x.Shape[0], x.Shape[1], target, out pValues);
+        }
+
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int n = x.Shape[0];
@@ -1377,6 +2099,137 @@ internal static class SelectorTensorOps
         var safeExpected = engine.TensorWhere(counted, expected, PreprocessingTensorOps.Filled(new[] { k, p }, ops.One));
         var terms = ZeroUnless(counted, engine.TensorDivide(engine.TensorMultiply(difference, difference), safeExpected));
         var scores = engine.ReduceSum(terms, new[] { 0 }, false);
+        pValues = ChiSquaredSurvival(scores, PreprocessingTensorOps.Filled(new[] { p }, ops.FromDouble(k - 1)));
+        return scores;
+    }
+
+    internal static Tensor<T> Chi2Matrix<T>(Matrix<T> data, Vector<T> target, out Tensor<T> pValues)
+    {
+        return Chi2Direct(data.AsSpan(), data.Rows, data.Columns, target, out pValues);
+    }
+
+    private static Tensor<T> Chi2Direct<T>(ReadOnlySpan<T> xSpan, int n, int p, Vector<T> target, out Tensor<T> pValues)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        PreprocessingTensorOps.ClassLabels(target, out var classes, out var classIndex);
+        int k = classes.Length;
+
+        var scores = new Tensor<T>(new[] { p });
+        if (p == 0 || n == 0)
+        {
+            pValues = ChiSquaredSurvival(scores, PreprocessingTensorOps.Filled(new[] { p }, ops.FromDouble(k - 1)));
+            return scores;
+        }
+
+        int kp = k * p;
+        int[] classCounts = ArrayPool<int>.Shared.Rent(k);
+        double[] observed = ArrayPool<double>.Shared.Rent(kp);
+        double[] colSums = ArrayPool<double>.Shared.Rent(p);
+        double[] scoreBuf = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(classCounts, 0, k);
+            Array.Clear(observed, 0, kp);
+            Array.Clear(colSums, 0, p);
+            Array.Clear(scoreBuf, 0, p);
+
+            ref double obsRef = ref MemoryMarshal.GetReference(observed.AsSpan());
+            ref double colSumRef = ref MemoryMarshal.GetReference(colSums.AsSpan());
+            int vecCount = VecDouble.Count;
+            bool useSimd = SysVector.IsHardwareAccelerated && p >= vecCount;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+                var vZero = VecDouble.Zero;
+                for (int i = 0; i < n; i++)
+                {
+                    int c = classIndex[i];
+                    classCounts[c]++;
+                    int rowOff = i * p;
+                    int cOff = c * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            if (SysVector.LessThanAny(v, vZero))
+                                throw new ArgumentException("Chi-squared scoring requires non-negative feature values (counts or frequencies).");
+                            var vo = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref obsRef, cOff + j)));
+                            var vc = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref colSumRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref obsRef, cOff + j)), vo + v);
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref colSumRef, j)), vc + v);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref src, rowOff + j);
+                        if (v < 0.0)
+                            throw new ArgumentException("Chi-squared scoring requires non-negative feature values (counts or frequencies).");
+                        Unsafe.Add(ref obsRef, cOff + j) += v;
+                        Unsafe.Add(ref colSumRef, j) += v;
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int c = classIndex[i];
+                    classCounts[c]++;
+                    int rowOff = i * p;
+                    int cOff = c * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        float v = Unsafe.Add(ref src, rowOff + j);
+                        if (v < 0f)
+                            throw new ArgumentException("Chi-squared scoring requires non-negative feature values (counts or frequencies).");
+                        Unsafe.Add(ref obsRef, cOff + j) += v;
+                        Unsafe.Add(ref colSumRef, j) += v;
+                    }
+                }
+            }
+
+            double invN = 1.0 / n;
+            for (int c = 0; c < k; c++)
+            {
+                double share = classCounts[c] * invN;
+                int cOff = c * p;
+                for (int j = 0; j < p; j++)
+                {
+                    double exp = share * colSums[j];
+                    if (exp > 1e-10)
+                    {
+                        double diff = observed[cOff + j] - exp;
+                        scoreBuf[j] += (diff * diff) / exp;
+                    }
+                }
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = scoreBuf[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)scoreBuf[j];
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(classCounts);
+            ArrayPool<double>.Shared.Return(observed);
+            ArrayPool<double>.Shared.Return(colSums);
+            ArrayPool<double>.Shared.Return(scoreBuf);
+        }
+
         pValues = ChiSquaredSurvival(scores, PreprocessingTensorOps.Filled(new[] { p }, ops.FromDouble(k - 1)));
         return scores;
     }

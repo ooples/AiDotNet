@@ -31,31 +31,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private IEmbeddingModel<T>? _configuredEmbeddingModel;
     private IModelExplainer<T>? _configuredModelExplainer;
 
-    /// <summary>
-    /// Configures an audio effect for audio signal processing pipelines.
-    /// </summary>
-    /// <param name="audioEffect">The audio effect implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Audio effects transform sound signals, such as applying
-    /// reverb, equalization, noise reduction, or pitch shifting. These are useful for audio
-    /// preprocessing and augmentation in speech and music ML pipelines.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureAudioEffect(IAudioEffect<T> audioEffect)
-    {
-        if (audioEffect is null)
-        {
-            throw new ArgumentNullException(nameof(audioEffect));
-        }
-
-        // Apply the effect as a composable preprocessing step (augmentation) over audio-tensor inputs.
-        // The pipeline step owns the configured effect; no separate _configuredAudioEffect mirror is
-        // maintained (AIDN096).
-        _dataPipeline.AddPreprocessingStep(
-            new Preprocessing.Audio.AudioEffectTransformer<T, TInput>(audioEffect), "audio_effect");
-        _preprocessingPipeline = _dataPipeline.PreprocessingPipeline;
-        return this;
-    }
+    // ConfigureAudioEffect removed: add AudioEffectTransformer<T, TInput> via ConfigurePreprocessing(...).
 
     /// <summary>
     /// Configures an active learning strategy for intelligently selecting training samples.

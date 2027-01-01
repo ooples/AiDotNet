@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Scoring;
 
 namespace AiDotNet.Models.Options;
@@ -21,6 +22,7 @@ namespace AiDotNet.Models.Options;
 /// This uncertainty information is valuable for decision-making.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxDepth), 3, Source = "Duan et al. 2020 (NGBoost): default base learner max_depth=3")]
 public class NGBoostRegressionOptions<T> : DecisionTreeOptions
 {
     /// <summary>

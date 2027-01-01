@@ -379,6 +379,7 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
 
             AnalyzeColumns(_columns);
             var (numericalData, categoricalData) = PreprocessData(data, _columns);

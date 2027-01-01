@@ -125,6 +125,8 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }
@@ -319,6 +321,14 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Scored(input, base.ForwardForTraining);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <see cref="BandEnergies"/> reads each batch's audio samples on the host through the 16-bit integer
+    /// WebRTC filterbank before feeding <see cref="WebRtcVadMixtureLayer{T}"/>, so a compile-once fused plan
+    /// would freeze step 1's band energies as a constant tensor on later batches.
+    /// </remarks>
+    private protected override bool HostPreprocessesTrainingInput => Network is not null;
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the

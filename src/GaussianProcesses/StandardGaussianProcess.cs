@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -77,6 +78,18 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     private readonly double _noiseVariance;
 
     /// <summary>
+    /// Cached lower Cholesky factor of _K for O(N^2) predictions instead of O(N^3) per-point re-factorization.
+    /// </summary>
+    [NonSerialized]
+    private Matrix<T>? _cachedCholeskyL;
+
+    /// <summary>
+    /// Cached solution alpha = K^{-1} y computed once during FitCore (or lazily after deserialization).
+    /// </summary>
+    [NonSerialized]
+    private Vector<T>? _cachedAlpha;
+
+    /// <summary>
     /// Initializes a new instance of the StandardGaussianProcess class.
     /// </summary>
     /// <param name="kernel">The kernel function to use for measuring similarity between data points.</param>
@@ -124,6 +137,8 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     {
         _X = X;
         _y = y;
+        _cachedCholeskyL = null;
+        _cachedAlpha = null;
         _K = CalculateKernelMatrix(X, X);
 
         // Add observation noise variance σ²_n to diagonal: K_noisy = K(X,X) + σ²_n I
@@ -133,11 +148,46 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
         if (_noiseVariance > 0)
         {
             T noiseT = _numOps.FromDouble(_noiseVariance);
-            _K = GaussianProcessEngineOps.AddToDiagonal(_K, noiseT);
+            GaussianProcessEngineOps.AddToDiagonalInPlace(_K, noiseT);
         }
 
-        // Add jitter term for numerical stability (much smaller than noise).
-        AddJitter(_K);
+        // Add jitter term for numerical stability (much smaller than noise) and reuse the resulting Cholesky factor.
+        var jitterL = GaussianProcessEngineOps.AddAdaptiveJitterAndGetCholesky(_K);
+
+        // Precompute Cholesky factor and alpha = K^{-1} y once so PredictCore runs in O(N^2) instead of O(N^3).
+        if (_decompositionType == MatrixDecompositionType.Cholesky && jitterL is not null)
+        {
+            var alphaCandidate = GaussianProcessEngineOps.SolveCholesky(jitterL, _y);
+            if (GaussianProcessEngineOps.AllFinite(alphaCandidate))
+            {
+                _cachedCholeskyL = jitterL;
+                _cachedAlpha = alphaCandidate;
+                return;
+            }
+        }
+
+        EnsureCachedFactorAndAlpha();
+    }
+
+    private void EnsureCachedFactorAndAlpha()
+    {
+        if (_cachedAlpha is not null)
+            return;
+
+        if (_decompositionType == MatrixDecompositionType.Cholesky
+            && GaussianProcessEngineOps.TryCholeskyLower(_K, out var lower))
+        {
+            var alphaCandidate = GaussianProcessEngineOps.SolveCholesky(lower, _y);
+            if (GaussianProcessEngineOps.AllFinite(alphaCandidate))
+            {
+                _cachedCholeskyL = lower;
+                _cachedAlpha = alphaCandidate;
+                return;
+            }
+        }
+
+        _cachedCholeskyL = null;
+        _cachedAlpha = SolveWithFallback(_K, _y);
     }
 
     /// <summary>
@@ -168,17 +218,25 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
+        EnsureCachedFactorAndAlpha();
         var k = CalculateKernelVector(_X, x);
 
-        // Solve _K * alpha = _y, falling back to SVD if the primary solver produces NaN.
-        // Kernels like Exponential and Laplacian produce ill-conditioned matrices where
-        // Cholesky succeeds but forward/backward substitution amplifies numerical errors.
-        var alpha = SolveWithFallback(_K, _y);
-        var mean = k.DotProduct(alpha);
+        var mean = k.DotProduct(_cachedAlpha!);
 
-        // Solve _K * v = k
-        var v = SolveWithFallback(_K, k);
-        var variance = _numOps.Subtract(OnSelection(_kernel).Calculate(x, x), k.DotProduct(v));
+        // Compute k^T K^{-1} k = ||L^{-1} k||_2^2 using forward substitution only (half the FLOPs, zero allocations)
+        T quadForm;
+        if (_cachedCholeskyL is not null
+            && GaussianProcessEngineOps.TrySolveCholeskyQuadForm(_cachedCholeskyL, k, out var qf))
+        {
+            quadForm = qf;
+        }
+        else
+        {
+            var v = SolveWithFallback(_K, k);
+            quadForm = k.DotProduct(v);
+        }
+
+        var variance = _numOps.Subtract(OnSelection(_kernel).Calculate(x, x), quadForm);
 
         // Add observation noise variance to predictive variance
         // The full predictive variance is: σ²(x) = k(x,x) - k'K⁻¹k + σ²_n
@@ -193,6 +251,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// </summary>
     private Vector<T> SolveWithFallback(Matrix<T> A, Vector<T> b)
     {
+        BuildCancellation.ThrowIfRequested();
         var result = MatrixSolutionHelper.SolveLinearSystem(A, b, _decompositionType);
 
         // Check if the result contains NaN (indicates ill-conditioned matrix for the chosen solver)
@@ -200,6 +259,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
 
         if (hasNaN && _decompositionType != MatrixDecompositionType.Svd)
         {
+            BuildCancellation.ThrowIfRequested();
             // SVD is the most numerically stable solver
             result = MatrixSolutionHelper.SolveLinearSystem(A, b, MatrixDecompositionType.Svd);
         }
@@ -262,19 +322,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
-    {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
-            }
-        }
-
-        return K;
-    }
+        => GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), X1, X2, symmetric: ReferenceEquals(X1, X2));
 
     /// <summary>
     /// Calculates the kernel values between a set of data points and a single point.
@@ -304,14 +352,5 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     private void AddJitter(Matrix<T> K) => GaussianProcessEngineOps.AddAdaptiveJitter(K);
 
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
-    {
-        var k = new Vector<T>(X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X.Rows; i++)
-        {
-            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
-        }
-
-        return k;
-    }
+        => GaussianProcessEngineOps.CalculateKernelVector(OnSelection(_kernel), X, x);
 }

@@ -45,6 +45,28 @@ public sealed class CsdiBatchTests
         var model = Model();
         model.SetTrainingMode(false);
         NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Windows(3, 0, 1));
+        NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Windows(3, 0));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void BuilderRecognizesOnlyTheConfiguredWindowLengthWithOrWithoutTheFeatureAxis()
+    {
+        using var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(Model())
+            .BuildForInference();
+        using var windows = Windows(3, 0);
+        using var explicitAxis = Windows(3, 0, 1);
+        var expected = result.Predict(explicitAxis).ToArray();
+        Assert.Equal(expected, result.Predict(windows).ToArray());
+        NetworkFaultChecks.AssertBatchEqualsRows(result.Predict, windows);
+
+        // Preserve the number of elements while changing how many steps each input row spans.
+        using var wrongLength = new Tensor<double>(new[] { 6, Length / 2 });
+        using var wrongAxes = new Tensor<double>(new[] { 3, Length / 2, 2 });
+        Assert.Throws<InputContractViolationException>(() => result.Predict(wrongLength));
+        Assert.Throws<InputContractViolationException>(() => result.Predict(wrongAxes));
+        Assert.Equal(expected, result.Predict(windows).ToArray());
     }
 
     [Fact]

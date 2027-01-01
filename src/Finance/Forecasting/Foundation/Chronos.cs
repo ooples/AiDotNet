@@ -62,6 +62,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     private readonly ChronosFinanceOptions<T>? _options;
     private ChronosT5<T>? _core;
     private Random? _trainingRandom;
+    private IReadOnlyList<Tensor<T>>? _cachedParameters;
 
     private Random TrainingRandom => _trainingRandom ?? throw new InvalidOperationException("The Chronos network is not built.");
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -102,6 +103,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         _core.InitializeLikeReference(RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         _trainingRandom = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1000);
         Layers.AddRange(layers);
+        _cachedParameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers);
     }
 
     /// <summary>
@@ -190,19 +192,21 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
 
     private double[][] Rows(Tensor<T> values, string name)
     {
-        var data = values.ToArray();
-        int[] shape = values.Shape.ToArray();
+        var data = values.Data.Span;
+        int rank = values.Rank;
         int rows, length;
-        if (shape.Length == 1) (rows, length) = (1, shape[0]);
-        else if (shape.Length == 2) (rows, length) = (shape[0], shape[1]);
-        else if (shape.Length == 3 && shape[2] == 1) (rows, length) = (shape[0], shape[1]);
-        else throw new ArgumentException($"Chronos reads series [L], [B, L] or [B, L, 1]; got [{string.Join(", ", shape)}].", name);
+        if (rank == 1) (rows, length) = (1, values.Shape[0]);
+        else if (rank == 2) (rows, length) = (values.Shape[0], values.Shape[1]);
+        else if (rank == 3 && values.Shape[2] == 1) (rows, length) = (values.Shape[0], values.Shape[1]);
+        else throw new ArgumentException($"Chronos reads series [L], [B, L] or [B, L, 1]; got [{string.Join(", ", values.Shape.ToArray())}].", name);
         if (length == 0) throw new ArgumentException("A series has no values.", name);
         var result = new double[rows][];
         for (int r = 0; r < rows; r++)
         {
-            result[r] = new double[length];
-            for (int t = 0; t < length; t++) result[r][t] = NumOps.ToDouble(data[r * length + t]);
+            var row = new double[length];
+            int rowOffset = r * length;
+            for (int t = 0; t < length; t++) row[t] = NumOps.ToDouble(data[rowOffset + t]);
+            result[r] = row;
         }
         return result;
     }
@@ -219,11 +223,19 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     private double[][] Medians(double[][] contexts, int steps)
     {
         var result = new double[contexts.Length][];
+        double[]? colBuf = null;
         for (int r = 0; r < contexts.Length; r++)
         {
             var paths = Core.SamplePaths(contexts[r], steps, Sampler());
-            result[r] = new double[steps];
-            for (int h = 0; h < steps; h++) result[r][h] = ChronosT5<T>.Median(paths.Select(p => p[h]));
+            if (colBuf is null || colBuf.Length != paths.Length) colBuf = new double[paths.Length];
+            var row = new double[steps];
+            for (int h = 0; h < steps; h++)
+            {
+                for (int s = 0; s < paths.Length; s++) colBuf[s] = paths[s][h];
+                Array.Sort(colBuf);
+                row[h] = colBuf[(colBuf.Length - 1) / 2];
+            }
+            result[r] = row;
         }
         return result;
     }
@@ -239,15 +251,30 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var contexts = Rows(historicalData, nameof(historicalData));
         int steps = Core.Settings.PredictionLength;
         if (quantiles is null || quantiles.Length == 0) return Shaped(historicalData, Medians(contexts, steps), steps);
-        if (quantiles.Any(q => !(q >= 0 && q <= 1))) throw new ArgumentOutOfRangeException(nameof(quantiles), "Quantiles must be in [0, 1].");
+        for (int q = 0; q < quantiles.Length; q++)
+        {
+            if (!(quantiles[q] >= 0 && quantiles[q] <= 1))
+                throw new ArgumentOutOfRangeException(nameof(quantiles), "Quantiles must be in [0, 1].");
+        }
         var result = new double[contexts.Length][];
+        double[]? colBuf = null;
         for (int r = 0; r < contexts.Length; r++)
         {
             var paths = Core.SamplePaths(contexts[r], steps, Sampler());
-            result[r] = new double[quantiles.Length * steps];
-            for (int q = 0; q < quantiles.Length; q++)
-                for (int h = 0; h < steps; h++)
-                    result[r][q * steps + h] = ChronosT5<T>.Quantile(paths.Select(p => p[h]), quantiles[q]);
+            if (colBuf is null || colBuf.Length != paths.Length) colBuf = new double[paths.Length];
+            var row = new double[quantiles.Length * steps];
+            for (int h = 0; h < steps; h++)
+            {
+                for (int s = 0; s < paths.Length; s++) colBuf[s] = paths[s][h];
+                Array.Sort(colBuf);
+                for (int q = 0; q < quantiles.Length; q++)
+                {
+                    double position = quantiles[q] * (colBuf.Length - 1);
+                    int below = (int)Math.Floor(position), above = Math.Min(below + 1, colBuf.Length - 1);
+                    row[q * steps + h] = colBuf[below] + (position - below) * (colBuf[above] - colBuf[below]);
+                }
+            }
+            result[r] = row;
         }
         return Shaped(historicalData, result, quantiles.Length * steps);
     }
@@ -299,9 +326,8 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var windows = Windows(input, target);
         var optimizer = _optimizer ?? throw new InvalidOperationException("The Chronos optimizer is not built.");
         var random = TrainingRandom;
-        var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
-        LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
-            () => Core.BatchLoss(windows, training: true, random), ResolveCustomStepOptimizer(optimizer),
+        var parameters = _cachedParameters ?? AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
+        LastLoss = Core.TrainStep(windows, parameters, ResolveCustomStepOptimizer(optimizer), random,
             onGradients: gradients => PublishParameterGradients(gradients));
         return true;
     }

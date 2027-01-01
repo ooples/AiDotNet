@@ -28,6 +28,10 @@ public partial class NaturalSpeech<T>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => HasPaperLayers ? OptimizerFor("generator") : null;
 
     /// <inheritdoc />
+    // Paper-layer sample training prepares host utterance state and draws per-step RNG outside the objective closure.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
@@ -104,7 +108,7 @@ public partial class NaturalSpeech<T>
         // The prior's frame count is the durations' round(Σd); the eager view read it from this step's durations at the
         // same parameters and draws, so the traced generator step takes it as a shape instead of reading it on the host.
         int priorFrames = view.PriorFrames;
-        return TrainLayers(StageLayers(), () => GeneratorLoss(u, stepSeed, adversarial: true, priorFrames), "generator", sample);
+        return TrainLayers(StageLayers(), () => GeneratorLoss(u, stepSeed, training: true, priorFrames), "generator", sample);
     }
 
     private sealed record Pass(Tensor<T>? Audio, int SliceStart, Tensor<T> AudioE2e, int SliceStartE2e, Tensor<T> Loss, int PriorFrames);
@@ -251,10 +255,12 @@ public partial class NaturalSpeech<T>
         return new Pass(audio, start, audioE2e, startE2e, loss, priorFrameCount);
     }
 
-    private Tensor<T> GeneratorLoss(Utterance u, int seed, bool adversarial, int? priorFrames = null)
+    private Tensor<T> GeneratorLoss(Utterance u, int seed, bool training, int? priorFrames = null)
     {
+        // The encoder and the duration predictor take their own training flag. Evaluating
+        // the reconstruction objective must leave dropout off even on the seeded path.
+        var pass = Forward(u, seed, training, priorFrames);
         var o = _options;
-        var pass = Forward(u, seed, training: true, priorFrames);
         var loss = pass.Loss;
         if (pass.Audio is not null)
         {
@@ -267,7 +273,7 @@ public partial class NaturalSpeech<T>
                 Engine.TensorSlice(generatedMel, new[] { 0, 0 }, new[] { rows, o.MelChannels }))));
             loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(melLoss, Ops.FromDouble(o.MelLossWeight)));
         }
-        if (!adversarial) return loss;
+        if (!training) return loss;
         var discriminators = _discriminators!;
         if (pass.Audio is not null) loss = Engine.TensorAdd(loss, AdversarialLoss(discriminators, pass.Audio, Segment(u.Audio, pass.SliceStart)));
         // L_e2e: the GAN loss only.
@@ -513,7 +519,7 @@ public partial class NaturalSpeech<T>
             if (_options.CurrentStage == NaturalSpeechStage.PhonemePretraining)
                 return PretrainingLoss(PhonemesOf(sample), random, training: false)[0];
             Core.UseMemory = _options.CurrentStage != NaturalSpeechStage.Warmup && _memoryInitialized;
-            return GeneratorLoss(Prepare(sample), random.Next(), adversarial: false)[0];
+            return GeneratorLoss(Prepare(sample), random.Next(), training: false)[0];
         }
         finally
         {

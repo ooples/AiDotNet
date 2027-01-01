@@ -1,7 +1,13 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -172,6 +178,16 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
+        if (typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && x.Rows > 0 && NumClasses > 0 && NumFeatures > 0)
+        {
+            TrainDouble(x, y);
+            return;
+        }
+
         // Compute class means
         _classMeans = ComputeClassMeans(x, y);
 
@@ -193,6 +209,166 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         _covarianceInverse = within is { Rank: > 0 }
             ? new Tensor<double>(within.Inverse(), new[] { NumFeatures, NumFeatures }).Cast<T>().ToMatrix()
             : ComputeInverse(_pooledCovariance);
+    }
+
+    private void TrainDouble(Matrix<T> x, Vector<T> y)
+    {
+        if (ClassLabels is null)
+        {
+            throw new InvalidOperationException("Model has not been fitted.");
+        }
+
+        int n = x.Rows;
+        int p = NumFeatures;
+        int cCount = NumClasses;
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+        ref double lblRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ClassLabels.AsSpan()));
+
+        int[] classIdx = ArrayPool<int>.Shared.Rent(n);
+        int[] counts = ArrayPool<int>.Shared.Rent(cCount);
+        double[] rowBuf = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(counts, 0, cCount);
+            var meansMat = new Matrix<T>(cCount, p);
+            ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meansMat.AsWritableSpan()));
+
+            int totalCount = 0;
+            for (int r = 0; r < n; r++)
+            {
+                double yr = Unsafe.Add(ref yRef, r);
+                int ci = -1;
+                for (int c = 0; c < cCount; c++)
+                {
+                    if (Unsafe.Add(ref lblRef, c) == yr)
+                    {
+                        ci = c;
+                        break;
+                    }
+                }
+                classIdx[r] = ci;
+                if (ci >= 0)
+                {
+                    counts[ci]++;
+                    totalCount++;
+                    int rowOff = r * p;
+                    int mOff = ci * p;
+                    int j = 0;
+                    for (; j <= p - simdWidth; j += simdWidth)
+                    {
+                        var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref xRef, rowOff + j)));
+                        var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, mOff + j)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, mOff + j)), mv + xv);
+                    }
+                    for (; j < p; j++)
+                    {
+                        Unsafe.Add(ref mRef, mOff + j) += Unsafe.Add(ref xRef, rowOff + j);
+                    }
+                }
+            }
+
+            var priorsVec = new Vector<T>(cCount);
+            ref double prRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(priorsVec.AsWritableSpan()));
+            double invN = 1.0 / n;
+            for (int c = 0; c < cCount; c++)
+            {
+                Unsafe.Add(ref prRef, c) = counts[c] * invN;
+                if (counts[c] > 0)
+                {
+                    double invC = 1.0 / counts[c];
+                    int mOff = c * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        Unsafe.Add(ref mRef, mOff + j) *= invC;
+                    }
+                }
+            }
+
+            _classMeans = meansMat;
+            _classPriors = priorsVec;
+
+            bool useWithin = !(_keepsEarlierCovariance || Options.RegularizationParam > 0 || n <= cCount);
+            double[]? withinCentered = useWithin ? new double[n * p] : null;
+
+            var covMat = new Matrix<T>(p, p);
+            ref double covRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(covMat.AsWritableSpan()));
+            ref double rRef = ref rowBuf[0];
+
+            for (int r = 0; r < n; r++)
+            {
+                int ci = classIdx[r];
+                if (ci < 0) continue;
+
+                int rowOff = r * p;
+                int mOff = ci * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref xRef, rowOff + j)));
+                    var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, mOff + j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rRef, j)), xv - mv);
+                }
+                for (; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, j) = Unsafe.Add(ref xRef, rowOff + j) - Unsafe.Add(ref mRef, mOff + j);
+                }
+
+                if (withinCentered is not null)
+                {
+                    Array.Copy(rowBuf, 0, withinCentered, rowOff, p);
+                }
+
+                for (int i = 0; i < p; i++)
+                {
+                    double ri = Unsafe.Add(ref rRef, i);
+                    var vRi = new System.Numerics.Vector<double>(ri);
+                    int cOff = i * p;
+                    int col = i;
+                    for (; col <= p - simdWidth; col += simdWidth)
+                    {
+                        var rk = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rRef, col)));
+                        var ck = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref covRef, cOff + col)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref covRef, cOff + col)), ck + vRi * rk);
+                    }
+                    for (; col < p; col++)
+                    {
+                        Unsafe.Add(ref covRef, cOff + col) += ri * Unsafe.Add(ref rRef, col);
+                    }
+                }
+            }
+
+            bool insufficientSamples = totalCount <= cCount;
+            int divisor = _keepsEarlierCovariance ? totalCount - cCount : totalCount;
+            double invDiv = 1.0 / Math.Max(1, divisor);
+            double diagAdd = (insufficientSamples ? 1e-6 : 0.0) + (Options.RegularizationParam > 0 ? Options.RegularizationParam : 0.0);
+
+            for (int i = 0; i < p; i++)
+            {
+                Unsafe.Add(ref covRef, i * p + i) = Unsafe.Add(ref covRef, i * p + i) * invDiv + diagAdd;
+                for (int j = i + 1; j < p; j++)
+                {
+                    double v = Unsafe.Add(ref covRef, i * p + j) * invDiv;
+                    Unsafe.Add(ref covRef, i * p + j) = v;
+                    Unsafe.Add(ref covRef, j * p + i) = v;
+                }
+            }
+
+            _pooledCovariance = covMat;
+
+            var within = withinCentered is not null ? new WithinClassCovariance(withinCentered, p) : null;
+            _covarianceInverse = within is { Rank: > 0 }
+                ? new Tensor<double>(within.Inverse(), new[] { p, p }).Cast<T>().ToMatrix()
+                : ComputeInverse(_pooledCovariance);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(classIdx);
+            ArrayPool<int>.Shared.Return(counts);
+            ArrayPool<double>.Shared.Return(rowBuf);
+        }
     }
 
     /// <summary>
@@ -234,21 +410,35 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     private WithinClassCovariance WithinClasses(Matrix<T> x, Vector<T> y)
     {
         int[] classes = GetClassIndexTensor(y).ToArray();
+        int rows = x.Rows;
         int columns = NumFeatures;
         var means = new double[NumClasses * columns];
         var counts = new int[NumClasses];
-        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
-        for (int r = 0; r < x.Rows; r++)
+        double[] values = DoubleArrays.From(x);
+        for (int r = 0; r < rows; r++)
         {
-            int count = ++counts[classes[r]];
+            int cls = classes[r];
+            int count = ++counts[cls];
+            double invCount = 1.0 / count;
+            int rowOffset = r * columns;
+            int meanOffset = cls * columns;
             for (int c = 0; c < columns; c++)
             {
-                double value = values[r * columns + c];
-                means[classes[r] * columns + c] += (value - means[classes[r] * columns + c]) / count;
+                double value = values[rowOffset + c];
+                means[meanOffset + c] += (value - means[meanOffset + c]) * invCount;
             }
         }
 
-        for (int i = 0; i < values.Length; i++) values[i] -= means[classes[i / columns] * columns + i % columns];
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOffset = r * columns;
+            int meanOffset = classes[r] * columns;
+            for (int c = 0; c < columns; c++)
+            {
+                values[rowOffset + c] -= means[meanOffset + c];
+            }
+        }
+
         return new WithinClassCovariance(values, columns);
     }
 
@@ -312,13 +502,18 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        var probs = PredictProbabilities(input);
-        if (ClassLabels is null)
+        if (_classMeans is null || _covarianceInverse is null || _classPriors is null || ClassLabels is null)
         {
-            throw new InvalidOperationException("Model has not been fitted.");
+            throw new InvalidOperationException("Model has not been trained.");
         }
 
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var logits = ComputeLinearDiscriminants(input);
+        return ClassIndicesToLabels(ArgMaxRows(logits.ToMatrix()));
     }
 
     /// <inheritdoc/>
@@ -334,26 +529,186 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
             return new Matrix<T>(0, NumClasses);
         }
 
+        if (typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            return PredictProbabilitiesDouble(input);
+        }
+
+        var logits = ComputeLinearDiscriminants(input);
+        return Engine.Softmax(logits, 1).ToMatrix();
+    }
+
+    /// <summary>
+    /// Computes the linear discriminant scores: x * (Sigma^-1 * mu_c) - 0.5 * mu_c^T * Sigma^-1 * mu_c + log(prior_c).
+    /// Because the quadratic term -0.5 * x^T * Sigma^-1 * x is shared across all classes, it cancels out in both
+    /// softmax and argmax, reducing complexity from O(C * N * F^2) to O(C * F^2 + N * F * C).
+    /// </summary>
+    private Tensor<T> ComputeLinearDiscriminants(Matrix<T> input)
+    {
         var engine = Engine;
         var samples = Tensor<T>.FromMatrix(input.Columns == NumFeatures
             ? input
             : input.GetSubMatrix(0, 0, input.Rows, NumFeatures));
+        var means = Tensor<T>.FromMatrix(_classMeans);
         var inverse = Tensor<T>.FromMatrix(_covarianceInverse);
-        var logPriors = engine.TensorLog(_classPriors.AsTensor()).ToArray();
+        var logPriors = engine.TensorLog(_classPriors.AsTensor());
         T minusHalf = NumOps.FromDouble(-0.5);
 
-        // Log posterior per class = log(prior) - 0.5 * (x - mu_c)^T Sigma^(-1) (x - mu_c)
-        var columns = new Vector<T>[NumClasses];
-        for (int c = 0; c < NumClasses; c++)
-        {
-            var diff = engine.TensorSubtract(samples, Tensor<T>.FromMatrix(_classMeans.GetSubMatrix(c, 0, 1, NumFeatures)));
-            var mahalanobis = engine.ReduceSum(
-                engine.TensorMultiply(engine.TensorMatMul(diff, inverse), diff), new[] { 1 }, false);
-            columns[c] = engine.TensorAddScalar(engine.TensorMultiplyScalar(mahalanobis, minusHalf), logPriors[c]).ToVector();
-        }
+        // Center samples and class means on the grand mean of the class centroids before multiplying by Sigma^-1.
+        // Shifting both x and mu_c by the same constant leaves (x - mu_c) exact and prevents catastrophic
+        // cancellation in x * w^T - 0.5 * mu_c * w^T when features carry a large constant offset (e.g. 1e15).
+        // Accumulate centroid mean in double precision so Half centroids with large magnitudes do not overflow 65504.
+        var center = engine.ReduceMean(means.Cast<double>(), new[] { 0 }, keepDims: true).Cast<T>();
+        var centeredMeans = engine.TensorSubtract(means, engine.TensorBroadcastTo(center, means.Shape.ToArray()));
+        var centeredSamples = engine.TensorSubtract(samples, engine.TensorBroadcastTo(center, samples.Shape.ToArray()));
 
-        // Convert to probabilities using softmax (log-sum-exp trick)
-        return engine.Softmax(Tensor<T>.FromMatrix(StackColumns(columns)), 1).ToMatrix();
+        // weights = centeredMeans * inverse  [NumClasses, NumFeatures]
+        var weights = engine.TensorMatMul(centeredMeans, inverse);
+        // quadTerm = -0.5 * sum_f(centeredMeans * weights) + log(priors)  [1, NumClasses]
+        var quadTerm = engine.ReduceSum(engine.TensorMultiply(centeredMeans, weights), new[] { 1 }, false);
+        var intercepts = engine.TensorAdd(engine.TensorMultiplyScalar(quadTerm, minusHalf), logPriors)
+            .Reshape(1, NumClasses);
+
+        // logits = centeredSamples * weights^T + intercepts  [N, NumClasses]
+        var linear = engine.TensorMatMul(centeredSamples, engine.TensorTranspose(weights));
+        return engine.TensorAdd(linear, engine.TensorBroadcastTo(intercepts, linear.Shape.ToArray()));
+    }
+
+    private Matrix<T> PredictProbabilitiesDouble(Matrix<T> input)
+    {
+        int n = input.Rows;
+        int inCols = input.Columns;
+        int p = NumFeatures;
+        int cCount = NumClasses;
+        var result = new Matrix<T>(n, cCount);
+        if (cCount == 0) return result;
+
+        ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_classMeans.AsSpan()));
+        ref double invRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_covarianceInverse.AsSpan()));
+        ref double prRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_classPriors.AsSpan()));
+        ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        // Shift-invariant linear discriminant using class 0 mean as origin (mu0):
+        // Let d_c = mu_c - mu0 and x' = x - mu0. Then x - mu_c = x' - d_c, so:
+        // logit_c(x) = x'^T (Sigma^(-1) d_c) + (log(prior_c) - 0.5 * d_c^T Sigma^(-1) d_c)
+        // The quadratic term -0.5 * x'^T Sigma^(-1) x' is identical across classes and cancels in softmax,
+        // and shifting by mu0 prevents catastrophic cancellation for large feature offsets (e.g. 1e15).
+        double[] weights = ArrayPool<double>.Shared.Rent(cCount * p);
+        double[] biases = ArrayPool<double>.Shared.Rent(cCount);
+        double[] logits = ArrayPool<double>.Shared.Rent(cCount);
+        double[] diffBuf = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            ref double wRef = ref weights[0];
+            ref double dRef = ref diffBuf[0];
+            int simdWidth = System.Numerics.Vector<double>.Count;
+
+            for (int c = 0; c < cCount; c++)
+            {
+                int mOff = c * p;
+                int wOff = c * p;
+                if (c == 0)
+                {
+                    Array.Clear(weights, 0, p);
+                    biases[0] = Math.Log(Unsafe.Add(ref prRef, 0));
+                    continue;
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref dRef, j) = Unsafe.Add(ref mRef, mOff + j) - Unsafe.Add(ref mRef, j);
+                }
+
+                double quad = 0.0;
+                for (int j = 0; j < p; j++)
+                {
+                    int invRowOff = j * p;
+                    var vDot = System.Numerics.Vector<double>.Zero;
+                    int k = 0;
+                    for (; k <= p - simdWidth; k += simdWidth)
+                    {
+                        var iv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref invRef, invRowOff + k)));
+                        var dv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, k)));
+                        vDot += iv * dv;
+                    }
+                    double sum = 0.0;
+                    for (int lane = 0; lane < simdWidth; lane++) sum += vDot[lane];
+                    for (; k < p; k++)
+                    {
+                        sum += Unsafe.Add(ref invRef, invRowOff + k) * Unsafe.Add(ref dRef, k);
+                    }
+                    Unsafe.Add(ref wRef, wOff + j) = sum;
+                    quad += Unsafe.Add(ref dRef, j) * sum;
+                }
+                biases[c] = Math.Log(Unsafe.Add(ref prRef, c)) - 0.5 * quad;
+            }
+
+            for (int r = 0; r < n; r++)
+            {
+                int rowOff = r * inCols;
+                int jx = 0;
+                for (; jx <= p - simdWidth; jx += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref xRef, rowOff + jx)));
+                    var m0v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, jx)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, jx)), xv - m0v);
+                }
+                for (; jx < p; jx++)
+                {
+                    Unsafe.Add(ref dRef, jx) = Unsafe.Add(ref xRef, rowOff + jx) - Unsafe.Add(ref mRef, jx);
+                }
+
+                double maxLogit = biases[0];
+                logits[0] = maxLogit;
+                for (int c = 1; c < cCount; c++)
+                {
+                    int wOff = c * p;
+                    var vDot = System.Numerics.Vector<double>.Zero;
+                    int j = 0;
+                    for (; j <= p - simdWidth; j += simdWidth)
+                    {
+                        var dv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, j)));
+                        var wv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref wRef, wOff + j)));
+                        vDot += dv * wv;
+                    }
+                    double dot = biases[c];
+                    for (int lane = 0; lane < simdWidth; lane++) dot += vDot[lane];
+                    for (; j < p; j++)
+                    {
+                        dot += Unsafe.Add(ref dRef, j) * Unsafe.Add(ref wRef, wOff + j);
+                    }
+                    logits[c] = dot;
+                    if (dot > maxLogit) maxLogit = dot;
+                }
+
+                double sumExp = 0.0;
+                int dstOff = r * cCount;
+                for (int c = 0; c < cCount; c++)
+                {
+                    double e = Math.Exp(logits[c] - maxLogit);
+                    Unsafe.Add(ref dstRef, dstOff + c) = e;
+                    sumExp += e;
+                }
+                double invSum = 1.0 / sumExp;
+                for (int c = 0; c < cCount; c++)
+                {
+                    Unsafe.Add(ref dstRef, dstOff + c) *= invSum;
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(weights);
+            ArrayPool<double>.Shared.Return(biases);
+            ArrayPool<double>.Shared.Return(logits);
+            ArrayPool<double>.Shared.Return(diffBuf);
+        }
     }
 
     /// <inheritdoc/>

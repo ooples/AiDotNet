@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Distributions;
 
 /// <summary>
@@ -21,8 +24,22 @@ namespace AiDotNet.Distributions;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class NormalDistribution<T> : DistributionBase<T>
 {
+    private static readonly string[] _parameterNames = ["mean", "variance"];
+    private static readonly double LogTwoPiDouble = Math.Log(2.0 * Math.PI);
+    private static readonly double SqrtTwoPiDouble = Math.Sqrt(2.0 * Math.PI);
+
     private T _mean;
     private T _variance;
+    private double _meanDouble;
+    private double _varianceDouble;
+    private double _stdDevDouble;
+    private double _invStdDev;
+    private double _invVariance;
+    private double _invTwoVariance;
+    private double _invNormalizer;
+    private double _negLogNormalizer;
+    private double _negHalfInvVariance;
+    private double _halfInvVarianceSq;
 
     /// <summary>
     /// Initializes a new Normal distribution with specified mean and variance.
@@ -36,6 +53,21 @@ public class NormalDistribution<T> : DistributionBase<T>
 
         _mean = mean;
         _variance = variance;
+        UpdateCachedValues();
+    }
+
+    private void UpdateCachedValues()
+    {
+        _meanDouble = NumOps.ToDouble(_mean);
+        _varianceDouble = NumOps.ToDouble(_variance);
+        _stdDevDouble = Math.Sqrt(_varianceDouble);
+        _invStdDev = 1.0 / _stdDevDouble;
+        _invVariance = 1.0 / _varianceDouble;
+        _invTwoVariance = 0.5 * _invVariance;
+        _invNormalizer = 1.0 / (SqrtTwoPiDouble * _stdDevDouble);
+        _negLogNormalizer = -0.5 * (LogTwoPiDouble + Math.Log(_varianceDouble));
+        _negHalfInvVariance = -0.5 * _invVariance;
+        _halfInvVarianceSq = 0.5 * _invVariance * _invVariance;
     }
 
     /// <summary>
@@ -61,11 +93,12 @@ public class NormalDistribution<T> : DistributionBase<T>
 
             _mean = value[0];
             _variance = value[1];
+            UpdateCachedValues();
         }
     }
 
     /// <inheritdoc/>
-    public override string[] ParameterNames => ["mean", "variance"];
+    public override string[] ParameterNames => _parameterNames;
 
     /// <inheritdoc/>
     public override T Mean => _mean;
@@ -76,38 +109,21 @@ public class NormalDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Pdf(T x)
     {
-        T diff = NumOps.Subtract(x, _mean);
-        T diffSquared = NumOps.Multiply(diff, diff);
-        T twoVariance = NumOps.Multiply(Two, _variance);
-        T exponent = NumOps.Negate(NumOps.Divide(diffSquared, twoVariance));
-        T normalizer = NumOps.Multiply(SqrtTwoPi, NumOps.Sqrt(_variance));
-        return NumOps.Divide(NumOps.Exp(exponent), normalizer);
+        double diff = NumOps.ToDouble(x) - _meanDouble;
+        return NumOps.FromDouble(Math.Exp(-diff * diff * _invTwoVariance) * _invNormalizer);
     }
 
     /// <inheritdoc/>
     public override T LogPdf(T x)
     {
-        T diff = NumOps.Subtract(x, _mean);
-        T diffSquared = NumOps.Multiply(diff, diff);
-        T twoVariance = NumOps.Multiply(Two, _variance);
-
-        // log(pdf) = -0.5 * log(2π) - 0.5 * log(σ²) - (x-μ)²/(2σ²)
-        T logNormalizer = NumOps.Add(
-            NumOps.Multiply(Half, LogTwoPi),
-            NumOps.Multiply(Half, NumOps.Log(_variance)));
-        T quadraticTerm = NumOps.Divide(diffSquared, twoVariance);
-
-        return NumOps.Negate(NumOps.Add(logNormalizer, quadraticTerm));
+        double diff = NumOps.ToDouble(x) - _meanDouble;
+        return NumOps.FromDouble(_negLogNormalizer - diff * diff * _invTwoVariance);
     }
 
     /// <inheritdoc/>
     public override T Cdf(T x)
     {
-        double xVal = NumOps.ToDouble(x);
-        double meanVal = NumOps.ToDouble(_mean);
-        double stdVal = Math.Sqrt(NumOps.ToDouble(_variance));
-
-        double z = (xVal - meanVal) / stdVal;
+        double z = (NumOps.ToDouble(x) - _meanDouble) * _invStdDev;
         return NumOps.FromDouble(StandardNormalCdf(z));
     }
 
@@ -119,10 +135,7 @@ public class NormalDistribution<T> : DistributionBase<T>
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
         double z = StandardNormalInverseCdf(pVal);
-        double stdVal = Math.Sqrt(NumOps.ToDouble(_variance));
-        double meanVal = NumOps.ToDouble(_mean);
-
-        return NumOps.FromDouble(meanVal + stdVal * z);
+        return NumOps.FromDouble(_meanDouble + _stdDevDouble * z);
     }
 
     /// <inheritdoc/>
@@ -130,17 +143,14 @@ public class NormalDistribution<T> : DistributionBase<T>
     {
         // d/d(mean) log(pdf) = (x - mean) / variance
         // d/d(variance) log(pdf) = -1/(2*variance) + (x-mean)²/(2*variance²)
+        double diff = NumOps.ToDouble(x) - _meanDouble;
+        double gradMean = diff * _invVariance;
+        double gradVariance = diff * diff * _halfInvVarianceSq + _negHalfInvVariance;
 
-        T diff = NumOps.Subtract(x, _mean);
-        T diffSquared = NumOps.Multiply(diff, diff);
-        T varianceSquared = NumOps.Multiply(_variance, _variance);
-
-        T gradMean = NumOps.Divide(diff, _variance);
-        T gradVariance = NumOps.Subtract(
-            NumOps.Divide(diffSquared, NumOps.Multiply(Two, varianceSquared)),
-            NumOps.Divide(One, NumOps.Multiply(Two, _variance)));
-
-        return new Vector<T>(new[] { gradMean, gradVariance });
+        var grad = new Vector<T>(2);
+        grad[0] = NumOps.FromDouble(gradMean);
+        grad[1] = NumOps.FromDouble(gradVariance);
+        return grad;
     }
 
     /// <inheritdoc/>
@@ -170,9 +180,43 @@ public class NormalDistribution<T> : DistributionBase<T>
     public override T Sample(Random random)
     {
         double z = BoxMullerNormal(random);
-        double stdVal = Math.Sqrt(NumOps.ToDouble(_variance));
-        double meanVal = NumOps.ToDouble(_mean);
-        return NumOps.FromDouble(meanVal + stdVal * z);
+        return NumOps.FromDouble(_meanDouble + _stdDevDouble * z);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Stochastic sampling draws sequential Box-Muller variates from Random")]
+    internal override void FillSamples(Random random, Span<T> destination)
+    {
+        double mean = _meanDouble;
+        double std = _stdDevDouble;
+        int count = destination.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double destRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            int i = 0;
+            for (; i + 1 < count; i += 2)
+            {
+                BoxMullerNormalPair(random, out double z0, out double z1);
+                Unsafe.Add(ref destRef, i) = mean + std * z0;
+                Unsafe.Add(ref destRef, i + 1) = mean + std * z1;
+            }
+            if (i < count)
+            {
+                Unsafe.Add(ref destRef, i) = mean + std * BoxMullerNormal(random);
+            }
+            return;
+        }
+
+        int j = 0;
+        for (; j + 1 < count; j += 2)
+        {
+            BoxMullerNormalPair(random, out double z0, out double z1);
+            destination[j] = NumOps.FromDouble(mean + std * z0);
+            destination[j + 1] = NumOps.FromDouble(mean + std * z1);
+        }
+        if (j < count)
+        {
+            destination[j] = NumOps.FromDouble(mean + std * BoxMullerNormal(random));
+        }
     }
 
     /// <summary>

@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -136,6 +141,20 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
+        var previous = (_nFeatures, _initialValues, _imputationSequence);
+        try
+        {
+            FitImputation(data);
+        }
+        catch (OperationCanceledException)
+        {
+            (_nFeatures, _initialValues, _imputationSequence) = previous;
+            throw;
+        }
+    }
+
+    private void FitImputation(Matrix<T> data)
+    {
         _nFeatures = data.Columns;
         int nSamples = data.Rows;
         _imputationSequence = new List<ImputationStep>();
@@ -163,9 +182,11 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iteration = 0; iteration < _maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var previous = xt;
             foreach (int feature in order)
             {
+                BuildCancellation.ThrowIfRequested();
                 var present = PreprocessingTensorOps.MaskPositions(
                     PreprocessingTensorOps.Not(PreprocessingTensorOps.ColumnVector(missing, feature)));
                 if (present.Length == 0)
@@ -367,6 +388,11 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     private Tensor<TW> SolveBayesianRidge<TW>(Tensor<TW> xc, Tensor<TW> yc, Tensor<TW> eigenvalues, Tensor<TW> eigenvectors, Tensor<TW> projected)
     {
+        if (typeof(TW) == typeof(double) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            return SolveBayesianRidgeDouble(xc, yc, eigenvalues, eigenvectors, projected);
+        }
+
         var ops = MathHelper.GetNumericOperations<TW>();
         const double hyper = 1e-6;
         const int maxIterations = 300;
@@ -385,6 +411,7 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         Tensor<TW>? previous = null;
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var coefficients = BayesianCoefficients(eigenvalues, eigenvectors, projected, alpha, lambda);
             var residual = Engine.TensorSubtract(
                 yc, Engine.Reshape(Engine.TensorMatMul(xc, Engine.Reshape(coefficients, new[] { p, 1 })), new[] { n }));
@@ -438,17 +465,328 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(nSamples, nFeatures);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _initialValues, _imputationSequence, ColumnIndices is null ? null : GetColumnsToProcess(nFeatures));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _initialValues, _imputationSequence, ColumnIndices is null ? null : GetColumnsToProcess(nFeatures));
+            }
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var missing = ScalerTensorOps.NanMask(x);
         var xt = Engine.TensorWhere(missing, ScalerTensorOps.BroadcastRow(_initialValues, nSamples), x);
         foreach (var step in _imputationSequence)
         {
+            BuildCancellation.ThrowIfRequested();
             xt = ApplyStep(xt, missing, step);
         }
 
         // Only the processed columns are imputed; the others keep their original values.
         var mask = ScalerTensorOps.ColumnMask<T>(nFeatures, GetColumnsToProcess(nFeatures));
         return ScalerTensorOps.MergeColumns(mask, xt, data);
+    }
+
+    private static Tensor<TW> SolveBayesianRidgeDouble<TW>(Tensor<TW> xc, Tensor<TW> yc, Tensor<TW> eigenvalues, Tensor<TW> eigenvectors, Tensor<TW> projected)
+    {
+        const double hyper = 1e-6;
+        const int maxIterations = 300;
+        const double twoHyper = 2.0 * hyper;
+        const double convergence = 1e-3;
+        int n = xc.Shape[0];
+        int p = eigenvalues.Length;
+        double evidenceCount = n + twoHyper;
+
+        ref double xcRef = ref Unsafe.As<TW, double>(ref MemoryMarshal.GetReference(xc.AsSpan()));
+        ref double ycRef = ref Unsafe.As<TW, double>(ref MemoryMarshal.GetReference(yc.AsSpan()));
+        ref double eigValRef = ref Unsafe.As<TW, double>(ref MemoryMarshal.GetReference(eigenvalues.AsSpan()));
+        ref double eigVecRef = ref Unsafe.As<TW, double>(ref MemoryMarshal.GetReference(eigenvectors.AsSpan()));
+        ref double projRef = ref Unsafe.As<TW, double>(ref MemoryMarshal.GetReference(projected.AsSpan()));
+
+        double ySqSum = 0.0;
+        for (int r = 0; r < n; r++)
+        {
+            double v = Unsafe.Add(ref ycRef, r);
+            ySqSum += v * v;
+        }
+        double variance = n > 0 ? ySqSum / n : 0.0;
+        double alpha = 1.0 / (variance + ScalerTensorOps.Float64Epsilon);
+        double lambda = 1.0;
+
+        double[] scaled = ArrayPool<double>.Shared.Rent(p);
+        double[] coef = ArrayPool<double>.Shared.Rent(p);
+        double[] prev = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            bool hasPrev = false;
+            for (int iteration = 0; iteration < maxIterations; iteration++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                double ratio = lambda / alpha;
+                for (int j = 0; j < p; j++)
+                {
+                    scaled[j] = Unsafe.Add(ref projRef, j) / (Unsafe.Add(ref eigValRef, j) + ratio);
+                }
+
+                double coefSq = 0.0;
+                for (int i = 0; i < p; i++)
+                {
+                    int rowOff = i * p;
+                    double sum = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        sum += Unsafe.Add(ref eigVecRef, rowOff + j) * scaled[j];
+                    }
+                    coef[i] = sum;
+                    coefSq += sum * sum;
+                }
+
+                double rmse = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    double pred = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        pred += Unsafe.Add(ref xcRef, rowOff + j) * coef[j];
+                    }
+                    double diff = Unsafe.Add(ref ycRef, r) - pred;
+                    rmse += diff * diff;
+                }
+
+                double gamma = 0.0;
+                for (int j = 0; j < p; j++)
+                {
+                    double ae = alpha * Unsafe.Add(ref eigValRef, j);
+                    gamma += ae / (lambda + ae);
+                }
+
+                lambda = (gamma + twoHyper) / (coefSq + twoHyper);
+                alpha = (evidenceCount - gamma) / (rmse + twoHyper);
+
+                if (hasPrev)
+                {
+                    double l1 = 0.0;
+                    for (int i = 0; i < p; i++)
+                    {
+                        l1 += Math.Abs(prev[i] - coef[i]);
+                    }
+                    if (l1 < convergence)
+                    {
+                        break;
+                    }
+                }
+
+                Array.Copy(coef, prev, p);
+                hasPrev = true;
+            }
+
+            double finalRatio = lambda / alpha;
+            for (int j = 0; j < p; j++)
+            {
+                scaled[j] = Unsafe.Add(ref projRef, j) / (Unsafe.Add(ref eigValRef, j) + finalRatio);
+            }
+
+            var result = new Tensor<TW>(new[] { p });
+            ref double resRef = ref Unsafe.As<TW, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < p; i++)
+            {
+                int rowOff = i * p;
+                double sum = 0.0;
+                for (int j = 0; j < p; j++)
+                {
+                    sum += Unsafe.Add(ref eigVecRef, rowOff + j) * scaled[j];
+                }
+                Unsafe.Add(ref resRef, i) = sum;
+            }
+            return result;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scaled);
+            ArrayPool<double>.Shared.Return(coef);
+            ArrayPool<double>.Shared.Return(prev);
+        }
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> initialValues, List<ImputationStep> sequence, int[]? selectedCols)
+    {
+        int nSamples = data.Rows;
+        int nFeatures = data.Columns;
+        var result = new Matrix<T>(nSamples, nFeatures);
+        int total = nSamples * nFeatures;
+
+        bool[] missing = ArrayPool<bool>.Shared.Rent(total);
+        try
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double initRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(initialValues.AsSpan()));
+
+            for (int r = 0; r < nSamples; r++)
+            {
+                int rowOff = r * nFeatures;
+                for (int c = 0; c < nFeatures; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (double.IsNaN(v))
+                    {
+                        missing[rowOff + c] = true;
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref initRef, c);
+                    }
+                    else
+                    {
+                        missing[rowOff + c] = false;
+                        Unsafe.Add(ref dst, rowOff + c) = v;
+                    }
+                }
+            }
+
+            for (int s = 0; s < sequence.Count; s++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                var step = sequence[s];
+                int feat = step.Feature;
+                ref double coefRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(step.Coefficients.AsSpan()));
+                double intercept = NumOps.ToDouble(step.Intercept);
+
+                for (int r = 0; r < nSamples; r++)
+                {
+                    int rowOff = r * nFeatures;
+                    if (!missing[rowOff + feat]) continue;
+
+                    double pred = 0.0;
+                    for (int j = 0; j < nFeatures; j++)
+                    {
+                        pred += Unsafe.Add(ref dst, rowOff + j) * Unsafe.Add(ref coefRef, j);
+                    }
+                    Unsafe.Add(ref dst, rowOff + feat) = pred + intercept;
+                }
+            }
+
+            if (selectedCols is not null && !PreprocessingFastPath.CoversAllColumns(selectedCols, nFeatures))
+            {
+                bool[] selected = ArrayPool<bool>.Shared.Rent(nFeatures);
+                try
+                {
+                    Array.Clear(selected, 0, nFeatures);
+                    for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+                    for (int r = 0; r < nSamples; r++)
+                    {
+                        int rowOff = r * nFeatures;
+                        for (int c = 0; c < nFeatures; c++)
+                        {
+                            if (!selected[c])
+                            {
+                                Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<bool>.Shared.Return(selected);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(missing);
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> initialValues, List<ImputationStep> sequence, int[]? selectedCols)
+    {
+        int nSamples = data.Rows;
+        int nFeatures = data.Columns;
+        var result = new Matrix<T>(nSamples, nFeatures);
+        int total = nSamples * nFeatures;
+
+        bool[] missing = ArrayPool<bool>.Shared.Rent(total);
+        try
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float initRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(initialValues.AsSpan()));
+
+            for (int r = 0; r < nSamples; r++)
+            {
+                int rowOff = r * nFeatures;
+                for (int c = 0; c < nFeatures; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (float.IsNaN(v))
+                    {
+                        missing[rowOff + c] = true;
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref initRef, c);
+                    }
+                    else
+                    {
+                        missing[rowOff + c] = false;
+                        Unsafe.Add(ref dst, rowOff + c) = v;
+                    }
+                }
+            }
+
+            for (int s = 0; s < sequence.Count; s++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                var step = sequence[s];
+                int feat = step.Feature;
+                ref float coefRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(step.Coefficients.AsSpan()));
+                float intercept = (float)NumOps.ToDouble(step.Intercept);
+
+                for (int r = 0; r < nSamples; r++)
+                {
+                    int rowOff = r * nFeatures;
+                    if (!missing[rowOff + feat]) continue;
+
+                    float pred = 0f;
+                    for (int j = 0; j < nFeatures; j++)
+                    {
+                        pred += Unsafe.Add(ref dst, rowOff + j) * Unsafe.Add(ref coefRef, j);
+                    }
+                    Unsafe.Add(ref dst, rowOff + feat) = pred + intercept;
+                }
+            }
+
+            if (selectedCols is not null && !PreprocessingFastPath.CoversAllColumns(selectedCols, nFeatures))
+            {
+                bool[] selected = ArrayPool<bool>.Shared.Rent(nFeatures);
+                try
+                {
+                    Array.Clear(selected, 0, nFeatures);
+                    for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+                    for (int r = 0; r < nSamples; r++)
+                    {
+                        int rowOff = r * nFeatures;
+                        for (int c = 0; c < nFeatures; c++)
+                        {
+                            if (!selected[c])
+                            {
+                                Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<bool>.Shared.Return(selected);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(missing);
+        }
+
+        return result;
     }
 
     /// <summary>

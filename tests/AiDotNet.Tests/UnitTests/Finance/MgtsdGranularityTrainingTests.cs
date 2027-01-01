@@ -3,6 +3,8 @@ using System.Linq;
 using System.Reflection;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -65,10 +67,11 @@ public sealed class MgtsdGranularityTrainingTests
             NetworkFaultChecks.AssertClose(new[] { coarse[0], coarse[1], 0, 0 }.Concat(x0).ToArray(),
                 targets.Skip(row * 2 * Horizon).Take(2 * Horizon).ToArray(), 1e-9, $"targets of window {row}");
             // The coarse level has no guidance; the fine one gets half of the coarse level, each step twice.
-            int fineRow = ((row * 2) + 1) * (Horizon + 1);
+            int rowWidth = guidance.Length / 4;
+            int fineRow = ((row * 2) + 1) * rowWidth;
             NetworkFaultChecks.AssertClose(new[] { coarse[0] / 2, coarse[0] / 2, coarse[1] / 2, coarse[1] / 2 },
                 guidance.Skip(fineRow).Take(Horizon).ToArray(), 1e-9, $"guidance of window {row}");
-            Assert.All(guidance.Skip(fineRow - Horizon - 1).Take(Horizon), v => Assert.Equal(0.0, v));
+            Assert.All(guidance.Skip(fineRow - rowWidth).Take(Horizon), v => Assert.Equal(0.0, v));
         }
     }
 
@@ -93,6 +96,28 @@ public sealed class MgtsdGranularityTrainingTests
         var model = Model();
         model.SetTrainingMode(false);
         NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Values(3, 0, Context, 1));
+        NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Values(3, 0, Context));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void BuilderRecognizesOnlyTheConfiguredWindowLengthWithOrWithoutTheFeatureAxis()
+    {
+        using var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(Model())
+            .BuildForInference();
+        using var windows = Values(3, 0, Context);
+        using var explicitAxis = Values(3, 0, Context, 1);
+        var expected = result.Predict(explicitAxis).ToArray();
+        Assert.Equal(expected, result.Predict(windows).ToArray());
+        NetworkFaultChecks.AssertBatchEqualsRows(result.Predict, windows);
+
+        // Preserve the number of elements while changing how many steps each input row spans.
+        using var wrongLength = new Tensor<double>(new[] { 6, Context / 2 });
+        using var wrongAxes = new Tensor<double>(new[] { 3, Context / 2, 2 });
+        Assert.Throws<InputContractViolationException>(() => result.Predict(wrongLength));
+        Assert.Throws<InputContractViolationException>(() => result.Predict(wrongAxes));
+        Assert.Equal(expected, result.Predict(windows).ToArray());
     }
 
     [Fact]
@@ -108,5 +133,60 @@ public sealed class MgtsdGranularityTrainingTests
         }
 
         Assert.Equal(Trained(), Trained());
+    }
+}
+
+[Collection("FusedTrainingSerial")]
+public sealed class MgtsdObjectiveTests
+{
+    private static MGTSD<double> Model(int hiddenDimension = 8)
+        => new(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: 16, outputSize: 4) { RandomSeed = 5 },
+            new MGTSDOptions<double>
+            {
+                ContextLength = 16, ForecastHorizon = 4, HiddenDimension = hiddenDimension,
+                NumLayers = 1, NumHeads = 2, DiffusionSteps = 4, DropoutRate = 0.4, NumGranularities = 3, Seed = 3
+            });
+
+    [Fact]
+    public void SingleFeatureDenoiserIsRejected()
+        => Assert.Throws<ArgumentOutOfRangeException>(() => Model(1));
+
+    [Fact]
+    public void ObjectiveUsesActiveLossAndRestoresModeAcrossUnevenChunks()
+    {
+        // 23 windows * 3 levels * 32 draws exceeds one 2048-row denoiser chunk.
+        static Tensor<double> Data(int width) => new(new[] { 23, width },
+            new Vector<double>(Enumerable.Range(0, 23 * width).Select(i => Math.Sin(i * 0.006)).ToArray()));
+
+        using var model = Model();
+        var objective = (ITrainingObjectiveProvider<double>)model;
+        var x = Data(16);
+        var y = Data(4);
+        model.SetTrainingMode(true);
+        double mse = objective.EvaluateTrainingObjective(x, y);
+        Assert.True(model.IsTrainingMode);
+        Assert.Equal(mse, objective.EvaluateTrainingObjective(x, y), 8);
+        Assert.Throws<ArgumentException>(() => objective.EvaluateTrainingObjective(x, new Tensor<double>(new[] { 1 })));
+        Assert.True(model.IsTrainingMode);
+
+        model.SetTrainingMode(false);
+        model.SetLossFunction(new MeanAbsoluteErrorLoss<double>());
+        double mae = objective.EvaluateTrainingObjective(x, y);
+        Assert.NotEqual(mse, mae);
+        Assert.False(model.IsTrainingMode);
+
+        // A user-defined loss must receive all rows together. Its result checks chunk weighting.
+        model.SetLossFunction(new FullBatchMae());
+        Assert.Equal(mae, objective.EvaluateTrainingObjective(x, y), 8);
+    }
+
+    private sealed class FullBatchMae : MeanAbsoluteErrorLoss<double>
+    {
+        public override double CalculateLoss(Vector<double> predicted, Vector<double> actual)
+        {
+            Assert.Equal(23 * 3 * 32 * 4, predicted.Length);
+            return base.CalculateLoss(predicted, actual);
+        }
     }
 }

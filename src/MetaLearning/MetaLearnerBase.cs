@@ -411,6 +411,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         foreach (var task in taskBatch.Tasks)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Adapt to the task using support set
             var adaptedModel = Adapt(task);
 
@@ -436,6 +438,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         {
             throw new InvalidOperationException("Cannot perform MetaTrainStep without an episodic data loader.");
         }
+
+        BuildCancellation.ThrowIfRequested();
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -477,6 +481,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         Guard.NotNull(sampler);
         if (batchSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "Batch size must be a positive integer.");
+
+        BuildCancellation.ThrowIfRequested();
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -532,6 +538,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         for (int iter = 0; iter < _options.NumMetaIterations; iter++)
         {
             BuildCancellation.ThrowIfRequested();
+
             var stepResult = MetaTrainStep(_options.MetaBatchSize);
             lossHistory.Add(stepResult.MetaLoss);
             accuracyHistory.Add(stepResult.Accuracy);
@@ -585,6 +592,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         for (int i = 0; i < numTasks; i++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             var task = DataLoader.GetNextTask();
 
             // Adapt to task
@@ -626,6 +635,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         {
             AiDotNet.MetaLearning.Algorithms.FewShotHeadModel<T, TInput, TOutput> head => head.Score(input, expected, LossFunction),
             AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput> process => process.ScoreClasses(input, expected),
+            AiDotNet.MetaLearning.Algorithms.MatchingNetworksModel<T, TInput, TOutput> matching => matching.Score(input, expected, LossFunction),
+            AiDotNet.MetaLearning.Models.TADAMModel<T, TInput, TOutput> tadam => tadam.Score(input, expected, LossFunction),
+            AiDotNet.MetaLearning.Models.RelationNetworkModel<T, TInput, TOutput> relation => relation.Score(input, expected, LossFunction),
             _ => null,
         };
 
@@ -858,17 +870,22 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         TOutput expectedOutput,
         ILossFunction<T>? lossOverride)
     {
+        BuildCancellation.ThrowIfRequested();
+
+        var effectiveLoss = lossOverride ?? LossFunction;
+        var alignedExpected = AlignTargetsForLoss(model, input, expectedOutput, effectiveLoss);
+
         // PRODUCTION PATH: Use model's built-in gradient computation (IGradientComputable)
         // This is the preferred method as it uses proper backpropagation with GPU acceleration
         if (model is IGradientComputable<T, TInput, TOutput> gradientModel)
         {
-            return gradientModel.ComputeGradients(input, expectedOutput, lossOverride ?? LossFunction);
+            return gradientModel.ComputeGradients(input, alignedExpected, effectiveLoss);
         }
 
         // FALLBACK PATH: Manual gradient computation using loss function derivative
         // This should only be used for simple models that don't implement IGradientComputable
         // WARNING: This is less efficient and may not work correctly for all model architectures
-        return ComputeGradientsFallback(model, input, expectedOutput, lossOverride);
+        return ComputeGradientsFallback(model, input, alignedExpected, lossOverride);
     }
 
     /// <summary>The entropies of the meta-model's predictions for a number of examples, read as its loss reads them.</summary>
@@ -1739,9 +1756,16 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         // Compute base loss once (shared across all samples)
         // The delegate reads the current (unperturbed) aux params
         double baseLoss = computeLoss(taskBatch);
+        if (double.IsNaN(baseLoss) || double.IsInfinity(baseLoss))
+            return;
+
+        double clipBound = Options.GradientClipThreshold.HasValue && Options.GradientClipThreshold.Value > 0
+            ? Options.GradientClipThreshold.Value
+            : 10.0;
 
         // Accumulate gradient estimates across multiple perturbation directions
         var gradientAccum = new double[auxParams.Length];
+        int validSamples = 0;
 
         for (int s = 0; s < numSamples; s++)
         {
@@ -1761,16 +1785,47 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             for (int i = 0; i < auxParams.Length; i++)
                 auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(epsilon * direction[i]));
 
+            if (double.IsNaN(perturbedLoss) || double.IsInfinity(perturbedLoss))
+                continue;
+
             // Accumulate per-component gradient estimate: g_i = (loss+ - loss0) / (epsilon * direction_i)
             double directionalGrad = (perturbedLoss - baseLoss) / epsilon;
+            if (double.IsNaN(directionalGrad) || double.IsInfinity(directionalGrad))
+                continue;
+
+            // Bound finite-difference noise when computeLoss is stochastic (e.g., diffusion or posterior sampling)
+            if (directionalGrad > clipBound) directionalGrad = clipBound;
+            else if (directionalGrad < -clipBound) directionalGrad = -clipBound;
+
             for (int i = 0; i < auxParams.Length; i++)
                 gradientAccum[i] += directionalGrad * direction[i];
+            validSamples++;
         }
 
-        // Average gradient estimates and apply update
-        double scale = learningRate / numSamples;
+        if (validSamples == 0)
+            return;
+
+        // Average gradient estimates over the valid finite samples only (so dropped non-finite perturbations do not
+        // attenuate the effective step size), then enforce the configured L2 gradient norm clip on the averaged vector.
+        double invSamples = 1.0 / validSamples;
+        double gradNormSq = 0.0;
         for (int i = 0; i < auxParams.Length; i++)
-            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(scale * gradientAccum[i]));
+        {
+            gradientAccum[i] *= invSamples;
+            gradNormSq += gradientAccum[i] * gradientAccum[i];
+        }
+
+        double clipScale = 1.0;
+        if (Options.GradientClipThreshold.HasValue && Options.GradientClipThreshold.Value > 0.0)
+        {
+            double gradNorm = Math.Sqrt(gradNormSq);
+            if (gradNorm > Options.GradientClipThreshold.Value)
+                clipScale = Options.GradientClipThreshold.Value / gradNorm;
+        }
+
+        double stepScale = learningRate * clipScale;
+        for (int i = 0; i < auxParams.Length; i++)
+            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(stepScale * gradientAccum[i]));
     }
 
     #endregion
@@ -1930,7 +1985,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     private bool TryScoreOutputs(
         ILossFunction<T> lossFunction, TOutput predictions, TOutput expectedOutput, Vector<T>? expectedVector, out T loss)
     {
-        if (lossFunction is CrossEntropyWithLogitsLoss<T>
+        if (lossFunction is CrossEntropyWithLogitsLoss<T> or Algorithms.EmbeddingObjectiveLoss<T>
             && AsBatchTensor(predictions) is { } predictedRows
             && AsBatchTensor(expectedOutput, allowVector: true) is { } targetRows)
         {
@@ -1945,8 +2000,142 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             return false;
         }
 
+        if (predictedVector.Length != expectedVector.Length
+            && TryExpandClassIndicesToOneHot(predictions, expectedOutput, out var expandedTargets)
+            && ConvertToVector(expandedTargets) is { } expandedVector
+            && expandedVector.Length == predictedVector.Length)
+        {
+            loss = lossFunction.CalculateLoss(predictedVector, expandedVector);
+            return true;
+        }
+
         loss = lossFunction.CalculateLoss(predictedVector, expectedVector);
         return true;
+    }
+
+    private protected TOutput AlignTargetsForLoss(
+        IFullModel<T, TInput, TOutput> model,
+        TInput input,
+        TOutput expectedOutput,
+        ILossFunction<T> lossFunction)
+    {
+        if (lossFunction is CrossEntropyWithLogitsLoss<T>)
+            return expectedOutput;
+
+        // MbPAHeadLoss and EmbeddingClassificationLoss encode class indices themselves;
+        // their backbone output width is the embedding width rather than the head class count.
+        if (lossFunction is AiDotNet.MetaLearning.Algorithms.MbPAHeadLoss<T>
+            || lossFunction is AiDotNet.MetaLearning.Algorithms.EmbeddingClassificationLoss<T>)
+            return expectedOutput;
+
+        if (expectedOutput is not Tensor<T> targetTensor)
+            return expectedOutput;
+
+        bool isClassIndexCandidate = targetTensor.Shape.Length == 1
+            || (targetTensor.Shape.Length == 2 && targetTensor.Shape[1] == 1);
+        if (!isClassIndexCandidate)
+            return expectedOutput;
+
+        if (input is Tensor<T> inputTensor)
+        {
+            // Only expand when the target's leading axis is the input's batch axis.
+            // An unbatched 1D input with a rank-1 one-hot target (e.g. [0, 1, 0]) must stay unchanged.
+            if (inputTensor.Rank < 2 || targetTensor.Shape[0] != inputTensor.Shape[0])
+                return expectedOutput;
+        }
+
+        // Always inspect the model's actual prediction shape rather than Architecture.OutputSize:
+        // algorithms like BOIL can adapt or project through heads whose live output width differs
+        // from the declared architecture output size.
+        var samplePred = model.Predict(input);
+        return TryExpandClassIndicesToOneHot(samplePred, expectedOutput, out var expanded)
+            ? expanded
+            : expectedOutput;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Converts a batch of scalar class-index targets into a one-hot target tensor for meta-learning loss alignment")]
+    private bool TryExpandClassIndicesToWidth(Tensor<T> targetTensor, int width, TOutput fallback, out TOutput expanded)
+    {
+        expanded = fallback;
+        if (width <= 1)
+            return false;
+
+        int batch = targetTensor.Shape[0];
+        if (batch <= 0)
+            return false;
+
+        bool validTargetShape = (targetTensor.Shape.Length == 1 && targetTensor.Shape[0] == batch)
+            || (targetTensor.Shape.Length == 2 && targetTensor.Shape[0] == batch && targetTensor.Shape[1] == 1);
+        if (!validTargetShape)
+            return false;
+
+        var targetSpan = targetTensor.AsSpan();
+        var oneHot = new Tensor<T>(new[] { batch, width });
+        var outSpan = oneHot.AsWritableSpan();
+        for (int b = 0; b < batch; b++)
+        {
+            double raw = NumOps.ToDouble(targetSpan[b]);
+            if (double.IsNaN(raw) || double.IsInfinity(raw))
+                return false;
+            int idx = (int)Math.Round(raw);
+            if (Math.Abs(raw - idx) > 1e-6 || idx < 0 || idx >= width)
+                return false;
+            outSpan[b * width + idx] = NumOps.One;
+        }
+
+        if (oneHot is TOutput typed)
+        {
+            expanded = typed;
+            return true;
+        }
+
+        return false;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Converts a batch of scalar class-index targets into a one-hot target tensor for meta-learning loss alignment")]
+    private bool TryExpandClassIndicesToOneHot(TOutput predictions, TOutput expectedOutput, out TOutput expanded)
+    {
+        expanded = expectedOutput;
+        if (predictions is not Tensor<T> predTensor || expectedOutput is not Tensor<T> targetTensor)
+            return false;
+
+        if (predTensor.Shape.Length < 2)
+            return false;
+
+        int batch = predTensor.Shape[0];
+        if (batch <= 0 || predTensor.Length % batch != 0)
+            return false;
+
+        int width = predTensor.Length / batch;
+        if (width <= 1)
+            return false;
+
+        bool validTargetShape = (targetTensor.Shape.Length == 1 && targetTensor.Shape[0] == batch)
+            || (targetTensor.Shape.Length == 2 && targetTensor.Shape[0] == batch && targetTensor.Shape[1] == 1);
+        if (!validTargetShape)
+            return false;
+
+        var targetSpan = targetTensor.AsSpan();
+        var oneHot = new Tensor<T>(predTensor.Shape.ToArray());
+        var outSpan = oneHot.AsWritableSpan();
+        for (int b = 0; b < batch; b++)
+        {
+            double raw = NumOps.ToDouble(targetSpan[b]);
+            if (double.IsNaN(raw) || double.IsInfinity(raw))
+                return false;
+            int idx = (int)Math.Round(raw);
+            if (Math.Abs(raw - idx) > 1e-6 || idx < 0 || idx >= width)
+                return false;
+            outSpan[b * width + idx] = NumOps.One;
+        }
+
+        if (oneHot is TOutput typed)
+        {
+            expanded = typed;
+            return true;
+        }
+
+        return false;
     }
 
     // A prediction with a batch axis (a matrix or a tensor of rank two or more), as a tensor; class-index targets may
@@ -2557,6 +2746,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var adaptedParams = initParams;
         for (int step = 0; step < steps; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             ParamModel.SetParameters(adaptedParams);
             var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
             adaptedParams = ApplyInnerGradients(adaptedParams, grad, innerLR, step == 0);
@@ -2573,6 +2763,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var losses = new List<T>(taskBatch.Tasks.Length);
         foreach (var t in taskBatch.Tasks)
         {
+            BuildCancellation.ThrowIfRequested();
             ParamModel.SetParameters(ip);
             losses.Add(ComputeLossFromOutput(MetaModel.Predict(t.QueryInput), t.QueryOutput));
         }

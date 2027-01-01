@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -107,6 +114,166 @@ public class SiLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </para>
     /// </remarks>
     public override T Derivative(T input) => SigmoidGatedDerivative(input);
+
+    private bool CanUseDirectCpu() =>
+        GetType() == typeof(SiLUActivation<T>)
+        && Engine.GetType() == typeof(CpuEngine)
+        && !GraphMode.IsActive
+        && GradientTape<T>.Current is null
+        && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Vector<T>(n);
+            ComputeActivateSpan(input.AsSpan(), result.AsWritableSpan(), n);
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
+    internal override bool TryDerivativeTensorDirectCpu(Tensor<T> input, out Tensor<T>? result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            result = TensorAllocator.RentUninitialized<T>(input._shape);
+            ComputeDerivativeSpan(input.AsSpan(), result.AsWritableSpan(), input.Length);
+            return true;
+        }
+
+        result = null;
+        return false;
+    }
+
+    private static void ComputeActivateSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double s = x >= 0.0 ? 1.0 / (1.0 + Math.Exp(-x)) : (Math.Exp(x) / (1.0 + Math.Exp(x)));
+                Unsafe.Add(ref outRef, i) = x * s;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+#if NET5_0_OR_GREATER
+                float s;
+                if (x >= 0.0f)
+                {
+                    s = 1.0f / (1.0f + MathF.Exp(-x));
+                }
+                else
+                {
+                    float e = MathF.Exp(x);
+                    s = e / (1.0f + e);
+                }
+                Unsafe.Add(ref outRef, i) = x * s;
+#else
+                double xd = x;
+                double s;
+                if (xd >= 0.0)
+                {
+                    s = 1.0 / (1.0 + Math.Exp(-xd));
+                }
+                else
+                {
+                    double e = Math.Exp(xd);
+                    s = e / (1.0 + e);
+                }
+                Unsafe.Add(ref outRef, i) = (float)(xd * s);
+#endif
+            }
+        }
+    }
+
+    private static void ComputeDerivativeSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                if (x > 40.0)
+                {
+                    Unsafe.Add(ref outRef, i) = 1.0;
+                }
+                else
+                {
+                    double s;
+                    if (x >= 0.0)
+                    {
+                        s = 1.0 / (1.0 + Math.Exp(-x));
+                    }
+                    else
+                    {
+                        double e = Math.Exp(x);
+                        s = e / (1.0 + e);
+                    }
+                    Unsafe.Add(ref outRef, i) = s > 0.0 ? s + x * s * (1.0 - s) : s;
+                }
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                if (x > 20.0f)
+                {
+                    Unsafe.Add(ref outRef, i) = 1.0f;
+                }
+                else
+                {
+#if NET5_0_OR_GREATER
+                    float s;
+                    if (x >= 0.0f)
+                    {
+                        s = 1.0f / (1.0f + MathF.Exp(-x));
+                    }
+                    else
+                    {
+                        float e = MathF.Exp(x);
+                        s = e / (1.0f + e);
+                    }
+                    Unsafe.Add(ref outRef, i) = s > 0.0f ? s + x * s * (1.0f - s) : s;
+#else
+                    double xd = x;
+                    double s;
+                    if (xd >= 0.0)
+                    {
+                        s = 1.0 / (1.0 + Math.Exp(-xd));
+                    }
+                    else
+                    {
+                        double e = Math.Exp(xd);
+                        s = e / (1.0 + e);
+                    }
+                    Unsafe.Add(ref outRef, i) = (float)(s > 0.0 ? s + xd * s * (1.0 - s) : s);
+#endif
+                }
+            }
+        }
+    }
 
     #region GPU Training Support
 

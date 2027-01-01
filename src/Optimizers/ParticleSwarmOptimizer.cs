@@ -142,6 +142,7 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
         // Main optimization loop
         for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             currentIterationBest = new OptimizationStepData<T, TInput, TOutput>();
 
             for (int i = 0; i < _psoOptions.SwarmSize; i++)

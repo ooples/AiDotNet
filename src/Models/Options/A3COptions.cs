@@ -36,18 +36,24 @@ public class A3COptions<T> : ReinforcementLearningOptions<T>
     /// <summary>Number of discrete actions, or the dimension of the action vector for a continuous action space.</summary>
     public int ActionSize { get; init; }
     /// <summary>Whether the action space is continuous rather than discrete.</summary>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "Mnih et al. 2016 (ICML), Sec. 4 & 5.1: discrete Atari action spaces by default")]
     public bool IsContinuous { get; init; } = false;
     /// <summary>Learning rate of the policy network.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.0001, Source = "Mnih et al. 2016 (ICML), Sec. 5.1: asynchronous actor learning rate within log-uniform [1e-4, 1e-2]")]
     public T PolicyLearningRate { get; init; }
     /// <summary>Learning rate of the value network.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.0005, Source = "Mnih et al. 2016 (ICML), Sec. 5.1: critic learning rate within log-uniform [1e-4, 1e-2]")]
     public T ValueLearningRate { get; init; }
     /// <summary>Weight of the entropy bonus in the objective, which encourages exploration.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.01, Source = "Mnih et al. 2016 (ICML), Sec. 4: entropy regularization beta = 0.01")]
     public T EntropyCoefficient { get; init; }
 
     // A3C-specific parameters
     /// <summary>Number of parallel worker agents that explore and update the shared global network.</summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "Mnih et al. 2016 (ICML), Sec. 5.1: parallel actor-learners (library CPU default 4)")]
     public int NumWorkers { get; init; } = 4;  // Number of parallel agents
     /// <summary>Maximum number of steps a worker takes before it pushes its gradients to the global network (t_max in Mnih et al. 2016).</summary>
+    [AiDotNet.Attributes.PaperDefault(5, Source = "Mnih et al. 2016 (ICML), Sec. 5.1: t_max = 5 steps per gradient push")]
     public int TMax { get; init; } = 5;  // Steps before updating global network
 
     /// <summary>Loss function used to train the value network.</summary>

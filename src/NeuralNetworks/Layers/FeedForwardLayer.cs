@@ -175,6 +175,7 @@ public partial class FeedForwardLayer<T> : LayerBase<T>, IShapeContract
     /// NOT used while a gradient tape is active or in training.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Reusable pre-allocated scratch buffer for FusedLinearInto, detached from tensor scope")]
     private Tensor<T>? _fusedLinearScratch;
 
     /// <summary>

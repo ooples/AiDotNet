@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.SpatialIndex;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -131,6 +132,8 @@ public partial class OPTICS<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         if (n < _options.MinSamples)
@@ -166,6 +169,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
         var coreDistances = new List<T>(n);
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var query = GetRow(x, i);
             var neighbors = FindNeighbors(neighborFinder, x, query, maxEpsT);
             coreDistances.Add(neighbors.Count >= _options.MinSamples
@@ -183,6 +187,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             if (processed[i]) continue;
 
             processed[i] = true;
@@ -194,6 +199,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
                 while (orderSeeds.Count > 0)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     var (reachability, currentIdx) = orderSeeds.Min;
                     orderSeeds.Remove(orderSeeds.Min);
 

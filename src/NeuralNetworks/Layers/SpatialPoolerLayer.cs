@@ -53,6 +53,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "SpatialPoolerLayer updates non-parameter Hebbian connection state outside the compiled training tape.";
+
+    /// <inheritdoc />
     /// <remarks>
     /// <para>
     /// One relation at every accepted rank: <c>Fixed(ColumnCount)</c>, the constructor's column count,
@@ -386,7 +390,7 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
         var outputMask = GlobalInhibition(activationsFlat);
 
         // Store binary mask for Hebbian learning (per Hawkins 2004, learning uses binary SDR)
-        _lastBinaryOutput = Engine.Reshape(outputMask, [ColumnCount]);
+        SaveForBackward(ref _lastBinaryOutput, Engine.Reshape(outputMask, [ColumnCount]));
 
         // Emit the canonical BINARY sparse distributed representation: active
         // columns = 1, inactive = 0 (Ahmad & Hawkins 2015, "Properties of Sparse
@@ -527,6 +531,8 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
         // forward (TensorMaxValue/range = Inf → Inf/Inf). That was a root cause of
         // the HTM "Predict became non-finite after N Train calls" failures.
         Connections = Engine.TensorClamp(Connections, NumOps.Zero, NumOps.One);
+        // Learning replaced the tensor; save, copy and the engine follow the registered one.
+        RegisterBuffer(Connections, nameof(Connections), PersistentTensorRole.Weights);
     }
 
 

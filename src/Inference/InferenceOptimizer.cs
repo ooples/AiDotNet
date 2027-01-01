@@ -15,6 +15,12 @@ using AiDotNet.Validation;
 namespace AiDotNet.Inference;
 
 /// <summary>
+/// The model resolves its native branches in ResolveLazyLayerShapes. Its parameter order
+/// is not a sequence of compatible input and output shapes.
+/// </summary>
+internal interface IResolvesInferenceBranches { }
+
+/// <summary>
 /// Applies inference optimizations to neural network models based on configuration.
 /// </summary>
 /// <remarks>
@@ -149,6 +155,13 @@ internal class InferenceOptimizer<T>
         anyApplied |= ApplyWeightOnlyQuantization(workingModel);
         _int8Storage = MeasureInt8Storage(workingModel);
         anyApplied |= Initialize(workingModel);
+
+        // A new layer starts in training mode, and predicting only switches the layers of a network that is itself in
+        // training mode. A loaded network is not, so its new layers would keep predicting through their training path.
+        if (anyApplied)
+        {
+            foreach (var layer in workingModel.Layers) layer.SetTrainingMode(workingModel.IsTrainingMode);
+        }
 
         return (workingModel, anyApplied);
     }
@@ -525,6 +538,14 @@ internal class InferenceOptimizer<T>
     /// </summary>
     private static void ResolveLazyLayers(NeuralNetworkBase<T> model)
     {
+        if (model is IResolvesInferenceBranches)
+        {
+            // A sequential walk can permanently bind a lazy kernel to the wrong channel
+            // count before Predict or graph capture gets a chance to run the actual model.
+            model.ResolveLazyLayerShapesFromOwnArchitecture();
+            return;
+        }
+
         int[]? running = null;
         var modelInput = model.Architecture?.GetInputShape();
         if (modelInput is { Length: > 0 } && modelInput.All(d => d > 0))

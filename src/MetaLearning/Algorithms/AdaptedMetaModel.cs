@@ -64,7 +64,6 @@ public partial class AdaptedMetaModel<T, TInput, TOutput> : MetaLearningModelBas
             value => _adaptedParams = value));
     }
     [AiDotNet.Attributes.TrainableParameter]
-    [AiDotNet.Attributes.RequiredState]
     private Vector<T> _adaptedParams;
     // Task examples are inputs to adaptation, not optimizer-owned model state. Keeping this
     // declaration explicit prevents the generated parameter graph from treating an optional

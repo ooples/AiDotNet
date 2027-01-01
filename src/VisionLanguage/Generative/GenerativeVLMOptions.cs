@@ -76,6 +76,8 @@ public class GenerativeVLMOptions : ModelOptions, AiDotNet.Optimizers.IModelTrai
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the generative architecture type.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Qwen2-VL has a fixed causal-multimodal decoder behind an MLP merger; its constructor rejects changing ArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("LLaVA-NeXT has a fixed causal-multimodal decoder behind an MLP projector; its constructor rejects changing ArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<>))]
     public GenerativeArchitectureType ArchitectureType { get; set; } =
         GenerativeArchitectureType.EncoderDecoder;
 

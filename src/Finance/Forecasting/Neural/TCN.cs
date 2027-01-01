@@ -353,6 +353,10 @@ public partial class TCN<T> : ForecastingModelBase<T>
         }
     }
 
+    /// <inheritdoc/>
+    protected override bool AreLayersCompatible(ILayer<T> prevLayer, ILayer<T> currentLayer)
+        => CausalChannelsAgree(prevLayer, currentLayer) ?? base.AreLayersCompatible(prevLayer, currentLayer);
+
     // The time-series view takes the training schedule from the active optimizer. Configure
     // only the model's own recipe here so constructor and builder overrides keep their settings.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateTcnOptimizer()

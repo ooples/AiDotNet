@@ -90,7 +90,9 @@ public class FireRedAsrLlmPaperTests
     public async Task Training_LowersTheTranscriptLoss()
     {
         await Task.Yield();
-        using var model = new FireRedASRLLM<double>(Architecture(), Tiny());
+        var options = Tiny();
+        options.Vocabulary = "0123456789".Select(c => c.ToString()).ToArray();
+        using var model = new FireRedASRLLM<double>(Architecture(), options);
         var audio = Voice(8000, 180);
         var target = new Tensor<double>(new[] { 3 }, new Vector<double>(new double[] { 3, 5, 7 }));
         var objective = (ITrainingObjectiveProvider<double>)model;
@@ -101,7 +103,17 @@ public class FireRedAsrLlmPaperTests
         for (int step = 0; step < 40; step++) { model.Train(audio, target); trace.Add(objective.EvaluateTrainingObjective(audio, target)); }
         double after = objective.EvaluateTrainingObjective(audio, target);
         Assert.True(after < 0.5 * before, $"loss {before} -> {after}: {string.Join(", ", trace.Select(x => x.ToString("F3")))}");
-        Assert.Equal("\u0003\u0005\u0007", model.Transcribe(audio).Text);
+        var result = model.Transcribe(audio);
+        Assert.Equal("357", result.Text);
+
+        // The confidence is the mean probability of the answer's tokens, here from the whole sequence at every step.
+        var network = model.Network ?? throw new InvalidOperationException("native model");
+        var prompt = network.Prompt(network.Speech(audio, training: false), options.Instruction);
+        double confidence = ConformerRecognizerAnswerTests.GreedyConfidence(tokens => network.FirstLogits(tokens.Count == 0 ? prompt
+            : AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorConcatenate(new[] { prompt, network.TokenEmbeddings(tokens) }, 0)).ToArray(),
+            network.EndToken, 8, out var answer);
+        Assert.Equal(new[] { 3, 5, 7 }, answer);
+        Assert.Equal(confidence, result.Confidence, 8);
     }
 
     [Fact(Timeout = 300000)]

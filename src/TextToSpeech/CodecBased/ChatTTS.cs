@@ -458,11 +458,15 @@ public partial class ChatTTS<T> : TtsModelBase<T>, ICodecTts<T>
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>The recipe's optimizer, before the first step too.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? Optimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer()
     {
         if (_suppliedOptimizer is not null) return _suppliedOptimizer;
-        return _optimizer ??= PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay }));
+        return _optimizer = StageOptimizerFor("network", (_options.LearningRate, _options.WeightDecay), () => PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay })));
     }
 
     // The utterance's codes [frames, NumVq], each in [0, 625).
