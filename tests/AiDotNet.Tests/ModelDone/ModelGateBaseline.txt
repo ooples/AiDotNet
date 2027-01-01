@@ -307,7 +307,6 @@
 1	Defaults|AiDotNet.Audio.SourceSeparation.SCNet`1|Options.WeightDecay=0
 1	Defaults|AiDotNet.Audio.Speaker.CAMPlusPlus`1|Optimizer=StochasticGradientDescentOptimizer(InitialLearningRate=0.001, LearningRateScheduler=CosineAnnealingLRScheduler)
 1	Defaults|AiDotNet.Audio.Speaker.CAMPlusPlus`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=CyclicLRScheduler)
 1	Defaults|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Options.WeightDecay=2E-05
@@ -960,7 +959,6 @@
 1	Defaults|AiDotNet.Document.VisionLanguage.InfographicVQA`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Document.VisionLanguage.UDOP`1|Optimizer=AdamWOptimizer(InitialLearningRate=5E-05, Beta2=0.98)
 1	Defaults|AiDotNet.Document.VisionLanguage.UDOP`1|Options.LearningRate=5E-05
-1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Options.AttentionDropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Options.LearningRate=0.001
@@ -1058,7 +1056,6 @@
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepAR`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepAR`1|Options.Epochs=100
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepAR`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepFactor`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAdaptiveBetas=False)
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepFactor`1|Options.BatchSize=32
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepFactor`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepFactor`1|Options.Epochs=100
@@ -4323,7 +4320,7 @@
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.MiniGPTv2`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.MiniGPTv2`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.MiniGPTv2`1|Options.WeightDecay=null
-1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.Molmo`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
+1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.Molmo`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95)
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.Molmo`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.Molmo`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.Molmo`1|Options.WeightDecay=null
@@ -4491,7 +4488,7 @@
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.ThreeDLLM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.ThreeDLLM`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.ThreeDLLM`1|Options.WeightDecay=null
-1	Defaults|AiDotNet.VisionLanguage.Unified.Chameleon`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.1)
+1	Defaults|AiDotNet.VisionLanguage.Unified.Chameleon`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95, Epsilon=1E-05, WeightDecay=0.1)
 1	Defaults|AiDotNet.VisionLanguage.Unified.Chameleon`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.Unified.Chameleon`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.Unified.Chameleon`1|Options.WeightDecay=null
