@@ -6278,7 +6278,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private IReadOnlyList<Tensor<T>> FusedPlanParameterOrder()
     {
-        var trainableLayers = Training.TapeTrainingStep<T>.CollectUpdatedLayers(Layers, _layerStructureVersion);
+        var trainableLayers = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, _layerStructureVersion);
         IReadOnlyList<Tensor<T>>? selected = HasCustomTrainableParameterSelection() ? CollectModelTrainableTensors() : null;
         return Training.CompiledTapeTrainingStep<T>.FusedParameterOrder(
             trainableLayers, selected ?? CollectFusedExtraTrainableTensors(), selected?.ToArray());
@@ -21380,7 +21380,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             return hit;
         }
-        var built = Training.TapeTrainingStep<T>.CollectUpdatedLayers(Layers, sv);
+        // Frozen layers too: the step restores their running statistics when it is refused, and leaves their weights out
+        // when it collects what to update.
+        var built = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, sv);
         _cachedTrainableLayersInstance = built;
         _cachedTrainableLayersStructureVersion = _layerStructureVersion;
         _cachedTrainableLayersSurfaceEpoch = LayerBase<T>.ParameterSurfaceEpoch;

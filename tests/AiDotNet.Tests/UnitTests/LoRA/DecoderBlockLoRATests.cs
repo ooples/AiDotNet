@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Configuration;
 using AiDotNet.Enums;
+using AiDotNet.Inference;
 using AiDotNet.Interfaces;
 using AiDotNet.LoRA;
 using AiDotNet.LoRA.Adapters;
@@ -13,6 +15,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.LoRA;
@@ -277,6 +280,7 @@ public class DecoderBlockLoRATests
         Adapt(plus, configuration);
         var loadedPlus = Decoder();
         loadedPlus.Deserialize(plus.Serialize());
+        Assert.Equal(14, Adapters(loadedPlus).Count);
         Assert.All(Adapters(loadedPlus), adapter =>
         {
             Assert.Equal(8, ((LoRAPlusAdapter<double>)adapter).LearningRateRatio);
@@ -290,6 +294,7 @@ public class DecoderBlockLoRATests
             dense, Rank, quantizationType: QLoRAAdapter<double>.QuantizationType.INT4, useDoubleQuantization: false, quantizationBlockSize: 32)));
         var loadedQuantized = Decoder();
         loadedQuantized.Deserialize(quantized.Serialize());
+        Assert.Equal(14, Adapters(loadedQuantized).Count);
         Assert.All(Adapters(loadedQuantized), adapter =>
         {
             var qlora = (QLoRAAdapter<double>)adapter;
@@ -308,6 +313,73 @@ public class DecoderBlockLoRATests
         Adapt(network, AllProjections(LoRAAdapterKind.VeRA));
         Assert.All(Adapters(network), adapter =>
             Assert.Equal(Rank + adapter.BaseLayer.GetOutputShape()[^1], adapter.ParameterCount));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneAdaptedAttention_LeavesTheWholeModelWithoutAKeyValueCache(bool adapted)
+    {
+        // Decoding with a cache feeds one token at a time; an attention without one would see only that token.
+        await Task.Yield();
+        var network = Decoder();
+        if (adapted) network.Layers[1] = AllProjections(LoRAAdapterKind.LoRA).ApplyLoRA(network.Layers[1]);
+        var (optimized, _) = new InferenceOptimizer<double>(new InferenceOptimizationConfig
+        {
+            EnableKVCache = true, AttentionMasking = AttentionMaskingMode.Causal
+        }).OptimizeForInference(network, cloneModel: true);
+        Assert.Equal(adapted ? 2 : 0, optimized.Layers.OfType<PreLNTransformerBlock<double>>()
+            .Count(block => block.AttentionLayer is GroupedQueryAttentionLayer<double>));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FreezingALayer_ReachesWhatTrainingCollects_TheLayoutAndAClone()
+    {
+        await Task.Yield();
+        var layers = Decoder().Layers;
+        int before = TapeTrainingStep<double>.CollectParameters(layers, 7).Count;
+        var embedding = (EmbeddingLayer<double>)layers[0];
+        Assert.Same(embedding, AllProjections(LoRAAdapterKind.LoRA).ApplyLoRA(embedding));
+        Assert.Equal(before - 1, TapeTrainingStep<double>.CollectParameters(layers, 7).Count);
+        Assert.Equal(AiDotNet.Models.Parameters.ParameterSlotRole.Frozen, Assert.Single(embedding.GetParameterLayout()).Role);
+        Assert.True(((LayerBase<double>)embedding.Clone()).OwnParametersFrozen);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AttentionOfAnotherKind_GetsNoAdapter_AndTheBlockReloads()
+    {
+        await Task.Yield();
+        static NeuralNetwork<double> Classic()
+        {
+            var block = new PreLNTransformerBlock<double>(Hidden, Ffn, new MultiHeadAttentionLayer<double>(Heads, Hidden / Heads));
+            var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+                NeuralNetworkTaskType.TextGeneration, NetworkComplexity.Simple, inputSize: 1, outputSize: Vocab,
+                layers: new List<ILayer<double>> { new EmbeddingLayer<double>(Vocab, Hidden), block, new DenseLayer<double>(Vocab) }));
+            network.Predict(Tokens());
+            return network;
+        }
+
+        var network = Classic();
+        Adapt(network, new DefaultLoRAConfiguration<double>(Rank) { AdapterKind = LoRAAdapterKind.QLoRA });
+        Assert.Equal(2, Adapters(network).Count);
+        var loaded = Classic();
+        loaded.Deserialize(network.Serialize());
+        Assert.Equal(2, Adapters(loaded).Count);
+        Assert.IsType<QLoRAAdapter<double>>(loaded.Layers[^1]);
+        Assert.True(Largest(Output(network), Output(loaded)) < 1e-12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ASavedBlockWithMissingFrozenWeights_IsRefused()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        Adapt(network, AllProjections(LoRAAdapterKind.LoRA));
+        var saved = (ILayerSerializationExtras<double>)network.Layers[1];
+        int count = saved.ExtraParameterCount;
+        Assert.True(count > 0);
+        Assert.Throws<InvalidOperationException>(() => saved.SetExtraParameters(new Vector<double>(0)));
+        Assert.Throws<InvalidOperationException>(() => saved.SetExtraParameters(new Vector<double>(count - 1)));
     }
 
     [Fact(Timeout = 120000)]

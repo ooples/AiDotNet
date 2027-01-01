@@ -48,17 +48,18 @@ internal static class NestedSerializationExtras
 
     internal static void Set<T>(IEnumerable<ILayer<T>?> children, Vector<T> extraParameters)
     {
+        var parts = children.OfType<ILayerSerializationExtras<T>>().ToList();
+        int expected = parts.Sum(child => child.ExtraParameterCount);
+        if (extraParameters.Length != expected)
+            throw new InvalidOperationException($"Expected {expected} extra parameters for the layers in this block, but got {extraParameters.Length}.");
+
         int offset = 0;
-        foreach (var child in children.OfType<ILayerSerializationExtras<T>>())
+        foreach (var child in parts)
         {
             int count = child.ExtraParameterCount;
-            if (offset + count > extraParameters.Length) break;
             if (count > 0) child.SetExtraParameters(extraParameters.GetSubVector(offset, count));
             offset += count;
         }
-
-        if (offset != extraParameters.Length)
-            throw new InvalidOperationException($"Expected {Count(children)} extra parameters for the layers in this block, but got {extraParameters.Length}.");
     }
 }
 

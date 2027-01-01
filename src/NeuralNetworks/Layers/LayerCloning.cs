@@ -139,10 +139,12 @@ public static class LayerCloning
         return clone;
     }
 
-    // Copied weights are as much in use as the originals, and a fresh draw is not, whatever probed the clone's shapes.
+    // Copied weights are as much in use, and as frozen, as the originals, and a fresh draw is not, whatever probed the
+    // clone's shapes.
     private static void CopyWeightsInUse<T>(LayerBase<T> source, LayerBase<T> clone, bool includesParameters)
     {
         clone.WeightsInUse = includesParameters && source.WeightsInUse;
+        clone.SetOwnParametersFrozen(includesParameters && source.OwnParametersFrozen);
         var children = source.GetSubLayers();
         var copies = clone.GetSubLayers();
         for (int i = 0; i < Math.Min(children?.Count ?? 0, copies?.Count ?? 0); i++)

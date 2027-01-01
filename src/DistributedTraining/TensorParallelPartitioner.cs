@@ -113,6 +113,14 @@ internal static class TensorParallelPartitioner<T>
 
         int vocab = MaxTokenId(embedding) + 1;
 
+        // Before the vocabulary-sized matrices are copied.
+        int adapted = blocks.FindIndex(block => block.HasReplacedProjections);
+        if (adapted >= 0)
+        {
+            reason = $"block {adapted} has adapters on its projections; merge them first (LoRAAdapterMerger.MergeInPlace)";
+            return null;
+        }
+
         // Extract embedding + lm-head matrices (both [vocab, embedDim] in the TP model's convention).
         var embMatrix = ExtractEmbedding(embedding, vocab, embedDim);
         if (embMatrix is null) { reason = "could not read embedding matrix"; return null; }
@@ -128,11 +136,6 @@ internal static class TensorParallelPartitioner<T>
         for (int l = 0; l < blocks.Count; l++)
         {
             var b = blocks[l];
-            if (b.HasReplacedProjections)
-            {
-                reason = $"block {l} has adapters on its projections; merge them first (LoRAAdapterMerger.MergeInPlace)";
-                return null;
-            }
             if (b.HiddenSize != embedDim || b.FfnDim != ffnDim)
             {
                 reason = $"block {l} geometry differs from block 0";

@@ -107,7 +107,18 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
         if (replacement is null) throw new ArgumentNullException(nameof(replacement));
         UnregisterSubLayer(_attention);
         _attention = replacement;
-        RegisterSubLayer(_attention);
+        RegisterInOrder();
+    }
+
+    // Always in the constructor's order: a saved block's weights are matched to its children by position.
+    private void RegisterInOrder()
+    {
+        foreach (var layer in new[] { _norm1, _attention, _norm2, _ffnGate, _ffnUp, _ffnDown })
+        {
+            if (layer is null) continue;
+            UnregisterSubLayer(layer);
+            RegisterSubLayer(layer);
+        }
     }
 
     /// <summary>
@@ -496,13 +507,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
             default: _ffnDown = replacement; break;
         }
 
-        // Always in this order: a saved block's weights are matched to its children by position.
-        foreach (var layer in new[] { _ffnGate, _ffnUp, _ffnDown })
-        {
-            if (layer is null) continue;
-            UnregisterSubLayer(layer);
-            RegisterSubLayer(layer);
-        }
+        RegisterInOrder();
     }
 
     /// <summary>Puts back what <see cref="GetMetadata"/> says about the norms and the feed-forward projections.</summary>

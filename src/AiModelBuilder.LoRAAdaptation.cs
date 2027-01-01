@@ -409,9 +409,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     neuralNetForLoRA.Layers[i] = adaptedLayer;
                     adaptedCount++;
                 }
-                else if (LoRA.LoRAAdapterSlots.HasAdapters(adaptedLayer))
+                else if (LoRA.LoRAAdapterSlots.In(adaptedLayer).Any(slot => slot.Get() is ILoRAAdapter<T>
+                    && (loraTargetProbe?.TargetModules is not { } wanted || wanted.Contains(slot.Module))))
                 {
-                    // A decoder block is adapted in place, one projection at a time.
+                    // A decoder block is adapted in place, one projection at a time. An adapter from an earlier
+                    // configuration counts only where this one asks for it.
                     adaptedCount++;
                 }
             }

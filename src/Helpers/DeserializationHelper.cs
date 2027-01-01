@@ -5015,19 +5015,24 @@ public static class DeserializationHelper
             case NeuralNetworks.Layers.PreLNTransformerBlock<T> block:
                 block.RestoreFeedForward(
                     prefix => additionalParams.ContainsKey(prefix + "LayerType") ? CreateNestedLayer<T>(additionalParams, prefix, [], []) : null,
-                    key => TryGetBool(additionalParams, key) ?? false);
+                    key => ReadBooleanOption(additionalParams, key, legacyDefault: false));
                 break;
 
-            case LoRA.Adapters.VeRAAdapter<T> vera when TryGetInt(additionalParams, "ProjectionSeed") is int seed:
-                vera.UseProjectionSeed(seed);
+            case LoRA.Adapters.VeRAAdapter<T> vera when additionalParams.ContainsKey("ProjectionSeed"):
+                vera.UseProjectionSeed(TryGetInt(additionalParams, "ProjectionSeed") ?? throw Unreadable("ProjectionSeed"));
                 break;
 
-            case LoRA.Adapters.AdaLoRAAdapter<T> ada when TryGetIntArray(additionalParams, "ActiveRanks") is { Length: > 0 } ranks:
-                ada.RestorePruningState(ranks, TryGetInt(additionalParams, "StepCount") ?? 0);
+            case LoRA.Adapters.AdaLoRAAdapter<T> ada when additionalParams.ContainsKey("ActiveRanks"):
+                ada.RestorePruningState(
+                    TryGetIntArray(additionalParams, "ActiveRanks") is { Length: > 0 } ranks ? ranks : throw Unreadable("ActiveRanks"),
+                    TryGetInt(additionalParams, "StepCount") ?? throw Unreadable("StepCount"));
                 break;
         }
 
-        if (TryGetBool(additionalParams, LayerBase<T>.FrozenMetadataKey) ?? false) restored.SetOwnParametersFrozen(true);
+        if (ReadBooleanOption(additionalParams, LayerBase<T>.FrozenMetadataKey, legacyDefault: false)) restored.SetOwnParametersFrozen(true);
+
+        // Other state in its place would load without an error and answer differently.
+        static InvalidOperationException Unreadable(string key) => new($"The saved adapter's '{key}' is missing or unreadable.");
     }
 
     /// <summary>

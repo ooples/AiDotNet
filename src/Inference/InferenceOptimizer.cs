@@ -615,6 +615,13 @@ internal class InferenceOptimizer<T>
 
         // KV-cache is only beneficial for incremental decoding patterns; default to enabling it only when causal masking applies.
         bool enableKVCache = _config.EnableKVCache && useCausalMask;
+        // Decoding with a cache feeds one token at a time, so every attention must have one, and an adapted attention can't.
+        if (enableKVCache && EnumerateAttentionHosts(model).Any(layer => layer is GroupedQueryAttentionLayer<T> { HasReplacedProjections: true }))
+        {
+            enableKVCache = false;
+            InferenceDiagnostics.RecordDecision(area: "InferenceOptimizer", feature: "KVCache", enabled: false,
+                reason: "AdaptersOnAttentionProjections(merge them first)");
+        }
         bool enablePagedKVCache = enableKVCache && _config.EnablePagedKVCache;
         bool enableFlashAttention = _config.EnableFlashAttention;
 

@@ -432,16 +432,13 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
 
     /// <summary>
     /// Puts an adapter on each targeted projection of a decoder block or a grouped-query attention, and freezes the rest
-    /// of it. A projection that already has an adapter keeps it.
+    /// of it. A projection that already has an adapter keeps it. Attention of another kind inside a block has no such
+    /// projections and gets no adapter.
     /// </summary>
     private void AdaptProjections(LayerBase<T> layer)
     {
         // Before the adapters go in, so their own factors stay trainable.
         if (FreezeBaseLayer && !LoRAAdapterSlots.HasAdapters(layer)) layer.SetAllParametersFrozen(true);
-
-        // Attention of another kind inside the block is adapted as a whole, as it is outside one.
-        if (_targetModules is null && layer is PreLNTransformerBlock<T> block && block.AttentionLayer is not GroupedQueryAttentionLayer<T>)
-            AdaptBlockSublayer(block.AttentionLayer, block.ReplaceAttention);
 
         foreach (var slot in LoRAAdapterSlots.In(layer))
         {

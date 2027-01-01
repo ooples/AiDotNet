@@ -53,6 +53,8 @@ public static class TapeTrainingStep<T>
     private static ILayer<T>? _cachedFirstLayer;
     [ThreadStatic]
     private static ulong _cachedTopologyFingerprint;
+    [ThreadStatic]
+    private static int _cachedParameterEpoch;
 
     // Level 2 cache: trainable layer references for ZeroGrad
     [ThreadStatic]
@@ -291,6 +293,7 @@ public static class TapeTrainingStep<T>
             && _cachedLayerCount == layerList.Count
             && ReferenceEquals(_cachedFirstLayer, firstLayer)
             && _cachedTopologyFingerprint == fingerprint
+            && _cachedParameterEpoch == NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch
             && structureVersion >= 0)
         {
             return _cachedParameters;
@@ -308,6 +311,8 @@ public static class TapeTrainingStep<T>
         _cachedLayerCount = layerList.Count;
         _cachedFirstLayer = firstLayer;
         _cachedTopologyFingerprint = fingerprint;
+        // Freezing a layer changes what is collected but neither the layers nor their weights.
+        _cachedParameterEpoch = NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
 
         return _cachedParameters;
     }

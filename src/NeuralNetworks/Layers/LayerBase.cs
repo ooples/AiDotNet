@@ -2201,6 +2201,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // order also mirrors FillParameters exactly. That gives count, flat read, restore, chunks,
         // and checkpoint identity one structural source of truth without any model override.
         var slots = new List<ParameterSlotDescriptor>();
+        var ownRole = OwnParametersFrozen ? ParameterSlotRole.Frozen : ParameterSlotRole.Trainable;
         var subs = GetSubLayers();
         bool hasParameterChildren = subs is not null && subs.Any(child =>
             child is not null && !IsSubLayerParameterFrozen(child));
@@ -2209,13 +2210,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (!TryGetOwnDeclaredParameterCount(out long ownCount, out bool ownMaterialized))
         {
             slots.Add(new ParameterSlotDescriptor(
-                "$", ParameterSlotRole.Trainable, ParameterReadiness.ShapeDeferred, null,
+                "$", ownRole, ParameterReadiness.ShapeDeferred, null,
                 materializedParameterCount: ownMaterializedCount));
         }
         else if (ownCount > 0 || !hasParameterChildren)
         {
             slots.Add(new ParameterSlotDescriptor(
-                "$", ParameterSlotRole.Trainable,
+                "$", ownRole,
                 ownCount == 0
                     ? ParameterReadiness.ParameterFree
                     : ownMaterialized
