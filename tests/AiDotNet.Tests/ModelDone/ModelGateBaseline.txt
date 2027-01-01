@@ -1,7 +1,5 @@
 # Known gaps of the model gates: 1 TAB gate|model|entry (ModelFamilyTests/Base/ModelGateRecords.cs).
 # Shrink-only: give the default a source or repair the model, then remove the line.
-# AudioGenModel and ECAPATDNNLanguageIdentifier, TrainAfterLoad.Different: a copy keeps the position of
-# its learning-rate schedule and a loaded model starts it again. They leave when training resumes exactly from both.
 1	ChangedSettings|AiDotNet.Audio.Classification.GenreClassifier`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Effects.DAC`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Effects.DAC`1|Single.Unchanged
@@ -4559,12 +4557,9 @@
 1	Lifecycle|AiDotNet.Audio.Fingerprinting.PeakNetFP`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.Generation.EnCodec`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.Generation.SoundStream`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.Audio.LanguageIdentification.ECAPATDNNLanguageIdentifier`1|Builder.Single.TrainAfterLoad.Different
-1	Lifecycle|AiDotNet.Audio.Multimodal.Pengi`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Audio.MusicAnalysis.MadmomBeatTracker`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.MusicAnalysis.MelodyExtractor`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.Speaker.CAMPlusPlus`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Audio.SpeechRecognition.Conformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Audio.SpeechRecognition.FastConformer`1|Builder.Single.TrainAfterLoad.Rounding
 1	Lifecycle|AiDotNet.Classification.MultiLabel.BinaryRelevance`1|Single.TrainAfterLoad.Error
@@ -4597,7 +4592,6 @@
 1	Lifecycle|AiDotNet.Regression.TimeSeriesRegression`1|Double.OneRowAlone.Different
 1	Lifecycle|AiDotNet.Regression.ZeroInflatedRegression`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Video.Enhancement.RVRT`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.Understanding.VideoCLIP`1|Builder.Single.Train.Error
 1	Uncompiled|AiDotNet.Audio.Classification.CLAP`1|Single.HeterogeneousInput

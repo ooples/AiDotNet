@@ -3886,6 +3886,17 @@ public sealed class ModelStateRegistry<T>
             w => { var v = get(); w.Write(v is not null); if (v is not null) w.Write(v); },
             r => Assign(set, r.ReadBoolean() ? r.ReadString() : null));
 
+    /// <summary>
+    /// Declares a string that is restored after the parameters, once the model's graph is final: a value that belongs to
+    /// the layers a load may build again while it reads them. The payload is the one <see cref="DeclareString"/> writes,
+    /// so a file saved while the entry restored first reads the same.
+    /// </summary>
+    internal void DeclareStringAfterParameters(string name, Func<string?> get, Action<string?> set)
+        => Add(name,
+            w => { var v = get(); w.Write(v is not null); if (v is not null) w.Write(v); },
+            r => Assign(set, r.ReadBoolean() ? r.ReadString() : null),
+            restoreAfterParameters: true);
+
     // Validate constructor-owned layout at staging time, before any setters or layer writes.
     internal void DeclareLayoutString(string name, string expected, string mismatch, string missing)
     {

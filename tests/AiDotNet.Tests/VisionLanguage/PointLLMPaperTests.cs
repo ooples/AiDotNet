@@ -260,11 +260,61 @@ public class PointLLMPaperTests
     }
 
     [Fact]
+    public void CompiledPointSampling_RecomputesTheCentresAndRadiusForEachCloud()
+    {
+        using var model = Loaded();
+        var encoder = model.Network.Encoder;
+        var first = new Tensor<double>(new[] { 2, 10, Channels });
+        var next = new Tensor<double>(new[] { 2, 10, Channels });
+        for (int i = 0; i < 10; i++)
+        {
+            first[0, i, 0] = i;
+            first[1, i, 1] = i;
+            next[0, i, 2] = i == 4 ? 100 : i;
+            next[0, i, 3] = i;
+            next[1, i, 3] = 7; // coincident positions, nonzero colour
+        }
+        var expected = encoder.Prepare(next, 8);
+        Assert.Equal(4.0, expected[0, 1, 3]);
+        Assert.Equal(0.0, expected[1, 0, 1]);
+        Assert.Equal(7.0, expected[1, 0, 3]);
+
+        using var cache = new AiDotNet.Tensors.Engines.Compilation.CompiledModelCache<double>();
+        var plan = cache.GetOrCompileInference(first, () => encoder.Prepare(first, 8));
+        var rebound = Assert.IsAssignableFrom<AiDotNet.Tensors.Engines.Compilation.ICompiledPlan<double>>(plan);
+        rebound.SetInputs(new[] { next });
+        Close(expected.ToArray(), plan.Execute().ToArray(), "resampled points");
+    }
+
+    // Independent scalar reference for the engine's farthest-point sampler.
+    private static int[] ReferenceFarthestPoints(double[] points, int channels, int count)
+    {
+        int n = points.Length / channels;
+        if (count > n) throw new ArgumentException($"{count} points were asked of a cloud of {n}.", nameof(count));
+        var distance = new double[n];
+        for (int i = 0; i < n; i++) distance[i] = double.PositiveInfinity;
+        var chosen = new int[count];
+        for (int k = 1; k < count; k++)
+        {
+            int last = chosen[k - 1] * channels, farthest = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double dx = points[i * channels] - points[last], dy = points[i * channels + 1] - points[last + 1], dz = points[i * channels + 2] - points[last + 2];
+                double d = dx * dx + dy * dy + dz * dz;
+                if (d < distance[i]) distance[i] = d;
+                if (distance[i] > distance[farthest]) farthest = i;
+            }
+            chosen[k] = farthest;
+        }
+        return chosen;
+    }
+
+    [Fact]
     public void LargeClouds_AreReducedToSpreadOutPoints_AndPositionAndScaleDoNotMatter()
     {
         using var model = Loaded();
         var large = Cloud(100);
-        var selected = PointBertEncoder<double>.FarthestPoints(large.ToArray(), Channels, Points);
+        var selected = ReferenceFarthestPoints(large.ToArray(), Channels, Points);
         Assert.NotEqual(Enumerable.Range(0, Points), selected);
         var reduced = new Tensor<double>(new[] { Points, Channels });
         for (int p = 0; p < Points; p++)
@@ -277,7 +327,13 @@ public class PointLLMPaperTests
             for (int axis = 0; axis < 3; axis++) moved[p, axis] = 4 * moved[p, axis] + 8;
         double[] still = model.EncodePoints(Cloud()).ToArray(), shifted = model.EncodePoints(moved).ToArray();
         for (int i = 0; i < still.Length; i++) Assert.Equal(still[i], shifted[i], 9);
-        Assert.Equal(new[] { 0, 3, 1 }, PointBertEncoder<double>.FarthestPoints(new double[] { 0, 0, 0, 5, 0, 0, 1, 0, 0, 10, 0, 0 }, 3, 3));
+        var locations = new Tensor<double>(new[] { 9, Channels });
+        locations[1, 0] = 5;
+        locations[2, 0] = 1;
+        locations[3, 0] = 10;
+        for (int i = 0; i < 9; i++) locations[i, 3] = i;
+        var sampled = model.Network.Encoder.Prepare(locations, 8);
+        Assert.Equal(new[] { 0.0, 3.0, 1.0 }, new[] { sampled[0, 0, 3], sampled[0, 1, 3], sampled[0, 2, 3] });
     }
 
     [Fact]
