@@ -352,50 +352,77 @@ internal static class VarmaMaximumLikelihood
     {
         int m = s.M, k = s.K;
         var state = new double[k];
+        var nextState = new double[k];
         var covariance = (double[,])s.Initial.Clone();
+        var filteredCovariance = new double[k, k];
+        var tp = new double[k, k];
         double logLikelihood = 0.0;
         var innovation = new double[m];
+        var solved = new double[m];
+        var cholZ = new double[m];
         var f = new double[m][];
-        for (int i = 0; i < m; i++) f[i] = new double[m];
+        var chol = new double[m][];
+        for (int i = 0; i < m; i++)
+        {
+            f[i] = new double[m];
+            chol[i] = new double[m];
+        }
+
+        var pz = new double[k][];
+        var gain = new double[k][];
+        for (int a = 0; a < k; a++)
+        {
+            pz[a] = new double[m];
+            gain[a] = new double[m];
+        }
+
+        var filtered = new double[k];
+        double mLog2Pi = m * Math.Log(2.0 * Math.PI);
+
         for (int t = 0; t < rows.Length; t++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            double[] rowT = rows[t];
+            double[]? predT = null;
+            if (predictions is not null)
+            {
+                predT = predictions[t] ?? new double[m];
+                predictions[t] = predT;
+            }
+
             for (int i = 0; i < m; i++)
             {
                 double predicted = s.Mean[i] + state[i];
-                if (predictions is not null) predictions[t] = predictions[t] ?? new double[m];
-                if (predictions is not null) predictions[t][i] = predicted;
-                innovation[i] = rows[t][i] - predicted;
-                for (int j = 0; j < m; j++) f[i][j] = covariance[i, j];
+                if (predT is not null) predT[i] = predicted;
+                innovation[i] = rowT[i] - predicted;
+                double[] fi = f[i];
+                for (int j = 0; j < m; j++) fi[j] = covariance[i, j];
             }
 
-            double[][]? chol = Cholesky(f, m);
-            if (chol is null) return null;
+            if (!CholeskyInto(f, chol, m)) return null;
             double logDet = 0.0;
             for (int i = 0; i < m; i++) logDet += 2.0 * Math.Log(chol[i][i]);
-            double[] solved = CholeskySolve(chol, innovation, m);
-            logLikelihood -= 0.5 * (m * Math.Log(2.0 * Math.PI) + logDet + Dot(innovation, solved));
+            CholeskySolveInto(chol, innovation, cholZ, solved, m);
+            logLikelihood -= 0.5 * (mLog2Pi + logDet + Dot(innovation, solved));
 
             // Filtered state and covariance: a + P Z' F^-1 v, P - P Z' F^-1 Z P (Z selects the first m states).
-            var pz = new double[k][];
             for (int a = 0; a < k; a++)
             {
-                pz[a] = new double[m];
-                for (int i = 0; i < m; i++) pz[a][i] = covariance[a, i];
+                double[] pza = pz[a];
+                for (int i = 0; i < m; i++) pza[i] = covariance[a, i];
+                CholeskySolveInto(chol, pza, cholZ, gain[a], m);
+                filtered[a] = state[a] + Dot(gain[a], innovation);
             }
 
-            var gain = new double[k][];
-            for (int a = 0; a < k; a++) gain[a] = CholeskySolve(chol, pz[a], m);
-            var filtered = new double[k];
-            for (int a = 0; a < k; a++) filtered[a] = state[a] + Dot(gain[a], innovation);
-            var filteredCovariance = new double[k, k];
             for (int a = 0; a < k; a++)
             {
-                for (int b = 0; b < k; b++) filteredCovariance[a, b] = covariance[a, b] - Dot(gain[a], pz[b]);
+                double[] ga = gain[a];
+                for (int b = 0; b < k; b++) filteredCovariance[a, b] = covariance[a, b] - Dot(ga, pz[b]);
             }
 
-            state = Multiply(s.Transition, filtered, k);
-            covariance = Propagate(s.Transition, filteredCovariance, s.StateNoise, k);
+            MultiplyInto(s.Transition, filtered, nextState, k);
+            (state, nextState) = (nextState, state);
+            PropagateInto(s.Transition, filteredCovariance, s.StateNoise, tp, covariance, k);
         }
 
         if (predictions is not null)
@@ -405,11 +432,90 @@ internal static class VarmaMaximumLikelihood
                 var row = new double[m];
                 for (int i = 0; i < m; i++) row[i] = s.Mean[i] + state[i];
                 predictions[rows.Length + h] = row;
-                state = Multiply(s.Transition, state, k);
+                MultiplyInto(s.Transition, state, nextState, k);
+                (state, nextState) = (nextState, state);
             }
         }
 
         return logLikelihood;
+    }
+
+    private static bool CholeskyInto(double[][] a, double[][] l, int m)
+    {
+        for (int i = 0; i < m; i++)
+        {
+            double[] li = l[i];
+            double[] ai = a[i];
+            for (int j = 0; j <= i; j++)
+            {
+                double[] lj = l[j];
+                double sum = ai[j];
+                for (int c = 0; c < j; c++) sum -= li[c] * lj[c];
+                if (i == j)
+                {
+                    if (!(sum > 0.0)) return false;
+                    li[i] = Math.Sqrt(sum);
+                }
+                else
+                {
+                    li[j] = sum / lj[j];
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static void CholeskySolveInto(double[][] l, double[] b, double[] z, double[] x, int m)
+    {
+        for (int i = 0; i < m; i++)
+        {
+            double[] li = l[i];
+            double sum = b[i];
+            for (int c = 0; c < i; c++) sum -= li[c] * z[c];
+            z[i] = sum / li[i];
+        }
+
+        for (int i = m - 1; i >= 0; i--)
+        {
+            double sum = z[i];
+            for (int c = i + 1; c < m; c++) sum -= l[c][i] * x[c];
+            x[i] = sum / l[i][i];
+        }
+    }
+
+    private static void MultiplyInto(double[,] matrix, double[] vector, double[] result, int k)
+    {
+        for (int a = 0; a < k; a++)
+        {
+            double sum = 0.0;
+            for (int b = 0; b < k; b++) sum += matrix[a, b] * vector[b];
+            result[a] = sum;
+        }
+    }
+
+    private static void PropagateInto(double[,] t, double[,] p, double[,]? q, double[,] tp, double[,] result, int k)
+    {
+        Array.Clear(tp, 0, tp.Length);
+        for (int a = 0; a < k; a++)
+        {
+            for (int c = 0; c < k; c++)
+            {
+                double l = t[a, c];
+                if (l == 0.0) continue;
+                for (int b = 0; b < k; b++) tp[a, b] += l * p[c, b];
+            }
+        }
+
+        for (int a = 0; a < k; a++)
+        {
+            for (int b = 0; b < k; b++)
+            {
+                double sum = q is null ? 0.0 : q[a, b];
+                for (int c = 0; c < k; c++) sum += tp[a, c] * t[b, c];
+                result[a, b] = sum;
+            }
+        }
     }
 
     private static double[] Pack(Fit fit, int m, int p, int q)
@@ -433,12 +539,28 @@ internal static class VarmaMaximumLikelihood
     private static Fit Unpack(double[] u, int m, int p, int q)
     {
         int offset = 0;
-        var fit = new Fit { Intercepts = u.Take(m).ToArray() };
+        var intercepts = new double[m];
+        Array.Copy(u, offset, intercepts, 0, m);
         offset += m;
-        fit.Ar = new double[m][];
-        for (int i = 0; i < m; i++, offset += m * p) fit.Ar[i] = u.Skip(offset).Take(m * p).ToArray();
-        fit.Ma = new double[m][];
-        for (int i = 0; i < m; i++, offset += m * q) fit.Ma[i] = u.Skip(offset).Take(m * q).ToArray();
+        int mp = m * p;
+        var ar = new double[m][];
+        for (int i = 0; i < m; i++, offset += mp)
+        {
+            var row = new double[mp];
+            Array.Copy(u, offset, row, 0, mp);
+            ar[i] = row;
+        }
+
+        int mq = m * q;
+        var ma = new double[m][];
+        for (int i = 0; i < m; i++, offset += mq)
+        {
+            var row = new double[mq];
+            Array.Copy(u, offset, row, 0, mq);
+            ma[i] = row;
+        }
+
+        var fit = new Fit { Intercepts = intercepts, Ar = ar, Ma = ma };
         var lower = new double[m, m];
         for (int i = 0; i < m; i++)
         {

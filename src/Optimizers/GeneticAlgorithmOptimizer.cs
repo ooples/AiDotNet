@@ -270,6 +270,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// <paramref name="tolerance"/> stops the run once the population's spread falls below it.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused blend crossover and Gaussian mutation with per-coordinate RNG")]
     public Vector<T> Minimize(
         Vector<T> initialParameters, Func<Vector<T>, T> objective, int maxIterations, T tolerance)
     {
@@ -283,7 +284,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         double crossoverRate = _geneticOptions.CrossoverRate;
         double mutationRate = _geneticOptions.MutationRate;
-        double stop = Convert.ToDouble(tolerance);
+        double stop = NumOps.ToDouble(tolerance);
 
         var population = new Vector<T>[populationSize];
         var values = new T[populationSize];
@@ -302,56 +303,72 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
             values[p] = search.Evaluate(population[p]);
         }
 
+        var next = new Vector<T>[populationSize];
+        var nextValues = new T[populationSize];
+        for (int p = 0; p < populationSize; p++)
+        {
+            next[p] = new Vector<T>(dimension);
+        }
+
         for (int generation = 0; generation < maxIterations; generation++)
         {
             BuildCancellation.ThrowIfRequested();
-            var next = new Vector<T>[populationSize];
-            var nextValues = new T[populationSize];
 
             // Elitism: the best member survives unchanged, so the best value cannot go backwards.
-            int elite = Engine.TensorArgMin(Vector<T>.Wrap(values).AsTensor(), 0).AsSpan()[0];
+            int elite = 0;
+            T eliteVal = values[0];
+            for (int p = 1; p < populationSize; p++)
+            {
+                if (NumOps.LessThan(values[p], eliteVal))
+                {
+                    elite = p;
+                    eliteVal = values[p];
+                }
+            }
 
-            next[0] = population[elite].Clone();
-            nextValues[0] = values[elite];
+            population[elite].AsSpan().CopyTo(next[0].AsWritableSpan());
+            nextValues[0] = eliteVal;
 
             for (int p = 1; p < populationSize; p++)
             {
-                var firstParent = population[Tournament(random, values, populationSize)];
-                var secondParent = population[Tournament(random, values, populationSize)];
-
-                var child = new Vector<T>(dimension);
+                var firstSpan = population[Tournament(random, values, populationSize)].AsSpan();
+                var secondSpan = population[Tournament(random, values, populationSize)].AsSpan();
+                var child = next[p];
+                var childSpan = child.AsWritableSpan();
 
                 for (int i = 0; i < dimension; i++)
                 {
+                    T val;
                     if (random.NextDouble() < crossoverRate)
                     {
                         // Blend crossover: a point drawn from the interval the parents span,
                         // slightly extended so the population can widen as well as narrow.
-                        double low = Convert.ToDouble(firstParent[i]);
-                        double high = Convert.ToDouble(secondParent[i]);
+                        double low = NumOps.ToDouble(firstSpan[i]);
+                        double high = NumOps.ToDouble(secondSpan[i]);
                         double reach = 0.5 * (high - low);
 
-                        child[i] = NumOps.FromDouble(
+                        val = NumOps.FromDouble(
                             low + (1.0 + 2.0 * 0.5) * reach * random.NextDouble()
                                 - 0.5 * reach);
                     }
                     else
                     {
-                        child[i] = firstParent[i];
+                        val = firstSpan[i];
                     }
 
                     if (random.NextDouble() < mutationRate)
                     {
-                        child[i] = NumOps.Add(child[i], NumOps.FromDouble(NextGaussian(random)));
+                        val = NumOps.Add(val, NumOps.FromDouble(NextGaussian(random)));
                     }
+
+                    childSpan[i] = val;
                 }
 
-                next[p] = child;
                 nextValues[p] = search.Evaluate(child);
             }
 
-            population = next;
-            values = nextValues;
+            (population, next) = (next, population);
+            (values, nextValues) = (nextValues, values);
 
             if (PopulationMeanAbsoluteDeviation(population, dimension) < stop) break;
         }

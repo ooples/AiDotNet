@@ -103,10 +103,88 @@ internal static class FeatureScoringTensorOps
         if (columns.Length == 0 || k <= 0)
             return Array.Empty<int>();
 
+        int take = Math.Min(k, columns.Length);
+
+        if (CanUseDirectCpu<T>() && IsDense(scores))
+        {
+            int cLen = columns.Length;
+            int[] positions = ArrayPool<int>.Shared.Rent(cLen);
+            try
+            {
+                for (int i = 0; i < cLen; i++)
+                    positions[i] = i;
+
+                if (typeof(T) == typeof(double))
+                {
+                    double[] vals = ArrayPool<double>.Shared.Rent(cLen);
+                    try
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                        for (int i = 0; i < cLen; i++)
+                            vals[i] = Unsafe.Add(ref src, columns[i]);
+
+                        Array.Sort(positions, 0, cLen, Comparer<int>.Create((a, b) =>
+                        {
+                            double va = vals[a];
+                            double vb = vals[b];
+                            bool na = double.IsNaN(va);
+                            bool nb = double.IsNaN(vb);
+                            if (na && nb) return a.CompareTo(b);
+                            if (na) return 1;
+                            if (nb) return -1;
+                            int cmp = vb.CompareTo(va);
+                            return cmp != 0 ? cmp : a.CompareTo(b);
+                        }));
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(vals);
+                    }
+                }
+                else
+                {
+                    float[] vals = ArrayPool<float>.Shared.Rent(cLen);
+                    try
+                    {
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsSpan()));
+                        for (int i = 0; i < cLen; i++)
+                            vals[i] = Unsafe.Add(ref src, columns[i]);
+
+                        Array.Sort(positions, 0, cLen, Comparer<int>.Create((a, b) =>
+                        {
+                            float va = vals[a];
+                            float vb = vals[b];
+                            bool na = float.IsNaN(va);
+                            bool nb = float.IsNaN(vb);
+                            if (na && nb) return a.CompareTo(b);
+                            if (na) return 1;
+                            if (nb) return -1;
+                            int cmp = vb.CompareTo(va);
+                            return cmp != 0 ? cmp : a.CompareTo(b);
+                        }));
+                    }
+                    finally
+                    {
+                        ArrayPool<float>.Shared.Return(vals);
+                    }
+                }
+
+                var result = new int[take];
+                for (int i = 0; i < take; i++)
+                    result[i] = columns[positions[i]];
+                Array.Sort(result);
+                return result;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(positions);
+            }
+        }
+
         var candidateScores = AiDotNetEngine.Current.TensorIndexSelect(
             scores, new Tensor<int>((int[])columns.Clone(), new[] { columns.Length }), 0);
         var order = PreprocessingTensorOps.StableOrder(candidateScores, descending: true);
-        var selected = order.Take(Math.Min(k, columns.Length)).Select(position => columns[position]).ToArray();
+        var selected = order.Take(take).Select(position => columns[position]).ToArray();
         Array.Sort(selected);
         return selected;
     }
@@ -238,6 +316,58 @@ internal static class FeatureScoringTensorOps
         if (m == 0 || n == 0)
             return (new int[m], new Tensor<T>(new[] { m }));
 
+        if (CanUseDirectCpu<T>() && IsDense(values))
+        {
+            var indexArr = new int[m];
+            var foundTensor = new Tensor<T>(new[] { m });
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                ref double foundDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(foundTensor.AsWritableSpan()));
+                for (int r = 0; r < m; r++)
+                {
+                    int rowOff = r * n;
+                    double best = double.PositiveInfinity;
+                    int bestCol = 0;
+                    for (int c = 0; c < n; c++)
+                    {
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        if (v < best)
+                        {
+                            best = v;
+                            bestCol = c;
+                        }
+                    }
+                    indexArr[r] = bestCol;
+                    Unsafe.Add(ref foundDst, r) = best < double.PositiveInfinity ? 1.0 : 0.0;
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                ref float foundDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(foundTensor.AsWritableSpan()));
+                for (int r = 0; r < m; r++)
+                {
+                    int rowOff = r * n;
+                    float best = float.PositiveInfinity;
+                    int bestCol = 0;
+                    for (int c = 0; c < n; c++)
+                    {
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        if (v < best)
+                        {
+                            best = v;
+                            bestCol = c;
+                        }
+                    }
+                    indexArr[r] = bestCol;
+                    Unsafe.Add(ref foundDst, r) = best < float.PositiveInfinity ? 1.0f : 0.0f;
+                }
+            }
+
+            return (indexArr, foundTensor);
+        }
+
         var rowMin = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(values), new[] { 1 }, true));
         var isMin = engine.TensorEquals(values, engine.TensorBroadcastTo(rowMin, new[] { m, n }));
 
@@ -260,10 +390,144 @@ internal static class FeatureScoringTensorOps
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int n = values.Shape.Length > 1 ? values.Shape[1] : 0;
-        var slots = new List<(int[] Index, Tensor<T> Found)>();
+        int take = Math.Min(k, n);
+        var slots = new List<(int[] Index, Tensor<T> Found)>(take);
+        if (take <= 0)
+            return slots;
+
+        int m = values.Shape[0];
+        if (CanUseDirectCpu<T>() && IsDense(values) && m > 0)
+        {
+            var slotIndices = new int[take][];
+            var slotFound = new Tensor<T>[take];
+            for (int s = 0; s < take; s++)
+            {
+                slotIndices[s] = new int[m];
+                slotFound[s] = new Tensor<T>(new[] { m });
+                slots.Add((slotIndices[s], slotFound[s]));
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                double[] bestVals = ArrayPool<double>.Shared.Rent(take);
+                int[] bestCols = ArrayPool<int>.Shared.Rent(take);
+                try
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                    for (int r = 0; r < m; r++)
+                    {
+                        int rowOff = r * n;
+                        int count = 0;
+                        for (int c = 0; c < n; c++)
+                        {
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!(v < double.PositiveInfinity))
+                                continue;
+
+                            if (count < take)
+                            {
+                                int pos = count;
+                                while (pos > 0 && v < bestVals[pos - 1])
+                                {
+                                    bestVals[pos] = bestVals[pos - 1];
+                                    bestCols[pos] = bestCols[pos - 1];
+                                    pos--;
+                                }
+                                bestVals[pos] = v;
+                                bestCols[pos] = c;
+                                count++;
+                            }
+                            else if (v < bestVals[take - 1])
+                            {
+                                int pos = take - 1;
+                                while (pos > 0 && v < bestVals[pos - 1])
+                                {
+                                    bestVals[pos] = bestVals[pos - 1];
+                                    bestCols[pos] = bestCols[pos - 1];
+                                    pos--;
+                                }
+                                bestVals[pos] = v;
+                                bestCols[pos] = c;
+                            }
+                        }
+
+                        for (int s = 0; s < count; s++)
+                        {
+                            slotIndices[s][r] = bestCols[s];
+                            Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(slotFound[s].AsWritableSpan())), r) = 1.0;
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(bestVals);
+                    ArrayPool<int>.Shared.Return(bestCols);
+                }
+            }
+            else
+            {
+                float[] bestVals = ArrayPool<float>.Shared.Rent(take);
+                int[] bestCols = ArrayPool<int>.Shared.Rent(take);
+                try
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+                    for (int r = 0; r < m; r++)
+                    {
+                        int rowOff = r * n;
+                        int count = 0;
+                        for (int c = 0; c < n; c++)
+                        {
+                            float v = Unsafe.Add(ref src, rowOff + c);
+                            if (!(v < float.PositiveInfinity))
+                                continue;
+
+                            if (count < take)
+                            {
+                                int pos = count;
+                                while (pos > 0 && v < bestVals[pos - 1])
+                                {
+                                    bestVals[pos] = bestVals[pos - 1];
+                                    bestCols[pos] = bestCols[pos - 1];
+                                    pos--;
+                                }
+                                bestVals[pos] = v;
+                                bestCols[pos] = c;
+                                count++;
+                            }
+                            else if (v < bestVals[take - 1])
+                            {
+                                int pos = take - 1;
+                                while (pos > 0 && v < bestVals[pos - 1])
+                                {
+                                    bestVals[pos] = bestVals[pos - 1];
+                                    bestCols[pos] = bestCols[pos - 1];
+                                    pos--;
+                                }
+                                bestVals[pos] = v;
+                                bestCols[pos] = c;
+                            }
+                        }
+
+                        for (int s = 0; s < count; s++)
+                        {
+                            slotIndices[s][r] = bestCols[s];
+                            Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(slotFound[s].AsWritableSpan())), r) = 1.0f;
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(bestVals);
+                    ArrayPool<int>.Shared.Return(bestCols);
+                }
+            }
+
+            return slots;
+        }
+
         var remaining = values;
         var infinity = FilterStatisticTensorOps.FilledLike(values, ops.FromDouble(double.PositiveInfinity));
-        for (int slot = 0; slot < Math.Min(k, n); slot++)
+        for (int slot = 0; slot < take; slot++)
         {
             var (index, found) = FirstArgMinRows(remaining);
             slots.Add((index, found));

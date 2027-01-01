@@ -81,7 +81,7 @@ public class MeanAbsoluteErrorLoss<T> : LossFunctionBase<T>
 
         var diff = Engine.TensorSubtract(predicted, target);
         var absDiff = Engine.TensorAbs(diff);
-        var allAxes = Enumerable.Range(0, absDiff.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(absDiff.Shape.Length);
         return Engine.ReduceMean(absDiff, allAxes, keepDims: false);
     }
 

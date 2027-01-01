@@ -154,7 +154,7 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
         var term1 = Engine.TensorMultiply(target, logP);
         var term2 = Engine.TensorMultiply(oneMinusT, logOneMinusP);
         var sum = Engine.TensorAdd(term1, term2);
-        var allAxes = Enumerable.Range(0, sum.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(sum.Shape.Length);
         var mean = Engine.ReduceMean(sum, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
     }

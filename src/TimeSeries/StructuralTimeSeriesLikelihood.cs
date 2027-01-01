@@ -77,6 +77,19 @@ internal static class StructuralTimeSeriesLikelihood
     /// <summary>One step of the transition, in place.</summary>
     internal static void Advance(Structure s, double[] parameters, double[] state)
     {
+        double cos = 0.0, sin = 0.0;
+        if (s.Cycle)
+        {
+            double lambda = parameters[s.FrequencyIndex];
+            cos = Math.Cos(lambda);
+            sin = Math.Sin(lambda);
+        }
+
+        Advance(s, cos, sin, state);
+    }
+
+    private static void Advance(Structure s, double cos, double sin, double[] state)
+    {
         state[0] += state[1];
         int w = s.SeasonalStates;
         if (w > 0)
@@ -89,8 +102,6 @@ internal static class StructuralTimeSeriesLikelihood
 
         if (s.Cycle)
         {
-            double lambda = parameters[s.FrequencyIndex];
-            double cos = Math.Cos(lambda), sin = Math.Sin(lambda);
             int c = s.CycleStart;
             double a = state[c], b = state[c + 1];
             state[c] = (cos * a) + (sin * b);
@@ -99,7 +110,7 @@ internal static class StructuralTimeSeriesLikelihood
     }
 
     /// <summary>The transposed transition, in place.</summary>
-    private static void AdvanceTransposed(Structure s, double[] parameters, double[] r)
+    private static void AdvanceTransposed(Structure s, double cos, double sin, double[] r)
     {
         r[1] += r[0];
         int w = s.SeasonalStates;
@@ -112,8 +123,6 @@ internal static class StructuralTimeSeriesLikelihood
 
         if (s.Cycle)
         {
-            double lambda = parameters[s.FrequencyIndex];
-            double cos = Math.Cos(lambda), sin = Math.Sin(lambda);
             int c = s.CycleStart;
             double a = r[c], b = r[c + 1];
             r[c] = (cos * a) - (sin * b);
@@ -122,18 +131,17 @@ internal static class StructuralTimeSeriesLikelihood
     }
 
     // T P T' in place (P symmetric): the transition applied to every column, then to every row.
-    private static void Propagate(Structure s, double[] parameters, double[][] p)
+    private static void Propagate(Structure s, double cos, double sin, double[][] p, double[] column)
     {
         int k = p.Length;
-        var column = new double[k];
         for (int j = 0; j < k; j++)
         {
             for (int i = 0; i < k; i++) column[i] = p[i][j];
-            Advance(s, parameters, column);
+            Advance(s, cos, sin, column);
             for (int i = 0; i < k; i++) p[i][j] = column[i];
         }
 
-        for (int i = 0; i < k; i++) Advance(s, parameters, p[i]);
+        for (int i = 0; i < k; i++) Advance(s, cos, sin, p[i]);
     }
 
     private static void AddStateNoise(Structure s, double[] parameters, double[][] p)
@@ -161,11 +169,27 @@ internal static class StructuralTimeSeriesLikelihood
         return m;
     }
 
-    private static double[] Times(double[][] p, double[] z)
+    private static double LoadDot(Structure s, double[] v)
     {
-        var result = new double[p.Length];
-        for (int i = 0; i < p.Length; i++) result[i] = Dot(p[i], z);
-        return result;
+        double total = v[0];
+        if (s.Period >= 2) total += v[2];
+        if (s.Cycle) total += v[s.CycleStart];
+        return total;
+    }
+
+    private static void LoadTimes(Structure s, double[][] p, double[] result)
+    {
+        bool hasSeason = s.Period >= 2;
+        bool hasCycle = s.Cycle;
+        int cycleStart = s.CycleStart;
+        for (int i = 0; i < p.Length; i++)
+        {
+            double[] row = p[i];
+            double total = row[0];
+            if (hasSeason) total += row[2];
+            if (hasCycle) total += row[cycleStart];
+            result[i] = total;
+        }
     }
 
     private static double Dot(double[] a, double[] b)
@@ -178,9 +202,14 @@ internal static class StructuralTimeSeriesLikelihood
     private static double MaxAbs(double[][] p)
     {
         double max = 0.0;
-        foreach (var row in p)
+        for (int i = 0; i < p.Length; i++)
         {
-            foreach (double value in row) max = Math.Max(max, Math.Abs(value));
+            double[] row = p[i];
+            for (int j = 0; j < row.Length; j++)
+            {
+                double abs = Math.Abs(row[j]);
+                if (abs > max) max = abs;
+            }
         }
 
         return max;
@@ -194,32 +223,55 @@ internal static class StructuralTimeSeriesLikelihood
     internal static double LogLikelihood(Structure s, double[] parameters, double[] y, out double[] state, out double[][] covariance)
     {
         int k = s.StateCount;
-        double[] z = Loading(s);
         var a = new double[k];
         var pStar = Square(k, 0.0);
         var pInf = Square(k, 1.0);
+        var mStar = new double[k];
+        var mInf = new double[k];
+        var column = new double[k];
+        double cos = 0.0, sin = 0.0;
+        if (s.Cycle)
+        {
+            double lambda = parameters[s.FrequencyIndex];
+            cos = Math.Cos(lambda);
+            sin = Math.Sin(lambda);
+        }
+
         bool diffuse = true;
         int diffuseUpdates = 0;
         double h = parameters[0];
         double logLikelihood = 0.0;
+        const double Log2Pi = 1.8378770664093454835606594728112;
         for (int t = 0; t < y.Length; t++)
         {
-            double v = y[t] - Dot(z, a);
-            double[] mStar = Times(pStar, z);
-            double fStar = Dot(z, mStar) + h;
-            double[]? mInf = diffuse ? Times(pInf, z) : null;
-            double fInf = mInf is null ? 0.0 : Dot(z, mInf);
-            if (mInf is not null && fInf > DiffuseTolerance * Math.Max(1.0, MaxAbs(pInf)))
+            double v = y[t] - LoadDot(s, a);
+            LoadTimes(s, pStar, mStar);
+            double fStar = LoadDot(s, mStar) + h;
+            double fInf = 0.0;
+            if (diffuse)
+            {
+                LoadTimes(s, pInf, mInf);
+                fInf = LoadDot(s, mInf);
+            }
+
+            if (diffuse && fInf > DiffuseTolerance * Math.Max(1.0, MaxAbs(pInf)))
             {
                 // Durbin and Koopman (2012), (5.12)-(5.14) with F_inf > 0.
-                for (int i = 0; i < k; i++) a[i] += mInf[i] * v / fInf;
-                double ratio = fStar / (fInf * fInf);
+                double invFInf = 1.0 / fInf;
+                double vOverFInf = v * invFInf;
+                for (int i = 0; i < k; i++) a[i] += mInf[i] * vOverFInf;
+                double ratio = fStar * invFInf * invFInf;
                 for (int i = 0; i < k; i++)
                 {
+                    double[] pStarRow = pStar[i];
+                    double[] pInfRow = pInf[i];
+                    double mInfI = mInf[i];
+                    double mStarI = mStar[i];
                     for (int j = 0; j < k; j++)
                     {
-                        pStar[i][j] += (mInf[i] * mInf[j] * ratio) - (((mStar[i] * mInf[j]) + (mInf[i] * mStar[j])) / fInf);
-                        pInf[i][j] -= mInf[i] * mInf[j] / fInf;
+                        double mInfJ = mInf[j];
+                        pStarRow[j] += (mInfI * mInfJ * ratio) - (((mStarI * mInfJ) + (mInfI * mStar[j])) * invFInf);
+                        pInfRow[j] -= mInfI * mInfJ * invFInf;
                     }
                 }
 
@@ -234,18 +286,22 @@ internal static class StructuralTimeSeriesLikelihood
                     return double.NaN;
                 }
 
-                logLikelihood -= 0.5 * (Math.Log(2.0 * Math.PI * fStar) + (v * v / fStar));
-                for (int i = 0; i < k; i++) a[i] += mStar[i] * v / fStar;
+                double invFStar = 1.0 / fStar;
+                logLikelihood -= 0.5 * (Log2Pi + Math.Log(fStar) + (v * v * invFStar));
+                double vOverFStar = v * invFStar;
+                for (int i = 0; i < k; i++) a[i] += mStar[i] * vOverFStar;
                 for (int i = 0; i < k; i++)
                 {
-                    for (int j = 0; j < k; j++) pStar[i][j] -= mStar[i] * mStar[j] / fStar;
+                    double[] pStarRow = pStar[i];
+                    double mStarIOverF = mStar[i] * invFStar;
+                    for (int j = 0; j < k; j++) pStarRow[j] -= mStarIOverF * mStar[j];
                 }
             }
 
-            Advance(s, parameters, a);
-            Propagate(s, parameters, pStar);
+            Advance(s, cos, sin, a);
+            Propagate(s, cos, sin, pStar, column);
             AddStateNoise(s, parameters, pStar);
-            if (diffuse) Propagate(s, parameters, pInf);
+            if (diffuse) Propagate(s, cos, sin, pInf, column);
         }
 
         state = a;
@@ -256,13 +312,20 @@ internal static class StructuralTimeSeriesLikelihood
     /// <summary>The forecasts of the next <paramref name="steps"/> observations from a predicted state.</summary>
     internal static double[] Forecast(Structure s, double[] parameters, double[] predictedState, int steps)
     {
-        double[] z = Loading(s);
         var state = (double[])predictedState.Clone();
         var forecast = new double[steps];
+        double cos = 0.0, sin = 0.0;
+        if (s.Cycle)
+        {
+            double lambda = parameters[s.FrequencyIndex];
+            cos = Math.Cos(lambda);
+            sin = Math.Sin(lambda);
+        }
+
         for (int h = 0; h < steps; h++)
         {
-            forecast[h] = Dot(z, state);
-            Advance(s, parameters, state);
+            forecast[h] = LoadDot(s, state);
+            Advance(s, cos, sin, state);
         }
 
         return forecast;
@@ -276,45 +339,81 @@ internal static class StructuralTimeSeriesLikelihood
     internal static double[][] Smooth(Structure s, double[] parameters, double[] y, double vague)
     {
         int n = y.Length, k = s.StateCount;
-        double[] z = Loading(s);
         var a = new double[k];
         var p = Square(k, vague);
+        var m = new double[k];
+        var column = new double[k];
+        double cos = 0.0, sin = 0.0;
+        if (s.Cycle)
+        {
+            double lambda = parameters[s.FrequencyIndex];
+            cos = Math.Cos(lambda);
+            sin = Math.Sin(lambda);
+        }
+
         var states = new double[n][];
         var covariances = new double[n][][];
         var gains = new double[n][];
         var innovations = new double[n];
         var spreads = new double[n];
+        double h = parameters[0];
         for (int t = 0; t < n; t++)
         {
-            states[t] = (double[])a.Clone();
-            covariances[t] = p.Select(row => (double[])row.Clone()).ToArray();
-            double[] m = Times(p, z);
-            double f = Dot(z, m) + parameters[0];
-            double v = y[t] - Dot(z, a);
+            var stateCopy = new double[k];
+            Array.Copy(a, stateCopy, k);
+            states[t] = stateCopy;
+
+            var covCopy = new double[k][];
+            for (int i = 0; i < k; i++)
+            {
+                var rowCopy = new double[k];
+                Array.Copy(p[i], rowCopy, k);
+                covCopy[i] = rowCopy;
+            }
+
+            covariances[t] = covCopy;
+            LoadTimes(s, p, m);
+            double f = LoadDot(s, m) + h;
+            double v = y[t] - LoadDot(s, a);
             if (!(f > 0.0)) f = double.Epsilon;
             innovations[t] = v;
             spreads[t] = f;
-            gains[t] = m.Select(value => value / f).ToArray();
-            for (int i = 0; i < k; i++) a[i] += m[i] * v / f;
+            double invF = 1.0 / f;
+            var gain = new double[k];
+            for (int i = 0; i < k; i++) gain[i] = m[i] * invF;
+            gains[t] = gain;
+
+            double vOverF = v * invF;
+            for (int i = 0; i < k; i++) a[i] += m[i] * vOverF;
             for (int i = 0; i < k; i++)
             {
-                for (int j = 0; j < k; j++) p[i][j] -= m[i] * m[j] / f;
+                double[] pRow = p[i];
+                double gainI = gain[i];
+                for (int j = 0; j < k; j++) pRow[j] -= gainI * m[j];
             }
 
-            Advance(s, parameters, a);
-            Propagate(s, parameters, p);
+            Advance(s, cos, sin, a);
+            Propagate(s, cos, sin, p, column);
             AddStateNoise(s, parameters, p);
         }
 
         var smoothed = new double[n][];
         var r = new double[k];
+        bool hasSeason = s.Period >= 2;
+        bool hasCycle = s.Cycle;
+        int cycleStart = s.CycleStart;
         for (int t = n - 1; t >= 0; t--)
         {
-            AdvanceTransposed(s, parameters, r);
+            AdvanceTransposed(s, cos, sin, r);
             double weight = (innovations[t] / spreads[t]) - Dot(gains[t], r);
-            for (int i = 0; i < k; i++) r[i] += z[i] * weight;
-            smoothed[t] = new double[k];
-            for (int i = 0; i < k; i++) smoothed[t][i] = states[t][i] + Dot(covariances[t][i], r);
+            r[0] += weight;
+            if (hasSeason) r[2] += weight;
+            if (hasCycle) r[cycleStart] += weight;
+            var smoothedRow = new double[k];
+            double[] stateRow = states[t];
+            double[][] covRow = covariances[t];
+            for (int i = 0; i < k; i++) smoothedRow[i] = stateRow[i] + Dot(covRow[i], r);
+            smoothed[t] = smoothedRow;
         }
 
         return smoothed;

@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -98,7 +99,18 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
 
     /// <summary>Draws a batch by priority; the importance weights are only available from the other overload.</summary>
     public List<Experience<T, Vector<T>, Vector<T>>> Sample(int batchSize)
-        => DrawSlots(batchSize).Select(slot => _buffer[slot]).ToList();
+    {
+        if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "A batch must hold an experience.");
+        if (_buffer.Count == 0) throw new InvalidOperationException("The buffer holds no experience to sample.");
+        double range = _sums[1] / batchSize;
+        var batch = new List<Experience<T, Vector<T>, Vector<T>>>(batchSize);
+        for (int k = 0; k < batchSize; k++)
+        {
+            int slot = Find((k + _random.NextDouble()) * range);
+            batch.Add(_buffer[slot]);
+        }
+        return batch;
+    }
 
     /// <summary>Draws a batch by priority together with its slots and importance-sampling weights.</summary>
     /// <param name="batchSize">The number of experiences.</param>
@@ -109,12 +121,24 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
         int batchSize, double alpha, double beta)
     {
         SetAlpha(alpha);
+        if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "A batch must hold an experience.");
+        if (_buffer.Count == 0) throw new InvalidOperationException("The buffer holds no experience to sample.");
 
-        var slots = DrawSlots(batchSize);
+        double range = _sums[1] / batchSize;
         // The largest weight belongs to the least likely transition; N and the total cancel out of the ratio.
         double least = _minimums[1];
-        var weights = slots.Select(slot => Math.Pow(_sums[_leaves + slot] / least, -beta)).ToList();
-        return (slots.Select(slot => _buffer[slot]).ToList(), slots, weights);
+        double negBeta = -beta;
+        var batch = new List<Experience<T, Vector<T>, Vector<T>>>(batchSize);
+        var slots = new List<int>(batchSize);
+        var weights = new List<double>(batchSize);
+        for (int k = 0; k < batchSize; k++)
+        {
+            int slot = Find((k + _random.NextDouble()) * range);
+            slots.Add(slot);
+            batch.Add(_buffer[slot]);
+            weights.Add(Math.Pow(_sums[_leaves + slot] / least, negBeta));
+        }
+        return (batch, slots, weights);
     }
 
     /// <summary>Sets the priorities of drawn experiences to their new absolute errors plus <paramref name="epsilon"/>.</summary>
@@ -122,47 +146,95 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
     {
         if (indices is null) throw new ArgumentNullException(nameof(indices));
         if (priorities is null) throw new ArgumentNullException(nameof(priorities));
-        if (indices.Count != priorities.Count)
-            throw new ArgumentException($"Expected {indices.Count} priorities, got {priorities.Count}.", nameof(priorities));
-        if (indices.Count == 0) return;
+        int count = indices.Count;
+        if (count != priorities.Count)
+            throw new ArgumentException($"Expected {count} priorities, got {priorities.Count}.", nameof(priorities));
+        if (count == 0) return;
 
-        // Only stage paths touched by the batch. Duplicate slots take the last update, and a bad
-        // later priority cannot leave the earlier entries or the historical maximum changed.
-        var changes = new Dictionary<int, double>();
-        var nodes = new Dictionary<int, (double Sum, double Minimum)>();
-        (double Sum, double Minimum) Read(int node) =>
-            nodes.TryGetValue(node, out var staged) ? staged : (_sums[node], _minimums[node]);
-
-        double maximum = _maxPriority;
-        for (int i = 0; i < indices.Count; i++)
+        // Validate all inputs and compute masses up front so a bad later priority cannot leave
+        // earlier entries or the historical maximum modified.
+        double[] stagedPriorities = ArrayPool<double>.Shared.Rent(count);
+        double[] stagedMasses = ArrayPool<double>.Shared.Rent(count);
+        try
         {
-            int slot = indices[i];
-            if ((uint)slot >= (uint)_buffer.Count)
-                throw new ArgumentOutOfRangeException(nameof(indices), slot, "The replay slot is not occupied.");
-            double priority = priorities[i] + epsilon;
-            if (!(priority > 0.0) || double.IsInfinity(priority))
-                throw new ArgumentOutOfRangeException(nameof(priorities), priority, "A priority must be positive and finite.");
-            double mass = CheckedMass(priority, _alpha);
-            maximum = Math.Max(maximum, priority);
-            changes[slot] = priority;
-            int leaf = _leaves + slot;
-            nodes[leaf] = (mass, mass);
-            for (int node = leaf / 2; node >= 1; node /= 2)
+            int bufferCount = _buffer.Count;
+            double maximum = _maxPriority;
+            double upperBound = _sums[1];
+            for (int i = 0; i < count; i++)
             {
-                var left = Read(2 * node);
-                var right = Read(2 * node + 1);
-                nodes[node] = (left.Sum + right.Sum, Math.Min(left.Minimum, right.Minimum));
+                int slot = indices[i];
+                if ((uint)slot >= (uint)bufferCount)
+                    throw new ArgumentOutOfRangeException(nameof(indices), slot, "The replay slot is not occupied.");
+                double priority = priorities[i] + epsilon;
+                if (!(priority > 0.0) || double.IsInfinity(priority))
+                    throw new ArgumentOutOfRangeException(nameof(priorities), priority, "A priority must be positive and finite.");
+                double mass = CheckedMass(priority, _alpha);
+                stagedPriorities[i] = priority;
+                stagedMasses[i] = mass;
+                maximum = Math.Max(maximum, priority);
+                upperBound += mass;
             }
-        }
-        CheckTotal(nodes[1].Sum);
 
-        foreach (var change in changes) _buffer[change.Key] = _buffer[change.Key] with { Priority = change.Value };
-        foreach (var update in nodes)
-        {
-            _sums[update.Key] = update.Value.Sum;
-            _minimums[update.Key] = update.Value.Minimum;
+            if (!double.IsInfinity(upperBound))
+            {
+                // Fast path: root sum is guaranteed finite, so we can apply updates directly in-place
+                // without allocating staging dictionaries. Duplicate slots naturally take the last update.
+                int leaves = _leaves;
+                double[] sums = _sums;
+                double[] minimums = _minimums;
+                for (int i = 0; i < count; i++)
+                {
+                    int slot = indices[i];
+                    _buffer[slot] = _buffer[slot] with { Priority = stagedPriorities[i] };
+                    int leaf = leaves + slot;
+                    double mass = stagedMasses[i];
+                    sums[leaf] = minimums[leaf] = mass;
+                    for (int node = leaf >> 1; node >= 1; node >>= 1)
+                    {
+                        int left = node << 1;
+                        sums[node] = sums[left] + sums[left + 1];
+                        minimums[node] = Math.Min(minimums[left], minimums[left + 1]);
+                    }
+                }
+                _maxPriority = maximum;
+                return;
+            }
+
+            // Rare overflow-guard fallback: stage tree nodes so CheckTotal can throw without mutating state.
+            var changes = new Dictionary<int, double>(count);
+            var nodes = new Dictionary<int, (double Sum, double Minimum)>();
+            (double Sum, double Minimum) Read(int node) =>
+                nodes.TryGetValue(node, out var staged) ? staged : (_sums[node], _minimums[node]);
+
+            for (int i = 0; i < count; i++)
+            {
+                int slot = indices[i];
+                double mass = stagedMasses[i];
+                changes[slot] = stagedPriorities[i];
+                int leaf = _leaves + slot;
+                nodes[leaf] = (mass, mass);
+                for (int node = leaf / 2; node >= 1; node /= 2)
+                {
+                    var left = Read(2 * node);
+                    var right = Read(2 * node + 1);
+                    nodes[node] = (left.Sum + right.Sum, Math.Min(left.Minimum, right.Minimum));
+                }
+            }
+            CheckTotal(nodes[1].Sum);
+
+            foreach (var change in changes) _buffer[change.Key] = _buffer[change.Key] with { Priority = change.Value };
+            foreach (var update in nodes)
+            {
+                _sums[update.Key] = update.Value.Sum;
+                _minimums[update.Key] = update.Value.Minimum;
+            }
+            _maxPriority = maximum;
         }
-        _maxPriority = maximum;
+        finally
+        {
+            ArrayPool<double>.Shared.Return(stagedPriorities);
+            ArrayPool<double>.Shared.Return(stagedMasses);
+        }
     }
 
     /// <inheritdoc/>
@@ -283,7 +355,8 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
         int leaves = 1;
         while (leaves < count) leaves = checked(leaves * 2);
         var sums = new double[checked(2 * leaves)];
-        var minimums = Enumerable.Repeat(double.PositiveInfinity, sums.Length).ToArray();
+        var minimums = new double[sums.Length];
+        for (int i = 0; i < minimums.Length; i++) minimums[i] = double.PositiveInfinity;
         for (int slot = 0; slot < entries.Count; slot++)
             sums[leaves + slot] = minimums[leaves + slot] = CheckedMass(entries[slot].Priority, alpha);
         if (appendMaximum) sums[leaves + entries.Count] = minimums[leaves + entries.Count] = maximumMass;

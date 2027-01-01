@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Interpretability.Helpers;
@@ -161,8 +162,8 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
         if (instance.Length != NumFeatures)
             throw new ArgumentException($"Instance has {instance.Length} features but model expects {NumFeatures}.");
 
-        var shapValues = ComputeKernelSHAP(instance);
         var prediction = PredictSingle(instance);
+        var shapValues = ComputeKernelSHAP(instance, prediction);
 
         return new SHAPExplanation<T>(
             shapValues: shapValues,
@@ -226,11 +227,12 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
     /// With GPU acceleration, step 2 is parallelized across all coalitions simultaneously.
     /// </para>
     /// </remarks>
-    private Vector<T> ComputeKernelSHAP(Vector<T> instance)
+    [AiDotNet.Attributes.ScalarKernel("Avoids per-coalition Tensor/Cast allocation when extracting scalar predictions to double[].")]
+    private Vector<T> ComputeKernelSHAP(Vector<T> instance, T fullPrediction)
     {
         int numFeatures = instance.Length;
         double baseline = NumOps.ToDouble(_baselineValue);
-        double fullValue = NumOps.ToDouble(PredictSingle(instance));
+        double fullValue = NumOps.ToDouble(fullPrediction);
         var shap = new double[numFeatures];
         if (numFeatures == 1)
         {
@@ -254,7 +256,12 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
             predictionsVector = ComputeCoalitionPredictions(instance, coalitions);
         }
 
-        double[] values = predictionsVector.AsTensor().Cast<double>().ToArray();
+        var values = new double[predictionsVector.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = NumOps.ToDouble(predictionsVector[i]);
+        }
+
         var solved = SolveConstrainedKernelRegression(coalitions, values, weights, numFeatures, baseline, fullValue);
         return FromDoubles(solved);
     }
@@ -267,72 +274,125 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
     /// </summary>
     private (List<bool[]> Coalitions, List<double> Weights) SampleCoalitions(int numFeatures)
     {
-        var coalitions = new List<bool[]>();
-        var weights = new List<double>();
+        // Precompute Shapley kernel weights for all coalition sizes 1..numFeatures-1 once
+        var kernelWeightsBySize = PrecomputeShapleyKernelWeights(numFeatures);
+
         if (numFeatures < 31 && (1L << numFeatures) - 2 <= _nSamples)
         {
+            int count = (int)((1L << numFeatures) - 2);
+            var coalitions = new List<bool[]>(count);
+            var weights = new List<double>(count);
             for (long mask = 1; mask < (1L << numFeatures) - 1; mask++)
             {
                 var coalition = new bool[numFeatures];
                 int size = 0;
                 for (int j = 0; j < numFeatures; j++)
                 {
-                    coalition[j] = ((mask >> j) & 1) == 1;
-                    if (coalition[j]) size++;
+                    bool present = ((mask >> j) & 1) == 1;
+                    coalition[j] = present;
+                    if (present) size++;
                 }
 
                 coalitions.Add(coalition);
-                weights.Add(ComputeShapleyKernelWeight(numFeatures, size));
+                weights.Add(kernelWeightsBySize[size]);
             }
 
             return (coalitions, weights);
         }
 
+        var sampledCoalitions = new List<bool[]>(_nSamples);
+        var sampledWeights = new List<double>(_nSamples);
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
         for (int s = 0; s < _nSamples; s++)
         {
             // With M >= 2 features at most half of the uniform draws are trivial, so this terminates quickly.
-            bool[] coalition;
+            var coalition = new bool[numFeatures];
             int size;
             do
             {
-                coalition = new bool[numFeatures];
                 size = 0;
                 for (int j = 0; j < numFeatures; j++)
                 {
-                    coalition[j] = rand.NextDouble() > 0.5;
-                    if (coalition[j]) size++;
+                    bool present = rand.NextDouble() > 0.5;
+                    coalition[j] = present;
+                    if (present) size++;
                 }
             }
             while (size == 0 || size == numFeatures);
 
-            coalitions.Add(coalition);
-            weights.Add(ComputeShapleyKernelWeight(numFeatures, size));
+            sampledCoalitions.Add(coalition);
+            sampledWeights.Add(kernelWeightsBySize[size]);
         }
 
-        return (coalitions, weights);
+        return (sampledCoalitions, sampledWeights);
+    }
+
+    private static double[] PrecomputeShapleyKernelWeights(int numFeatures)
+    {
+        var logFact = new double[numFeatures + 1];
+        for (int i = 2; i <= numFeatures; i++)
+        {
+            logFact[i] = logFact[i - 1] + Math.Log(i);
+        }
+
+        var weights = new double[numFeatures + 1];
+        weights[0] = double.MaxValue / 2;
+        weights[numFeatures] = double.MaxValue / 2;
+        double logMMinus1 = Math.Log(numFeatures - 1);
+        double logFactM = logFact[numFeatures];
+        for (int k = 1; k < numFeatures; k++)
+        {
+            double logBinom = logFactM - logFact[k] - logFact[numFeatures - k];
+            double logWeight = logMMinus1 - logBinom - Math.Log(k) - Math.Log(numFeatures - k);
+            weights[k] = Math.Exp(logWeight);
+        }
+
+        return weights;
     }
 
     /// <summary>
     /// The expected prediction of each coalition, marginalizing the absent features over every background row, the
     /// same rows <see cref="BaselineValue"/> averages, so the empty coalition predicts exactly the baseline.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Updates only changed columns in a single reusable Matrix<T> buffer per coalition without allocating masks or tensors.")]
     private Vector<T> ComputeCoalitionPredictions(Vector<T> instance, List<bool[]> coalitions)
     {
         int nBackground = _backgroundData.Rows;
-        var engine = AiDotNetEngine.Current;
-        var shape = new[] { nBackground, NumFeatures };
-        var instanceRows = engine.TensorBroadcastTo(instance.AsTensor().Reshape(new[] { 1, NumFeatures }), shape);
-        var backgroundRows = Tensor<T>.FromMatrix(_backgroundData);
+        int numFeatures = NumFeatures;
+        var maskedMatrix = _backgroundData.Clone();
+        var currentState = new bool[numFeatures];
 
         var means = new T[coalitions.Count];
         for (int c = 0; c < coalitions.Count; c++)
         {
             var coalition = coalitions[c];
-            var inCoalition = Enumerable.Repeat(coalition, nBackground).SelectMany(row => row.Take(NumFeatures)).ToArray();
-            var maskedMatrix = engine.TensorWhere(inCoalition, instanceRows, backgroundRows).ToMatrix();
+            for (int j = 0; j < numFeatures; j++)
+            {
+                bool wantInstance = coalition[j];
+                if (wantInstance == currentState[j])
+                    continue;
+
+                if (wantInstance)
+                {
+                    T val = instance[j];
+                    for (int r = 0; r < nBackground; r++)
+                    {
+                        maskedMatrix[r, j] = val;
+                    }
+                }
+                else
+                {
+                    for (int r = 0; r < nBackground; r++)
+                    {
+                        maskedMatrix[r, j] = _backgroundData[r, j];
+                    }
+                }
+
+                currentState[j] = wantInstance;
+            }
+
             means[c] = ComputeMean(_predictFunction(maskedMatrix));
         }
 
@@ -368,10 +428,23 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
             double w = weights[i];
             for (int j1 = 0; j1 < free; j1++)
             {
-                if (row[j1] == 0) continue;
-                double wx = w * row[j1];
+                double r1 = row[j1];
+                if (r1 == 0) continue;
+                double wx = w * r1;
                 XtWy[j1] += wx * target;
-                for (int j2 = 0; j2 < free; j2++) XtWX[j1, j2] += wx * row[j2];
+                for (int j2 = j1; j2 < free; j2++)
+                {
+                    double r2 = row[j2];
+                    if (r2 != 0) XtWX[j1, j2] += wx * r2;
+                }
+            }
+        }
+
+        for (int j1 = 0; j1 < free; j1++)
+        {
+            for (int j2 = j1 + 1; j2 < free; j2++)
+            {
+                XtWX[j2, j1] = XtWX[j1, j2];
             }
         }
 
@@ -466,8 +539,16 @@ public class SHAPExplainer<T> : ILocalExplainer<T, SHAPExplanation<T>>, IGlobalE
         return x;
     }
 
-    private static Vector<T> FromDoubles(double[] values) =>
-        new Vector<T>(new Tensor<double>(values, new[] { values.Length }).Cast<T>().ToArray());
+    [AiDotNet.Attributes.ScalarKernel("Direct double[] to Vector<T> conversion without intermediate Tensor<double> allocation.")]
+    private static Vector<T> FromDoubles(double[] values)
+    {
+        var result = new T[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            result[i] = NumOps.FromDouble(values[i]);
+        }
+        return new Vector<T>(result);
+    }
 
     private T PredictSingle(Vector<T> instance)
     {

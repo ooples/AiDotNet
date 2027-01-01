@@ -103,24 +103,61 @@ internal static class LinearGaussianStateSpaceEm
         double logLikelihood = 0.0;
         var at = Transpose(a);
         var ht = Transpose(h);
+
+        // Preallocate per-step scratch buffers to avoid ~25 heap allocations per time step.
+        var tmpKK1 = new double[k, k];
+        var tmpKK2 = new double[k, k];
+        var pht = new double[k, m];
+        var f = new double[m, m];
+        var fInverse = new double[m, m];
+        var cholL = new double[m, m];
+        var cholLInv = new double[m, m];
+        var gain = new double[k, m];
+        var predicted = new double[m];
+        var innovation = new double[m];
+        var fInvInnov = new double[m];
+        var update = new double[k];
+        double mLog2Pi = m * Math.Log(2.0 * Math.PI);
+
         for (int t = 1; t <= n; t++)
         {
-            xp[t] = Multiply(a, xf[t - 1]);
-            pp[t] = Symmetric(Add(Multiply(Multiply(a, pf[t - 1]), at), q));
-            var predicted = Multiply(h, xp[t]);
-            var innovation = new double[m];
-            for (int i = 0; i < m; i++) innovation[i] = y[t - 1][i] - predicted[i];
-            var pht = Multiply(pp[t], ht);
-            var f = Symmetric(Add(Multiply(h, pht), r));
-            var fInverse = PositiveDefiniteInverse(f, out double logDeterminant);
-            if (fInverse is null) return null;
-            var gain = Multiply(pht, fInverse);
-            var update = Multiply(gain, innovation);
-            xf[t] = new double[k];
-            for (int i = 0; i < k; i++) xf[t][i] = xp[t][i] + update[i];
-            pf[t] = Symmetric(Subtract(pp[t], Multiply(gain, Transpose(pht))));
-            double distance = Dot(innovation, Multiply(fInverse, innovation));
-            logLikelihood -= 0.5 * ((m * Math.Log(2.0 * Math.PI)) + logDeterminant + distance);
+            var xpt = new double[k];
+            MultiplyInto(a, xf[t - 1], xpt);
+            xp[t] = xpt;
+
+            var ppt = new double[k, k];
+            MultiplyInto(a, pf[t - 1], tmpKK1);
+            MultiplyInto(tmpKK1, at, ppt);
+            AddInPlace(ppt, q);
+            SymmetricInPlace(ppt);
+            pp[t] = ppt;
+
+            MultiplyInto(h, xpt, predicted);
+            double[] yt = y[t - 1];
+            for (int i = 0; i < m; i++) innovation[i] = yt[i] - predicted[i];
+
+            MultiplyInto(ppt, ht, pht);
+            MultiplyInto(h, pht, f);
+            AddInPlace(f, r);
+            SymmetricInPlace(f);
+
+            if (!PositiveDefiniteInverseInto(f, cholL, cholLInv, fInverse, out double logDeterminant)) return null;
+
+            MultiplyInto(pht, fInverse, gain);
+            MultiplyInto(gain, innovation, update);
+            var xft = new double[k];
+            for (int i = 0; i < k; i++) xft[i] = xpt[i] + update[i];
+            xf[t] = xft;
+
+            var pft = new double[k, k];
+            MultiplyTransposeBInto(gain, pht, tmpKK1);
+            SubtractInto(ppt, tmpKK1, pft);
+            SymmetricInPlace(pft);
+            pf[t] = pft;
+
+            MultiplyInto(fInverse, innovation, fInvInnov);
+            double distance = Dot(innovation, fInvInnov);
+            logLikelihood -= 0.5 * (mLog2Pi + logDeterminant + distance);
         }
 
         var xs = new double[n + 1][];
@@ -128,21 +165,213 @@ internal static class LinearGaussianStateSpaceEm
         var lagged = new double[n + 1][,];
         xs[n] = xf[n];
         ps[n] = pf[n];
+
+        var ppInvWork = new double[k, k];
+        var ppInverse = new double[k, k];
+        var jMat = new double[k, k];
+        var diff = new double[k];
+        var corr = new double[k];
+
         for (int t = n - 1; t >= 0; t--)
         {
-            var ppInverse = Inverse(pp[t + 1], out _);
-            if (ppInverse is null) return null;
-            var j = Multiply(Multiply(pf[t], at), ppInverse);
-            var difference = new double[k];
-            for (int i = 0; i < k; i++) difference[i] = xs[t + 1][i] - xp[t + 1][i];
-            var correction = Multiply(j, difference);
-            xs[t] = new double[k];
-            for (int i = 0; i < k; i++) xs[t][i] = xf[t][i] + correction[i];
-            ps[t] = Symmetric(Add(pf[t], Multiply(Multiply(j, Subtract(ps[t + 1], pp[t + 1])), Transpose(j))));
-            lagged[t + 1] = Multiply(ps[t + 1], Transpose(j));
+            if (!InverseInto(pp[t + 1], ppInvWork, ppInverse, out _)) return null;
+            MultiplyInto(pf[t], at, tmpKK1);
+            MultiplyInto(tmpKK1, ppInverse, jMat);
+
+            double[] xsNext = xs[t + 1];
+            double[] xpNext = xp[t + 1];
+            for (int i = 0; i < k; i++) diff[i] = xsNext[i] - xpNext[i];
+            MultiplyInto(jMat, diff, corr);
+            var xst = new double[k];
+            double[] xft = xf[t];
+            for (int i = 0; i < k; i++) xst[i] = xft[i] + corr[i];
+            xs[t] = xst;
+
+            SubtractInto(ps[t + 1], pp[t + 1], tmpKK1);
+            MultiplyInto(jMat, tmpKK1, tmpKK2);
+            var pst = new double[k, k];
+            MultiplyTransposeBInto(tmpKK2, jMat, pst);
+            AddInPlace(pst, pf[t]);
+            SymmetricInPlace(pst);
+            ps[t] = pst;
+
+            var laggedNext = new double[k, k];
+            MultiplyTransposeBInto(ps[t + 1], jMat, laggedNext);
+            lagged[t + 1] = laggedNext;
         }
 
         return new Pass { LogLikelihood = logLikelihood, States = xs, Covariances = ps, Lagged = lagged };
+    }
+
+    private static void MultiplyInto(double[,] x, double[,] y, double[,] result)
+    {
+        int rows = x.GetLength(0), inner = x.GetLength(1), columns = y.GetLength(1);
+        Array.Clear(result, 0, result.Length);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int l = 0; l < inner; l++)
+            {
+                double value = x[i, l];
+                if (value == 0.0) continue;
+                for (int j = 0; j < columns; j++) result[i, j] += value * y[l, j];
+            }
+        }
+    }
+
+    private static void MultiplyTransposeBInto(double[,] x, double[,] y, double[,] result)
+    {
+        int rows = x.GetLength(0), inner = x.GetLength(1), columns = y.GetLength(0);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++)
+            {
+                double sum = 0.0;
+                for (int l = 0; l < inner; l++) sum += x[i, l] * y[j, l];
+                result[i, j] = sum;
+            }
+        }
+    }
+
+    private static void MultiplyInto(double[,] x, double[] v, double[] result)
+    {
+        int rows = x.GetLength(0), columns = x.GetLength(1);
+        for (int i = 0; i < rows; i++)
+        {
+            double sum = 0.0;
+            for (int j = 0; j < columns; j++) sum += x[i, j] * v[j];
+            result[i] = sum;
+        }
+    }
+
+    private static void AddInPlace(double[,] target, double[,] addend)
+    {
+        int rows = target.GetLength(0), columns = target.GetLength(1);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) target[i, j] += addend[i, j];
+        }
+    }
+
+    private static void SubtractInto(double[,] x, double[,] y, double[,] result)
+    {
+        int rows = x.GetLength(0), columns = x.GetLength(1);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) result[i, j] = x[i, j] - y[i, j];
+        }
+    }
+
+    private static void SymmetricInPlace(double[,] x)
+    {
+        int k = x.GetLength(0);
+        for (int i = 0; i < k; i++)
+        {
+            for (int j = i + 1; j < k; j++)
+            {
+                double avg = 0.5 * (x[i, j] + x[j, i]);
+                x[i, j] = avg;
+                x[j, i] = avg;
+            }
+        }
+    }
+
+    private static bool PositiveDefiniteInverseInto(double[,] f, double[,] l, double[,] lInverse, double[,] inverse, out double logDeterminant)
+    {
+        int k = f.GetLength(0);
+        logDeterminant = 0.0;
+        Array.Clear(l, 0, l.Length);
+        for (int j = 0; j < k; j++)
+        {
+            double diagonal = f[j, j];
+            for (int c = 0; c < j; c++) diagonal -= l[j, c] * l[j, c];
+            if (!(diagonal > 0.0) || double.IsInfinity(diagonal)) return false;
+            double pivot = Math.Sqrt(diagonal);
+            l[j, j] = pivot;
+            logDeterminant += 2.0 * Math.Log(pivot);
+            double invPivot = 1.0 / pivot;
+            for (int i = j + 1; i < k; i++)
+            {
+                double value = f[i, j];
+                for (int c = 0; c < j; c++) value -= l[i, c] * l[j, c];
+                l[i, j] = value * invPivot;
+            }
+        }
+
+        Array.Clear(lInverse, 0, lInverse.Length);
+        for (int column = 0; column < k; column++)
+        {
+            for (int i = column; i < k; i++)
+            {
+                double value = i == column ? 1.0 : 0.0;
+                for (int c = column; c < i; c++) value -= l[i, c] * lInverse[c, column];
+                lInverse[i, column] = value / l[i, i];
+            }
+        }
+
+        for (int i = 0; i < k; i++)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                double value = 0.0;
+                for (int c = i; c < k; c++) value += lInverse[c, i] * lInverse[c, j];
+                if (double.IsNaN(value) || double.IsInfinity(value)) return false;
+                inverse[i, j] = value;
+                inverse[j, i] = value;
+            }
+        }
+
+        return !(double.IsNaN(logDeterminant) || double.IsInfinity(logDeterminant));
+    }
+
+    private static bool InverseInto(double[,] x, double[,] work, double[,] inverse, out double determinant)
+    {
+        int k = x.GetLength(0);
+        Array.Copy(x, work, x.Length);
+        Array.Clear(inverse, 0, inverse.Length);
+        for (int i = 0; i < k; i++) inverse[i, i] = 1.0;
+        determinant = 1.0;
+        for (int c = 0; c < k; c++)
+        {
+            int pivot = c;
+            for (int i = c + 1; i < k; i++)
+            {
+                if (Math.Abs(work[i, c]) > Math.Abs(work[pivot, c])) pivot = i;
+            }
+
+            double value = work[pivot, c];
+            if (value == 0.0 || double.IsNaN(value) || double.IsInfinity(value)) return false;
+            if (pivot != c)
+            {
+                determinant = -determinant;
+                for (int j = 0; j < k; j++)
+                {
+                    (work[c, j], work[pivot, j]) = (work[pivot, j], work[c, j]);
+                    (inverse[c, j], inverse[pivot, j]) = (inverse[pivot, j], inverse[c, j]);
+                }
+            }
+
+            determinant *= value;
+            double invValue = 1.0 / value;
+            for (int j = 0; j < k; j++)
+            {
+                work[c, j] *= invValue;
+                inverse[c, j] *= invValue;
+            }
+
+            for (int i = 0; i < k; i++)
+            {
+                if (i == c) continue;
+                double factor = work[i, c];
+                if (factor == 0.0) continue;
+                for (int j = 0; j < k; j++)
+                {
+                    work[i, j] -= factor * work[c, j];
+                    inverse[i, j] -= factor * inverse[c, j];
+                }
+            }
+        }
+
+        return true;
     }
 
     private static (double[,], double[,], double[,], double[,])? MStep(double[][] y, double[,] a, Pass pass)

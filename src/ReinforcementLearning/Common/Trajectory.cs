@@ -27,6 +27,7 @@ namespace AiDotNet.ReinforcementLearning.Common;
 /// </remarks>
 public class Trajectory<T>
 {
+    private static readonly T ZeroValue = MathHelper.GetNumericOperations<T>().Zero;
     /// <summary>
     /// States observed during the trajectory.
     /// </summary>
@@ -109,7 +110,7 @@ public class Trajectory<T>
         LogProbs.Add(logProb);
         Dones.Add(done);
         Truncations.Add(false);
-        BootstrapValues.Add(MathHelper.GetNumericOperations<T>().Zero);
+        BootstrapValues.Add(ZeroValue);
     }
 
     /// <summary>
@@ -134,7 +135,7 @@ public class Trajectory<T>
         Dones.Add(terminated);
         bool bootstraps = truncated && !terminated;
         Truncations.Add(bootstraps);
-        BootstrapValues.Add(bootstraps ? bootstrapValue : MathHelper.GetNumericOperations<T>().Zero);
+        BootstrapValues.Add(bootstraps ? bootstrapValue : ZeroValue);
     }
 
     /// <summary>
@@ -159,32 +160,51 @@ public class Trajectory<T>
     /// </summary>
     public Vector<T> NextValues()
     {
-        var engine = AiDotNetEngine.Current;
         int n = States.Count;
         if (n == 0)
         {
             return new Vector<T>(0);
         }
 
-        var ops = MathHelper.GetNumericOperations<T>();
-        var values = Vector<T>.FromEnumerable(Values);
-        var lastZero = Vector<T>.CreateDefault(1, ops.Zero).AsTensor();
-        var following = n == 1
-            ? lastZero
-            : engine.TensorConcatenate([engine.TensorSlice(values.AsTensor(), [1], [n - 1]), lastZero], 0);
-        var bootstrapped = engine.TensorWhere(Truncations.ToArray(), Vector<T>.FromEnumerable(BootstrapValues).AsTensor(), following);
-        return engine.TensorWhere(Dones.ToArray(), Vector<T>.CreateDefault(n, ops.Zero).AsTensor(), bootstrapped).ToVector();
+        var result = new Vector<T>(n);
+        var dst = result.AsWritableSpan();
+        T zero = ZeroValue;
+        int last = n - 1;
+        for (int t = 0; t < n; t++)
+        {
+            if (Dones[t])
+            {
+                dst[t] = zero;
+            }
+            else if (Truncations[t])
+            {
+                dst[t] = BootstrapValues[t];
+            }
+            else
+            {
+                dst[t] = t < last ? Values[t + 1] : zero;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>Whether the return chain stops after each step: a terminal or truncated step, or the last one.</summary>
     public bool[] ChainCuts()
     {
-        var cuts = Dones.Zip(Truncations, (terminated, truncated) => terminated || truncated).ToArray();
-        if (cuts.Length > 0)
+        int n = Math.Min(Dones.Count, Truncations.Count);
+        if (n == 0)
         {
-            cuts[cuts.Length - 1] = true;
+            return Array.Empty<bool>();
         }
 
+        var cuts = new bool[n];
+        for (int i = 0; i < n; i++)
+        {
+            cuts[i] = Dones[i] || Truncations[i];
+        }
+
+        cuts[n - 1] = true;
         return cuts;
     }
 

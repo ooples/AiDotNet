@@ -210,6 +210,7 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
     /// existing solutions. It's how the algorithm explores new possibilities and improves over time.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused differential mutation and binomial crossover with per-coordinate RNG")]
     private IFullModel<T, TInput, TOutput> GenerateTrialModel(List<IFullModel<T, TInput, TOutput>> population, int currentIndex, int dimensions)
     {
         int a, b, c;
@@ -228,18 +229,24 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
         var cParams = InterfaceGuard.Parameterizable(population[c]).GetParameters();
         var currentParams = InterfaceGuard.Parameterizable(currentModel).GetParameters();
 
-        // === Partially Vectorized Differential Evolution Mutation using IEngine (Phase B: US-GPU-015) ===
-        // Vectorized differential mutation: mutant = a + F * (b - c)
-        var bMinusC = (Vector<T>)Engine.Subtract(bParams, cParams);
-        var scaledDiff = (Vector<T>)Engine.Multiply(bMinusC, _currentMutationRate);
-        var mutant = (Vector<T>)Engine.Add(aParams, scaledDiff);
-
+        // Fused differential mutation + binomial crossover: mutant = a + F * (b - c)
         int R = Random.Next(dimensions);
-        var currentCrossOverRate = Convert.ToDouble(_currentCrossoverRate);
+        double currentCrossOverRate = NumOps.ToDouble(_currentCrossoverRate);
 
-        // Binomial crossover: the random per-coordinate decisions form a mask, then one engine select.
-        var takeMutant = CrossoverMask(Random, dimensions, currentCrossOverRate, R, drawAtForced: true);
-        var trialParams = Engine.TensorWhere(takeMutant, mutant.AsTensor(), currentParams.AsTensor()).AsVector();
+        var trialParams = new Vector<T>(dimensions);
+        var aSpan = aParams.AsSpan();
+        var bSpan = bParams.AsSpan();
+        var cSpan = cParams.AsSpan();
+        var curSpan = currentParams.AsSpan();
+        var trialSpan = trialParams.AsWritableSpan();
+
+        for (int i = 0; i < dimensions; i++)
+        {
+            bool take = Random.NextDouble() < currentCrossOverRate || i == R;
+            trialSpan[i] = take
+                ? NumOps.Add(aSpan[i], NumOps.Multiply(_currentMutationRate, NumOps.Subtract(bSpan[i], cSpan[i])))
+                : curSpan[i];
+        }
 
         // Create a new model with the modified parameters
         return InterfaceGuard.Parameterizable(currentModel).WithParameters(trialParams);
@@ -319,6 +326,7 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
     /// which is the natural convergence test for a method whose steps ARE that spread.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused differential mutation and binomial crossover with per-coordinate RNG")]
     public Vector<T> Minimize(
         Vector<T> initialParameters, Func<Vector<T>, T> objective, int maxIterations, T tolerance)
     {
@@ -332,7 +340,7 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
 
         double differentialWeight = _deOptions.MutationRate;
         double crossoverRate = _deOptions.CrossoverRate;
-        double stop = Convert.ToDouble(tolerance);
+        double stop = NumOps.ToDouble(tolerance);
         T weight = NumOps.FromDouble(differentialWeight);
 
         var population = new Vector<T>[populationSize];
@@ -351,6 +359,8 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
             values[p] = search.Evaluate(population[p]);
         }
 
+        var trial = new Vector<T>(dimension);
+
         for (int generation = 0; generation < maxIterations; generation++)
         {
             for (int p = 0; p < populationSize; p++)
@@ -362,19 +372,30 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
                 // At least one coordinate always comes from the mutant, so the trial can never be
                 // an exact copy of the member it is meant to replace.
                 int forced = random.Next(dimension);
-                var takeMutant = CrossoverMask(random, dimension, crossoverRate, forced, drawAtForced: false);
 
-                // mutant = first + F * (second - third)
-                var mutant = Engine.Add(
-                    population[first],
-                    Engine.Multiply(Engine.Subtract(population[second], population[third]), weight));
-                var trial = Engine.TensorWhere(takeMutant, mutant.AsTensor(), population[p].AsTensor()).AsVector();
+                // Fused mutant + binomial crossover into reusable trial buffer (preserving exact RNG stream)
+                var aSpan = population[first].AsSpan();
+                var bSpan = population[second].AsSpan();
+                var cSpan = population[third].AsSpan();
+                var curSpan = population[p].AsSpan();
+                var trialSpan = trial.AsWritableSpan();
+
+                for (int i = 0; i < dimension; i++)
+                {
+                    bool take = i == forced || random.NextDouble() < crossoverRate;
+                    trialSpan[i] = take
+                        ? NumOps.Add(aSpan[i], NumOps.Multiply(weight, NumOps.Subtract(bSpan[i], cSpan[i])))
+                        : curSpan[i];
+                }
 
                 T trialValue = search.Evaluate(trial);
 
                 if (IsImprovement(trialValue, values[p]))
                 {
+                    // Swap buffers so we never allocate per iteration
+                    var replaced = population[p];
                     population[p] = trial;
+                    trial = replaced;
                     values[p] = trialValue;
                 }
             }

@@ -142,10 +142,30 @@ internal static class FilterStatisticTensorOps
     /// <summary>Gathers the given columns of <paramref name="data"/> into a new matrix, in the given order.</summary>
     public static Matrix<T> SelectColumns<T>(Matrix<T> data, int[] columns)
     {
-        if (columns.Length == 0 || data.Rows == 0)
-            return new Matrix<T>(data.Rows, columns.Length);
+        int rows = data.Rows;
+        int outCols = columns.Length;
+        if (outCols == 0 || rows == 0)
+            return new Matrix<T>(rows, outCols);
 
-        var indices = new Tensor<int>((int[])columns.Clone(), new[] { columns.Length });
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int srcCols = data.Columns;
+            var result = new Matrix<T>(rows, outCols);
+            ref T src = ref MemoryMarshal.GetReference(data.AsSpan());
+            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+            for (int r = 0; r < rows; r++)
+            {
+                int srcRow = r * srcCols;
+                int dstRow = r * outCols;
+                for (int c = 0; c < outCols; c++)
+                {
+                    Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + columns[c]);
+                }
+            }
+            return result;
+        }
+
+        var indices = new Tensor<int>((int[])columns.Clone(), new[] { outCols });
         return AiDotNetEngine.Current.TensorIndexSelect(Tensor<T>.FromMatrix(data), indices, 1).ToMatrix();
     }
 

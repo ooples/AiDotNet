@@ -121,35 +121,40 @@ public class StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata> : Cros
     private IEnumerable<(int[] trainIndices, int[] validationIndices)> CreateFolds(TInput X, TOutput y)
     {
         var yVector = ConversionsHelper.ConvertToVector<T, TOutput>(y);
-        var classes = yVector.Distinct().Where(c => c != null).ToArray();
-        var classIndices = new Dictionary<int, List<int>>();
+        var ySpan = yVector.AsSpan();
+        int n = ySpan.Length;
 
-        for (int classIndex = 0; classIndex < classes.Length; classIndex++)
+        // Single O(N) pass preserving first-seen class order
+        var classMap = new Dictionary<object, List<int>>();
+        var members = new List<IReadOnlyList<int>>();
+
+        for (int i = 0; i < n; i++)
         {
-            var currentClass = classes[classIndex];
-            classIndices[classIndex] = [.. yVector.Select((v, i) => (v, i))
-                                         .Where(vi => vi.v != null && vi.v.Equals(currentClass))
-                                         .Select(vi => vi.i)];
+            var v = ySpan[i];
+            if (v is null)
+                continue;
+
+            if (!classMap.TryGetValue(v, out var list))
+            {
+                list = new List<int>();
+                classMap[v] = list;
+                members.Add(list);
+            }
+            list.Add(i);
         }
 
         if (Options.ShuffleData)
         {
-            foreach (var indices in classIndices.Values)
+            for (int c = 0; c < members.Count; c++)
             {
                 // Unbiased Fisher-Yates permutation (a random comparator is not a valid ordering and List.Sort may
                 // throw on it)
-                FoldPartition.Shuffle(indices, Random);
+                FoldPartition.Shuffle((List<int>)members[c], Random);
             }
         }
 
         // scikit-learn StratifiedKFold allocation: every row is tested exactly once, each class's remainder is spread
         // across folds, and a class smaller than k still appears in min(count, k) folds
-        var members = new List<IReadOnlyList<int>>();
-        for (int classIndex = 0; classIndex < classes.Length; classIndex++)
-        {
-            members.Add(classIndices[classIndex]);
-        }
-
-        return FoldPartition.Stratified(members, yVector.Length, Options.NumberOfFolds);
+        return FoldPartition.Stratified(members, n, Options.NumberOfFolds);
     }
 }

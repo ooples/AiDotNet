@@ -409,19 +409,53 @@ internal sealed class ReplaySample<T>
     {
         Entries = entries;
         Weights = weights;
-        foreach (var entry in entries)
+        int count = entries.Count;
+        int maxSteps = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var entry = entries[i];
             if (entry.State.Length != stateSize || entry.NextState.Length != stateSize || entry.Action.Length != actionSize)
                 throw new InvalidOperationException(
                     $"A stored experience has a state of {entry.State.Length}, a next state of {entry.NextState.Length} and an " +
                     $"action of {entry.Action.Length} values; {stateSize}, {stateSize} and {actionSize} were expected.");
+            if (entry.Steps > maxSteps) maxSteps = entry.Steps;
+        }
 
-        States = RLTensorOps.Batch(entries.Select(entry => entry.State), stateSize);
-        Actions = RLTensorOps.Batch(entries.Select(entry => entry.Action), actionSize);
-        NextStates = RLTensorOps.Batch(entries.Select(entry => entry.NextState), stateSize);
-        Rewards = Vector<T>.FromEnumerable(entries.Select(entry => entry.Reward));
-        var powers = RLTensorOps.DiscountPowers(gamma, entries.Max(entry => entry.Steps) + 1).ToArray();
-        T zero = MathHelper.GetNumericOperations<T>().Zero;
-        Discounts = Vector<T>.FromEnumerable(entries.Select(entry => entry.Done ? zero : powers[entry.Steps]));
+        var statesTensor = new Tensor<T>(new[] { count, stateSize });
+        var actionsTensor = new Tensor<T>(new[] { count, actionSize });
+        var nextStatesTensor = new Tensor<T>(new[] { count, stateSize });
+        var rewardsVec = new Vector<T>(count);
+        var discountsVec = new Vector<T>(count);
+
+        if (count > 0)
+        {
+            var powers = RLTensorOps.DiscountPowers(gamma, maxSteps + 1);
+            var powersSpan = powers.AsSpan();
+            T zero = MathHelper.GetNumericOperations<T>().Zero;
+
+            var statesSpan = statesTensor.AsWritableSpan();
+            var actionsSpan = actionsTensor.AsWritableSpan();
+            var nextStatesSpan = nextStatesTensor.AsWritableSpan();
+            var rewardsSpan = rewardsVec.AsWritableSpan();
+            var discountsSpan = discountsVec.AsWritableSpan();
+
+            for (int i = 0; i < count; i++)
+            {
+                var entry = entries[i];
+                int sOffset = i * stateSize;
+                entry.State.AsSpan().CopyTo(statesSpan.Slice(sOffset, stateSize));
+                entry.Action.AsSpan().CopyTo(actionsSpan.Slice(i * actionSize, actionSize));
+                entry.NextState.AsSpan().CopyTo(nextStatesSpan.Slice(sOffset, stateSize));
+                rewardsSpan[i] = entry.Reward;
+                discountsSpan[i] = entry.Done ? zero : powersSpan[entry.Steps];
+            }
+        }
+
+        States = statesTensor;
+        Actions = actionsTensor;
+        NextStates = nextStatesTensor;
+        Rewards = rewardsVec;
+        Discounts = discountsVec;
     }
 
     internal IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> Entries { get; }
@@ -446,7 +480,17 @@ internal sealed class ReplaySample<T>
     internal List<double>? Priorities { get; set; }
 
     /// <summary>The index of the taken action, for one-hot actions.</summary>
-    internal IReadOnlyList<int> TakenActions => Entries.Select(entry => RLTensorOps.ArgMax(entry.Action)).ToList();
+    internal IReadOnlyList<int> TakenActions
+    {
+        get
+        {
+            int count = Entries.Count;
+            var actions = new int[count];
+            for (int i = 0; i < count; i++)
+                actions[i] = RLTensorOps.ArgMax(Entries[i].Action);
+            return actions;
+        }
+    }
 
     /// <summary>The bootstrapped targets r + discount * <paramref name="nextValues"/>.</summary>
     internal Vector<T> Targets(Vector<T> nextValues)
