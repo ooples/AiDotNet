@@ -214,6 +214,23 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         InitializeLayers();
     }
 
+    // 1: the category noise is scaled to its own number of steps, and the network reads drawn categories. 0: neither.
+    private const int CategoryDiffusionVersion = 1;
+
+    /// <inheritdoc />
+    /// <remarks>An older generator without category columns was right and still opens.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("TabDDPMGenerator.$categoryDiffusion", CategoryDiffusionVersion, saved =>
+        {
+            if (saved < CategoryDiffusionVersion && _numCategoricalFeatures > 0)
+                throw new System.IO.InvalidDataException(
+                    "This TabDDPM generator was saved by an older version, which learned its category columns with another noise "
+                    + "schedule and made every category about equally likely. Train the model again.");
+        });
+    }
+
     #region Layer Initialization (GANDALF Pattern)
 
     /// <inheritdoc/>

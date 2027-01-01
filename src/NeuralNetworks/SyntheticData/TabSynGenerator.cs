@@ -217,10 +217,17 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         InitializeLayers();
     }
 
+    // 1: the latent network reads centred codes with the scaling of the reference code. 0: it read the codes as they were.
+    private const int LatentScalingVersion = 1;
+
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        state.DeclareLayoutVersion("TabSynGenerator.$latentScaling", LatentScalingVersion, _ => { });
+        state.RefuseLayoutsBelow("TabSynGenerator.$latentScaling", LatentScalingVersion, _ =>
+            "This TabSyn generator was saved by an older version, whose latent network was trained without the scaling it is read "
+            + "with now. The same weights would make other rows. Train the model again.");
         // A file without them must not inherit those of an earlier fit of this instance.
         state.ResetWhenAbsent("TabSynGenerator._latentMeans", () => _latentMeans = null);
         state.ResetWhenAbsent("TabSynGenerator._latentScale", () => _latentScale = 1.0);

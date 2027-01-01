@@ -37086,3 +37086,5 @@ override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.TryGetArchitectureInpu
 override AiDotNet.MetaLearning.Algorithms.LFTAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.OnParametersRestored() -> void
 override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

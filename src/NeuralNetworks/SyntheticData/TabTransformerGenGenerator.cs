@@ -197,6 +197,19 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         InitializeLayers();
     }
 
+    // 1: trained with every number of hidden columns, and rows drawn column by column. 0: always the same number hidden.
+    private const int MaskingVersion = 1;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("TabTransformerGenGenerator.$masking", MaskingVersion, _ => { });
+        state.RefuseLayoutsBelow("TabTransformerGenGenerator.$masking", MaskingVersion, _ =>
+            "This TabTransformerGen generator was saved by an older version, which always hid the "
+            + "same number of columns while it learned, and made rows in another way. The same weights would make other rows. Train the model again.");
+    }
+
     #region Layer Initialization (GANDALF Pattern)
 
     /// <summary>
