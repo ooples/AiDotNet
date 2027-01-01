@@ -26,7 +26,6 @@
 1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TimeDiff`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TimeMoE`1|Single.MixtureOfExpertsLayer.AuxiliaryLossWeight
 1	ChangedSettings|AiDotNet.Finance.Graph.STGNN`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.NER.SpanBased.TriaffineNER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.SpanBased.TriaffineNER`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.NeuralNetworks.AttentionNetwork`1|Single.AuxiliaryLossWeight
@@ -1325,7 +1324,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.GRUNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.NeuralNetworks.GRUNeuralNetwork`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.NeuralNetworks.GatedDeltaNetLanguageModel`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0003)
-1	Defaults|AiDotNet.NeuralNetworks.GatedDeltaNetLanguageModel`1|Options.LearningRate=0.0003
 1	Defaults|AiDotNet.NeuralNetworks.GloVe`1|Optimizer=AdagradOptimizer(InitialLearningRate=0.05)
 1	Defaults|AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True, LearningRateScheduler=ExponentialLRScheduler)
@@ -1460,7 +1458,7 @@
 1	Defaults|AiDotNet.NeuralNetworks.WGANGP`1|Options.InitialLearningRate=0.0002
 1	Defaults|AiDotNet.NeuralNetworks.WGANGP`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.NeuralNetworks.Word2Vec`1|Optimizer=AdamOptimizer(InitialLearningRate=0.025, EnableGradientClipping=False)
-1	Defaults|AiDotNet.NeuralNetworks.XLSTMLanguageModel`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0003)
+1	Defaults|AiDotNet.NeuralNetworks.XLSTMLanguageModel`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0003, Beta2=0.99, WeightDecay=0.1)
 1	Defaults|AiDotNet.NeuralNetworks.XLSTMLanguageModel`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.NeuralNetworks.Zamba2LanguageModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.ZambaLanguageModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
@@ -4013,7 +4011,7 @@
 1	Defaults|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Options.WeightDecay=null
-1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.2)
+1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95, WeightDecay=0.2)
 1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Options.LearningRate=null
@@ -4070,7 +4068,7 @@
 1	Defaults|AiDotNet.VisionLanguage.Encoders.MetaCLIP`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.MetaCLIP`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.Encoders.MetaCLIP`1|Options.WeightDecay=null
-1	Defaults|AiDotNet.VisionLanguage.Encoders.OpenCLIP`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0.2, EnableGradientClipping=False)
+1	Defaults|AiDotNet.VisionLanguage.Encoders.OpenCLIP`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, Beta2=0.98, WeightDecay=0.2, EnableGradientClipping=False)
 1	Defaults|AiDotNet.VisionLanguage.Encoders.OpenCLIP`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.OpenCLIP`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.OpenCLIP`1|Options.LearningRate=null
@@ -4280,7 +4278,7 @@
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.CogVLM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.CogVLM`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.CogVLM`1|Options.WeightDecay=null
-1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.DeepSeekVL2`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
+1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.DeepSeekVL2`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95)
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.DeepSeekVL2`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.DeepSeekVL2`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.InstructionTuned.DeepSeekVL2`1|Options.WeightDecay=null

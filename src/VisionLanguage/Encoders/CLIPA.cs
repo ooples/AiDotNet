@@ -142,7 +142,8 @@ public partial class CLIPA<T> : VisionLanguageModelBase<T>, IContrastiveVisionLa
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { Beta2 = 0.95, WeightDecay = 0.2 }));
+                // The rate and the weight decay come from the options, else the paper; the betas only from the paper.
+                PaperOptimizerFactory.DefaultOptionsFor(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { Beta2 = 0.95 })));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.VisionEmbeddingDim;

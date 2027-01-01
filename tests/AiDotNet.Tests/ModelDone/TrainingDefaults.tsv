@@ -114,6 +114,7 @@ AiDotNet.NeuralNetworks.DCGAN`1	Options.InitialLearningRate	0.0002	Radford et al
 AiDotNet.NeuralNetworks.DCGAN`1	Options.WeightDecay	1E-05	Radford et al., arXiv:1511.06434, Newmu/dcgan_code, l2 weight decay 1e-5
 AiDotNet.NeuralNetworks.GRUNeuralNetwork`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True, EnableGradientClipping=False)	Cho et al., arXiv:1406.1078 and PyTorch 2.9.0 torch/optim/adam.py, Adam lr=1e-3 with amsgrad=True and no clipping
 AiDotNet.NeuralNetworks.GRUNeuralNetwork`1	Options.DropoutRate	0.2	Cho et al., arXiv:1406.1078 and PyTorch seq2seq RNN convention, dropout 0.2
+AiDotNet.NeuralNetworks.GatedDeltaNetLanguageModel`1	Options.LearningRate	0.0004	Yang et al., arXiv:2412.06464, section 5, AdamW with a peak learning rate of 4e-4
 AiDotNet.NeuralNetworks.GraphSAGENetwork`1	Optimizer	AdamOptimizer(InitialLearningRate=0.01)	Hamilton et al., arXiv:1706.02216, section 4, Adam optimizer with initial learning rate 0.01
 AiDotNet.NeuralNetworks.GraphSAGENetwork`1	Options.GradientClipValue	5	williamleif/GraphSAGE, graphsage/models.py, clip_by_value at 5.0
 AiDotNet.NeuralNetworks.InfoGAN`1	Options.InitialLearningRate	0.0002	Chen et al. 2016, arXiv:1606.03657, Appendix C: Adam with lr 2e-4 for discriminator and Q-network
