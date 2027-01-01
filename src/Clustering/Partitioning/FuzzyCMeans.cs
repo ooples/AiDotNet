@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -111,13 +112,15 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumClusters;
         double m = _options.Fuzziness;
-        NumFeatures = d;
-        NumClusters = k;
-
+        BuildCancellation.ThrowIfRequested();
         if (m <= 1)
         {
             throw new ArgumentException("Fuzziness must be greater than 1.");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
+        NumClusters = k;
 
         var rand = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
@@ -139,6 +142,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
             var startCenters = new Matrix<T>(k, d);
             for (int iter = 0; iter < Options.MaxIterations; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 startCenters = UpdateCenters(x, m);
                 T maxChange = UpdateMemberships(x, startCenters, m, metric);
                 if (IsBelowTolerance(maxChange))
@@ -156,6 +160,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
             }
         }
 
+        BuildCancellation.ThrowIfRequested();
         _membershipMatrix = bestMemberships ?? new Matrix<T>(n, k);
         ClusterCenters = centers;
 
@@ -265,6 +270,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         if (ClusterCenters is null || NumClusters == 0)
         {

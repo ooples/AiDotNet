@@ -263,8 +263,11 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         _beta = NumOps.FromDouble(fit.Start.Beta);
         _gamma = NumOps.FromDouble(fit.Start.Gamma);
         _phi = NumOps.FromDouble(fit.Start.Phi);
-        _initialValues = ArimaEstimation.ToVector<T>(
-            new[] { fit.Start.Level, fit.Start.Trend }.Concat(fit.Start.Seasonal).ToArray());
+        var initArr = new double[2 + fit.Start.Seasonal.Length];
+        initArr[0] = fit.Start.Level;
+        initArr[1] = fit.Start.Trend;
+        Array.Copy(fit.Start.Seasonal, 0, initArr, 2, fit.Start.Seasonal.Length);
+        _initialValues = ArimaEstimation.ToVector<T>(initArr);
         _trainingSeries = y.Clone();
         ForgetSavedState();
     }
@@ -280,6 +283,8 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     private HoltWintersPoint Start()
     {
         double[] initial = ArimaEstimation.ToDoubles(_initialValues);
+        var seasonal = initial.Length > 2 ? new double[initial.Length - 2] : Array.Empty<double>();
+        if (seasonal.Length > 0) Array.Copy(initial, 2, seasonal, 0, seasonal.Length);
         return new HoltWintersPoint
         {
             Alpha = NumOps.ToDouble(_alpha),
@@ -288,7 +293,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             Phi = HoldsStateOnly ? 1.0 : NumOps.ToDouble(_phi),
             Level = initial[0],
             Trend = initial[1],
-            Seasonal = initial.Skip(2).ToArray(),
+            Seasonal = seasonal,
         };
     }
 
@@ -342,13 +347,35 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         if (input is null) throw new ArgumentNullException(nameof(input));
         int trained = TrainedLength;
         if (HasTimeAxis) return StepsAhead(input);
-        int first = input.Rows == trained ? 1 - trained : 1;
-        return Enumerable.Range(first, input.Rows).ToArray();
+        int rows = input.Rows;
+        int first = rows == trained ? 1 - trained : 1;
+        var steps = new int[rows];
+        for (int i = 0; i < rows; i++) steps[i] = first + i;
+        return steps;
     }
 
     // For each asked step, the value of `ahead` that many steps after training, or of `inside` at that time in it.
-    private double[] Pick(int[] steps, double[] ahead, double[] inside)
-        => Array.ConvertAll(steps, step => step >= 1 ? ahead[step - 1] : inside[inside.Length - 1 + step]);
+    private static double[] Pick(int[] steps, double[] ahead, double[] inside)
+    {
+        var result = new double[steps.Length];
+        int lastInside = inside.Length - 1;
+        for (int i = 0; i < steps.Length; i++)
+        {
+            int step = steps[i];
+            result[i] = step >= 1 ? ahead[step - 1] : inside[lastInside + step];
+        }
+        return result;
+    }
+
+    private static int MaxStep(int[] steps)
+    {
+        int max = steps[0];
+        for (int i = 1; i < steps.Length; i++)
+        {
+            if (steps[i] > max) max = steps[i];
+        }
+        return max;
+    }
 
     /// <summary>
     /// Forecasts the times the rows of the input ask for.
@@ -364,7 +391,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         int[] steps = StepsAfterTraining(input);
         if (steps.Length == 0) return Vector<T>.Empty();
         double[] forecast = HoltWintersEstimation.Forecast(
-            fit.Form, fit.End, TrainedLength, ArimaEstimation.EnsureHorizon(steps.Max()));
+            fit.Form, fit.End, TrainedLength, ArimaEstimation.EnsureHorizon(MaxStep(steps)));
         return Restored(Pick(steps, forecast, fit.Fitted));
     }
 
@@ -393,16 +420,22 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         if (steps.Length == 0) return (Vector<T>.Empty(), Vector<T>.Empty(), Vector<T>.Empty());
 
         int observed = _trainingSeries.Length;
-        int horizon = ArimaEstimation.EnsureHorizon(steps.Max());
+        int horizon = ArimaEstimation.EnsureHorizon(MaxStep(steps));
         double sigma = Math.Sqrt(fit.SumOfSquares / observed);
         double[] forecast = HoltWintersEstimation.Forecast(fit.Form, fit.End, observed, horizon);
         double[] below, above;
         if (fit.Form.IsLinear)
         {
-            double[] half = Array.ConvertAll(
-                HoltWintersEstimation.RelativeForecastVariance(fit.Form, fit.End, horizon), variance => z * sigma * Math.Sqrt(variance));
-            below = forecast.Zip(half, (value, width) => value - width).ToArray();
-            above = forecast.Zip(half, (value, width) => value + width).ToArray();
+            double[] relVar = HoltWintersEstimation.RelativeForecastVariance(fit.Form, fit.End, horizon);
+            below = new double[horizon];
+            above = new double[horizon];
+            double zSigma = z * sigma;
+            for (int i = 0; i < horizon; i++)
+            {
+                double width = zSigma * Math.Sqrt(relVar[i]);
+                below[i] = forecast[i] - width;
+                above[i] = forecast[i] + width;
+            }
         }
         else
         {
@@ -410,10 +443,31 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
                 fit.Form, fit.End, observed, horizon, sigma, confidence, SeedOr(0));
         }
 
-        return (
-            Restored(Pick(steps, forecast, fit.Fitted)),
-            Restored(Pick(steps, below, Array.ConvertAll(fit.Fitted, value => value - z * sigma))),
-            Restored(Pick(steps, above, Array.ConvertAll(fit.Fitted, value => value + z * sigma))));
+        int count = steps.Length;
+        int lastInside = fit.Fitted.Length - 1;
+        double zSigmaIn = z * sigma;
+        var predArr = new double[count];
+        var lowerArr = new double[count];
+        var upperArr = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            int step = steps[i];
+            if (step >= 1)
+            {
+                predArr[i] = forecast[step - 1];
+                lowerArr[i] = below[step - 1];
+                upperArr[i] = above[step - 1];
+            }
+            else
+            {
+                double fittedVal = fit.Fitted[lastInside + step];
+                predArr[i] = fittedVal;
+                lowerArr[i] = fittedVal - zSigmaIn;
+                upperArr[i] = fittedVal + zSigmaIn;
+            }
+        }
+
+        return (Restored(predArr), Restored(lowerArr), Restored(upperArr));
     }
 
     /// <summary>
@@ -434,7 +488,15 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         if (EsOptions.UseBoxCox)
         {
             double[] fitted = BoxCoxTransform.Inverse(fit.Fitted, _boxCoxLambda);
-            sumOfSquares = ArimaEstimation.ToDoubles(_trainingSeries).Zip(fitted, (value, predicted) => (value - predicted) * (value - predicted)).Sum();
+            double[] orig = ArimaEstimation.ToDoubles(_trainingSeries);
+            double sse = 0.0;
+            int len = Math.Min(orig.Length, fitted.Length);
+            for (int i = 0; i < len; i++)
+            {
+                double d = orig[i] - fitted[i];
+                sse += d * d;
+            }
+            sumOfSquares = sse;
         }
 
         // The smoothing factors and the starting state: a pair for the level, a pair for the trend, one per season, damping.
@@ -560,8 +622,43 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         if (UsesBoxCox) EnsurePositive(values, "The Box-Cox transform", nameof(history));
         double[] transformed = Transformed(values);
         // An earlier version took a history as long as the training series to start where that did.
-        bool continues = HoldsStateOnly ? values.Length == _trainingLength && _initialValues.Length >= 2 : _trainingSeries.Length > 0 && values.Length >= _trainingSeries.Length
-            && values.Take(_trainingSeries.Length).SequenceEqual(ArimaEstimation.ToDoubles(_trainingSeries));
+        bool continues;
+        if (HoldsStateOnly)
+        {
+            continues = values.Length == _trainingLength && _initialValues.Length >= 2;
+        }
+        else if (_trainingSeries.Length > 0 && values.Length >= _trainingSeries.Length)
+        {
+            continues = true;
+            if (_trainingSeries is Vector<double> dTrain)
+            {
+                var trainSpan = dTrain.AsSpan();
+                for (int i = 0; i < trainSpan.Length; i++)
+                {
+                    if (values[i] != trainSpan[i]) { continues = false; break; }
+                }
+            }
+            else if (_trainingSeries is Vector<float> fTrain)
+            {
+                var trainSpan = fTrain.AsSpan();
+                for (int i = 0; i < trainSpan.Length; i++)
+                {
+                    if (values[i] != trainSpan[i]) { continues = false; break; }
+                }
+            }
+            else
+            {
+                double[] trainArr = ArimaEstimation.ToDoubles(_trainingSeries);
+                for (int i = 0; i < trainArr.Length; i++)
+                {
+                    if (values[i] != trainArr[i]) { continues = false; break; }
+                }
+            }
+        }
+        else
+        {
+            continues = false;
+        }
         HoltWintersEstimation.Fit fit = continues
             ? HoltWintersEstimation.StateFrom(transformed, form, Start())
             : HoltWintersEstimation.StateAfter(transformed, form, Start(), EsOptions.FitHorizon);

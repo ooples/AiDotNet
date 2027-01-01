@@ -193,8 +193,7 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private double _maskRatio;
 
-    /// <summary>How many random masks were drawn.</summary>
-    [Scratch]
+    /// <summary>How many random masks were drawn. Part of the state, so a model that starts over draws the same ones.</summary>
     private int _maskDraws;
 
     /// <summary>
@@ -318,6 +317,8 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer ?? CreatePaperOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
@@ -383,6 +384,8 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         _useNativeMode = true;
 
         _optimizer = optimizer ?? CreatePaperOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;

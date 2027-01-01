@@ -343,6 +343,11 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
                     (float)learningRateValue, (float)_options.Beta1, (float)_options.Beta2, 1e-8f, 0f, _tapeStep))
                 continue;
 
+            if (TryFusedHostAdamaxStep(param, grad, m, u,
+                learningRateValue / (1.0 - Math.Pow(_options.Beta1, _tapeStep)),
+                _options.Beta1, _options.Beta2, 1e-8))
+                continue;
+
             // m = beta1 * m + (1 - beta1) * grad
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
 
@@ -455,4 +460,132 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     #region GPU Training Support
 
     #endregion
+
+    /// <summary>
+    /// Zero-allocation, single-pass SIMD host AdaMax update for contiguous <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostAdamaxStep(
+        Tensor<T> param, Tensor<T> grad, Tensor<T> m, Tensor<T> u,
+        double alpha, double beta1, double beta2, double epsilon)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != m.Length || param.Length != u.Length
+            || !param.IsContiguous || !grad.IsContiguous || !m.IsContiguous || !u.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var uA = ((Tensor<float>)(object)u).GetCpuBackingForContiguousWrite(out int uO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(uA, uO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float a = (float)alpha;
+            float b1 = (float)beta1;
+            float omb1 = (float)(1.0 - beta1);
+            float b2 = (float)beta2;
+            float eps = (float)epsilon;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vAlpha = new System.Numerics.Vector<float>(a);
+                var vB1 = new System.Numerics.Vector<float>(b1);
+                var vOmb1 = new System.Numerics.Vector<float>(omb1);
+                var vB2 = new System.Numerics.Vector<float>(b2);
+                var vEps = new System.Numerics.Vector<float>(eps);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vm = new System.Numerics.Vector<float>(mA, mO + i);
+                    var vu = new System.Numerics.Vector<float>(uA, uO + i);
+
+                    vm = vB1 * vm + vOmb1 * vg;
+                    vu = System.Numerics.Vector.Max(vB2 * vu, System.Numerics.Vector.Abs(vg));
+                    vm.CopyTo(mA, mO + i);
+                    vu.CopyTo(uA, uO + i);
+
+                    (vp - (vAlpha * vm) / (vu + vEps)).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float mi = b1 * mA[mO + i] + omb1 * g;
+                float ui = Math.Max(b2 * uA[uO + i], Math.Abs(g));
+                mA[mO + i] = mi;
+                uA[uO + i] = ui;
+
+                pA[pO + i] -= (a * mi) / (ui + eps);
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var uA = ((Tensor<double>)(object)u).GetCpuBackingForContiguousWrite(out int uO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(uA, uO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            double omb1 = 1.0 - beta1;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vAlpha = new System.Numerics.Vector<double>(alpha);
+                var vB1 = new System.Numerics.Vector<double>(beta1);
+                var vOmb1 = new System.Numerics.Vector<double>(omb1);
+                var vB2 = new System.Numerics.Vector<double>(beta2);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vm = new System.Numerics.Vector<double>(mA, mO + i);
+                    var vu = new System.Numerics.Vector<double>(uA, uO + i);
+
+                    vm = vB1 * vm + vOmb1 * vg;
+                    vu = System.Numerics.Vector.Max(vB2 * vu, System.Numerics.Vector.Abs(vg));
+                    vm.CopyTo(mA, mO + i);
+                    vu.CopyTo(uA, uO + i);
+
+                    (vp - (vAlpha * vm) / (vu + vEps)).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double mi = beta1 * mA[mO + i] + omb1 * g;
+                double ui = Math.Max(beta2 * uA[uO + i], Math.Abs(g));
+                mA[mO + i] = mi;
+                uA[uO + i] = ui;
+
+                pA[pO + i] -= (alpha * mi) / (ui + epsilon);
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        m.IncrementVersion();
+        u.IncrementVersion();
+        return true;
+    }
 }

@@ -389,13 +389,24 @@ namespace AiDotNet.PhysicsInformed.PINNs
 
             var candidates = Engine.TensorConcatenate(new[] { dataInputs, collocationPoints }, 0);
             int inputDim = candidates.Shape[1];
-            var hostPoints = candidates.ToArray();
+            int totalCandidates = candidates.Shape[0];
+            var candidateSpan = candidates.Data.Span;
             var rows = new List<int>();
-            for (int p = 0; p < candidates.Shape[0]; p++)
+            var pointBuf = new Vector<T>(inputDim);
+            var pointBufSpan = pointBuf.AsWritableSpan();
+            for (int p = 0; p < totalCandidates; p++)
             {
-                var point = new Vector<T>(new ArraySegment<T>(hostPoints, p * inputDim, inputDim).ToArray());
-                if (_boundaryConditions.Any(bc => bc.IsOnBoundary(point))
-                    || (_initialCondition is not null && _initialCondition.IsAtInitialTime(point)))
+                candidateSpan.Slice(p * inputDim, inputDim).CopyTo(pointBufSpan);
+                bool constrained = false;
+                for (int b = 0; b < _boundaryConditions.Length; b++)
+                {
+                    if (_boundaryConditions[b].IsOnBoundary(pointBuf))
+                    {
+                        constrained = true;
+                        break;
+                    }
+                }
+                if (constrained || (_initialCondition is not null && _initialCondition.IsAtInitialTime(pointBuf)))
                 {
                     rows.Add(p);
                 }
@@ -414,7 +425,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             var first = derivatives.FirstDerivatives;
             var second = order >= 2 ? derivatives.SecondDerivatives : null;
 
-            var hostInputs = points.ToArray();
+            var hostInputsSpan = points.Data.Span;
+            var hostOutputsSpan = outputs.Data.Span;
             var hostOutputs = outputs.ToArray();
             var hostFirst = first?.ToArray();
             var hostSecond = second?.ToArray();
@@ -424,31 +436,50 @@ namespace AiDotNet.PhysicsInformed.PINNs
             var firstGradients = hostFirst is null ? null : new T[hostFirst.Length];
             var secondGradients = hostSecond is null ? null : new T[hostSecond.Length];
             var losses = new T[count];
+            var outVec = new Vector<T>(outputDim);
+            var outVecSpan = outVec.AsWritableSpan();
+            var inVec = new Vector<T>(inputDim);
+            var inVecSpan = inVec.AsWritableSpan();
+            var firstShape = new[] { outputDim, inputDim };
+            var secondShape = new[] { outputDim, inputDim, inputDim };
             for (int p = 0; p < count; p++)
             {
+                Tensor<T>? pFirst = null;
+                if (hostFirst is not null)
+                {
+                    var slice = new T[firstSize];
+                    Array.Copy(hostFirst, p * firstSize, slice, 0, firstSize);
+                    pFirst = new Tensor<T>(slice, firstShape);
+                }
+                Tensor<T>? pSecond = null;
+                if (hostSecond is not null)
+                {
+                    var slice = new T[secondSize];
+                    Array.Copy(hostSecond, p * secondSize, slice, 0, secondSize);
+                    pSecond = new Tensor<T>(slice, secondShape);
+                }
                 var pointDerivatives = new PDEDerivatives<T>
                 {
-                    FirstDerivatives = hostFirst is null ? null : new Tensor<T>(
-                        new ArraySegment<T>(hostFirst, p * firstSize, firstSize).ToArray(), new[] { outputDim, inputDim }),
-                    SecondDerivatives = hostSecond is null ? null : new Tensor<T>(
-                        new ArraySegment<T>(hostSecond, p * secondSize, secondSize).ToArray(),
-                        new[] { outputDim, inputDim, inputDim }),
+                    FirstDerivatives = pFirst,
+                    SecondDerivatives = pSecond,
                 };
+                hostOutputsSpan.Slice(p * outputDim, outputDim).CopyTo(outVecSpan);
+                hostInputsSpan.Slice(p * inputDim, inputDim).CopyTo(inVecSpan);
                 var gradient = _constraintLoss.ComputePhysicsLossGradients(
-                    new Vector<T>(new ArraySegment<T>(hostOutputs, p * outputDim, outputDim).ToArray()),
+                    outVec,
                     null,
                     pointDerivatives,
-                    new Vector<T>(new ArraySegment<T>(hostInputs, p * inputDim, inputDim).ToArray()));
+                    inVec);
                 losses[p] = gradient.Loss;
-                gradient.OutputGradients.ToArray().CopyTo(outputGradients, p * outputDim);
+                gradient.OutputGradients.AsSpan().CopyTo(outputGradients.AsSpan(p * outputDim, outputDim));
                 if (firstGradients is not null)
                 {
-                    gradient.FirstDerivatives.ToArray().CopyTo(firstGradients, p * firstSize);
+                    gradient.FirstDerivatives.Data.Span.Slice(0, firstSize).CopyTo(firstGradients.AsSpan(p * firstSize, firstSize));
                 }
 
                 if (secondGradients is not null)
                 {
-                    gradient.SecondDerivatives.ToArray().CopyTo(secondGradients, p * secondSize);
+                    gradient.SecondDerivatives.Data.Span.Slice(0, secondSize).CopyTo(secondGradients.AsSpan(p * secondSize, secondSize));
                 }
             }
 

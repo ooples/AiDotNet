@@ -330,6 +330,25 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             var vel = _tapeVelocity.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
 
+            bool isSplit = false;
+            double externalParamNorm = 0.0;
+            double externalGradNorm = 0.0;
+            if (shardNorms is not null && shardNorms.IsSplit(param))
+            {
+                isSplit = true;
+                var (wholeP, wholeG) = shardNorms.Norms(param);
+                externalParamNorm = NumOps.ToDouble(wholeP);
+                externalGradNorm = NumOps.ToDouble(wholeG);
+            }
+            if (TryStepHostSimd(
+                param, grad, vel,
+                baseLrValue, _options.Momentum, parameterDecay, _options.TrustCoefficient, _options.Epsilon,
+                Math.Max(_options.Epsilon, 1e-30), _options.UseNesterov, IsExemptJoinedLayer(layerIndex),
+                isSplit, externalParamNorm, externalGradNorm))
+            {
+                continue;
+            }
+
             using var scope = TensorScope.Begin();
 
             // LARS scaling: localLr = baseLr * trustCoeff * ||param|| / (||grad|| + weightDecay * ||param|| + eps),
@@ -372,6 +391,242 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 param,
                 _options.UseNesterov ? Engine.TensorAdd(Engine.TensorMultiplyScalar(vel, momentum), scaledGrad) : vel);
         }
+    }
+
+    private bool TryStepHostSimd(
+        Tensor<T> param,
+        Tensor<T> grad,
+        Tensor<T> vel,
+        double baseLr,
+        double momentum,
+        double weightDecay,
+        double trustCoeff,
+        double epsilon,
+        double safeDenomFloor,
+        bool useNesterov,
+        bool isExempt,
+        bool hasExternalNorms,
+        double externalParamNorm,
+        double externalGradNorm)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || vel.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !vel.IsContiguous)
+        {
+            return false;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? vA = ((Tensor<float>)(object)vel).GetCpuBackingForContiguousWrite(out int vO);
+            if (pA is null || gA is null || vA is null
+                || pO < 0 || gO < 0 || vO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || vO + length > vA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<float>.Count;
+            int simdEnd = length - vLen;
+
+            double paramNormVal, gradNormVal;
+            if (hasExternalNorms)
+            {
+                paramNormVal = externalParamNorm;
+                gradNormVal = externalGradNorm;
+            }
+            else
+            {
+                double sumPSq = 0.0;
+                double sumGSq = 0.0;
+                int i = 0;
+                if (simdEnd >= 0)
+                {
+                    var vSumP = System.Numerics.Vector<float>.Zero;
+                    var vSumG = System.Numerics.Vector<float>.Zero;
+                    for (; i <= simdEnd; i += vLen)
+                    {
+                        var p = new System.Numerics.Vector<float>(pA, pO + i);
+                        var g = new System.Numerics.Vector<float>(gA, gO + i);
+                        vSumP += p * p;
+                        vSumG += g * g;
+                    }
+                    for (int k = 0; k < vLen; k++)
+                    {
+                        sumPSq += vSumP[k];
+                        sumGSq += vSumG[k];
+                    }
+                }
+                for (; i < length; i++)
+                {
+                    float p = pA[pO + i];
+                    float g = gA[gO + i];
+                    sumPSq += (double)p * p;
+                    sumGSq += (double)g * g;
+                }
+                paramNormVal = Math.Sqrt(sumPSq);
+                gradNormVal = Math.Sqrt(sumGSq);
+            }
+
+            double localLr;
+            float epsF = (float)epsilon;
+            if (isExempt || (float)paramNormVal < epsF || (float)gradNormVal < epsF)
+            {
+                localLr = baseLr;
+            }
+            else
+            {
+                double denom = Math.Max(gradNormVal + weightDecay * paramNormVal + epsilon, safeDenomFloor);
+                localLr = (paramNormVal * trustCoeff / denom) * baseLr;
+            }
+
+            float localLrF = (float)localLr;
+            float momF = (float)momentum;
+            float wdF = (float)weightDecay;
+            bool hasDecay = weightDecay != 0.0;
+
+            int j = 0;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<float>(localLrF);
+                var vMom = new System.Numerics.Vector<float>(momF);
+                var vWd = new System.Numerics.Vector<float>(wdF);
+
+                for (; j <= simdEnd; j += vLen)
+                {
+                    var p = new System.Numerics.Vector<float>(pA, pO + j);
+                    var g = new System.Numerics.Vector<float>(gA, gO + j);
+                    var gEff = hasDecay ? (g + vWd * p) : g;
+                    var scaledGrad = gEff * vLr;
+                    var velNew = vMom * new System.Numerics.Vector<float>(vA, vO + j) + scaledGrad;
+                    velNew.CopyTo(vA, vO + j);
+                    var step = useNesterov ? (vMom * velNew + scaledGrad) : velNew;
+                    (p - step).CopyTo(pA, pO + j);
+                }
+            }
+
+            for (; j < length; j++)
+            {
+                float p = pA[pO + j];
+                float g = gA[gO + j];
+                float gEff = hasDecay ? (g + wdF * p) : g;
+                float scaledGrad = gEff * localLrF;
+                float velNew = momF * vA[vO + j] + scaledGrad;
+                vA[vO + j] = velNew;
+                pA[pO + j] = p - (useNesterov ? (momF * velNew + scaledGrad) : velNew);
+            }
+
+            vel.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? vA = ((Tensor<double>)(object)vel).GetCpuBackingForContiguousWrite(out int vO);
+            if (pA is null || gA is null || vA is null
+                || pO < 0 || gO < 0 || vO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || vO + length > vA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int simdEnd = length - vLen;
+
+            double paramNormVal, gradNormVal;
+            if (hasExternalNorms)
+            {
+                paramNormVal = externalParamNorm;
+                gradNormVal = externalGradNorm;
+            }
+            else
+            {
+                double sumPSq = 0.0;
+                double sumGSq = 0.0;
+                int i = 0;
+                if (simdEnd >= 0)
+                {
+                    var vSumP = System.Numerics.Vector<double>.Zero;
+                    var vSumG = System.Numerics.Vector<double>.Zero;
+                    for (; i <= simdEnd; i += vLen)
+                    {
+                        var p = new System.Numerics.Vector<double>(pA, pO + i);
+                        var g = new System.Numerics.Vector<double>(gA, gO + i);
+                        vSumP += p * p;
+                        vSumG += g * g;
+                    }
+                    for (int k = 0; k < vLen; k++)
+                    {
+                        sumPSq += vSumP[k];
+                        sumGSq += vSumG[k];
+                    }
+                }
+                for (; i < length; i++)
+                {
+                    double p = pA[pO + i];
+                    double g = gA[gO + i];
+                    sumPSq += p * p;
+                    sumGSq += g * g;
+                }
+                paramNormVal = Math.Sqrt(sumPSq);
+                gradNormVal = Math.Sqrt(sumGSq);
+            }
+
+            double localLr;
+            float epsF = (float)epsilon;
+            if (isExempt || (float)paramNormVal < epsF || (float)gradNormVal < epsF)
+            {
+                localLr = baseLr;
+            }
+            else
+            {
+                double denom = Math.Max(gradNormVal + weightDecay * paramNormVal + epsilon, safeDenomFloor);
+                localLr = (paramNormVal * trustCoeff / denom) * baseLr;
+            }
+
+            bool hasDecay = weightDecay != 0.0;
+            int j = 0;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<double>(localLr);
+                var vMom = new System.Numerics.Vector<double>(momentum);
+                var vWd = new System.Numerics.Vector<double>(weightDecay);
+
+                for (; j <= simdEnd; j += vLen)
+                {
+                    var p = new System.Numerics.Vector<double>(pA, pO + j);
+                    var g = new System.Numerics.Vector<double>(gA, gO + j);
+                    var gEff = hasDecay ? (g + vWd * p) : g;
+                    var scaledGrad = gEff * vLr;
+                    var velNew = vMom * new System.Numerics.Vector<double>(vA, vO + j) + scaledGrad;
+                    velNew.CopyTo(vA, vO + j);
+                    var step = useNesterov ? (vMom * velNew + scaledGrad) : velNew;
+                    (p - step).CopyTo(pA, pO + j);
+                }
+            }
+
+            for (; j < length; j++)
+            {
+                double p = pA[pO + j];
+                double g = gA[gO + j];
+                double gEff = hasDecay ? (g + weightDecay * p) : g;
+                double scaledGrad = gEff * localLr;
+                double velNew = momentum * vA[vO + j] + scaledGrad;
+                vA[vO + j] = velNew;
+                pA[pO + j] = p - (useNesterov ? (momentum * velNew + scaledGrad) : velNew);
+            }
+
+            vel.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

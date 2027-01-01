@@ -124,6 +124,7 @@ public class BCDNetsAlgorithm<T> : BayesianCausalBase<T>
 
         for (int iter = 0; iter < NumSamples; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             double tau = Math.Max(0.1, 1.0 * Math.Pow(0.95, iter));
 
             // Approximate N(0,1) reparameterization noise in [-1, 1), one draw per off-diagonal entry

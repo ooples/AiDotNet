@@ -219,30 +219,14 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
         {
             if (!_stateRegistered)
             {
+                if (_stateRegistry is null) throw Helpers.ModelTypeRegistry.NotConstructed(GetType());
                 _stateRegistered = true;
                 RegisterLayoutState(_stateRegistry);
                 RegisterGeneratedState(_stateRegistry);
                 RegisterState(_stateRegistry);
-                // Declared only where there are any, so every other model's payload stays as it was.
-                if (BuffersOutsideParameters().Any())
-                    _stateRegistry.DeclareBuffersInPlace("buffers-outside-parameters", BuffersOutsideParameters);
             }
             return _stateRegistry;
         }
-    }
-
-    /// <summary>
-    /// The persistent tensors this model answers with that its parameter vector leaves out, in a fixed order: the
-    /// running statistics of batch norms whose scale and shift alone are parameters. They are saved, restored and
-    /// copied as declared state. A payload written before they were keeps the values the model was built with.
-    /// </summary>
-    private protected virtual IEnumerable<Tensor<T>> BuffersOutsideParameters() => Array.Empty<Tensor<T>>();
-
-    /// <summary>What the registered parameter components report as <see cref="INonParameterBufferSource{T}"/>.</summary>
-    private protected IEnumerable<Tensor<T>> ComponentBuffersOutsideParameters()
-    {
-        _ = Components;
-        return _parameterRegistry.NonParameterBuffers();
     }
 
     /// <summary>

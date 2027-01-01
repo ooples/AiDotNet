@@ -89,7 +89,6 @@ public abstract class TabNetBase<T>
 
     // Cached attention masks for interpretability
     private readonly List<Tensor<T>> _stepAttentionMasks = [];
-    private readonly List<Tensor<T>> _stepOutputs = [];
 
     // Training state
     private bool _isTraining = true;
@@ -267,7 +266,6 @@ public abstract class TabNetBase<T>
         }
 
         _stepAttentionMasks.Clear();
-        _stepOutputs.Clear();
 
         // Step 1: Initial batch normalization
         var normalizedInput = _initialBN.Forward(input);
@@ -319,8 +317,6 @@ public abstract class TabNetBase<T>
             // Accumulate decision output with ReLU
             var reluDecision = ApplyReLU(decisionPart);
             aggregatedOutput = AddTensors(aggregatedOutput, reluDecision);
-
-            _stepOutputs.Add(decisionPart);
 
             // Update prior scales (except for last step)
             if (step < Options.NumDecisionSteps - 1)
@@ -750,7 +746,6 @@ public abstract class TabNetBase<T>
     public void ResetState()
     {
         _stepAttentionMasks.Clear();
-        _stepOutputs.Clear();
         foreach (var ft in _featureTransformers)
         {
             ft.ResetState();

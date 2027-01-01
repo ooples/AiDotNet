@@ -1,4 +1,4 @@
-﻿using AiDotNet.Helpers;
+using AiDotNet.Helpers;
 using AiDotNet.Caching;
 using AiDotNet.Attributes;
 using AiDotNet.Deployment.Configuration;
@@ -282,6 +282,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private const long MaxInlineFusedPlanStateBytes = int.MaxValue - 64L * 1024 * 1024;
     private const string CounterStateExtensionMarker = "AiDotNet.OptimizerCounters.v1";
     private const string ScheduleOwnerExtensionMarker = "AiDotNet.LearningRateScheduleOwner.v1";
+    private const string BatchRecipeExtensionMarker = "AiDotNet.BatchRecipe.v1";
 
     /// <summary>
     /// The compiled training plan currently running this optimizer's update, when training takes the fused path.
@@ -1481,6 +1482,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double tolerance)
     {
         if (epoch <= 0) return false;
+        // A strictly flat score (e.g. quantized accuracy or a constant plateau before patience expires)
+        // is governed by EarlyStoppingPatience rather than stopping after a single flat epoch.
+        if (Options.EarlyStoppingPatience > 1
+            && epoch < Options.EarlyStoppingPatience
+            && NumOps.Equals(previous.FitnessScore, current.FitnessScore))
+            return false;
         return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
     }
 
@@ -1992,6 +1999,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     protected void NotifyEpochStart(int currentEpoch)
     {
+        // All ranks must leave together, before any peer enters the first gradient reduction.
+        var cancellation = BuildCancellation.Token;
+        if (DataParallel is { } group)
+        {
+            if (group.Any(cancellation.IsCancellationRequested))
+                throw new OperationCanceledException(cancellation);
+        }
+        else
+        {
+            cancellation.ThrowIfCancellationRequested();
+        }
         // Crossing into epoch N means epoch N-1 just ended. Raising the epoch-end event here is
         // what gives EVERY optimizer an epoch cadence, rather than the one that happened to call
         // OnEpochEnd itself.
@@ -2182,9 +2200,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return clonedGradient;
         }
 
+        long recordedLosses = RecordedLosses(solution);
         Vector<T> gradient = DataParallel is { } processes
             ? processes.AverageGradient(solution, X, y, LossFunction, (rows, targets) => MeanGradient(solution, rows, targets))
             : MeanGradient(solution, X, y);
+        ObserveBatchLoss(solution, recordedLosses);
 
         // Apply regularization to the gradient. The previous code called the
         // 1-arg Regularize(Vector<T>) overload on the parameters, then ADDED
@@ -2709,7 +2729,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (SatisfiesArmijo(newValue, initialValue, c1, alpha, initialSlope))
             {
                 using var trial = Training.EagerTrainingLog.Trial();
-                var newGradient = CalculateGradient(newSolution, xTrain, yTrain);
+                Vector<T> newGradient;
+                // A step that is only tried trains on no batch, so its loss is not one of the epoch's.
+                _triesStep = true;
+                try { newGradient = CalculateGradient(newSolution, xTrain, yTrain); }
+                finally { _triesStep = false; }
                 var newSlope = newGradient.DotProduct(direction);
 
                 if (SatisfiesCurvature(newSlope, initialSlope, c2))
@@ -2885,7 +2909,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         RequireObjectiveIsTrained(solution, xBatch, yBatch);
         using var eagerStep = RecordEagerNetworkGradient(solution);
+        long recordedLosses = RecordedLosses(solution);
         var gradient = gradientComputable.ComputeGradients(xBatch, yBatch, LossFunction);
+        ObserveBatchLoss(solution, recordedLosses);
         _lastComputedGradients = gradient;
         return gradient;
     }
@@ -3100,6 +3126,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         // The optimizer's clip is the one public clip setting: the network's step runs with it (0 = no clipping).
         double effectiveClip = clipsByValue ? 0.0 : optimizerClip;
+        long recordedLosses = RecordedLosses(solution);
 
         bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
         double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
@@ -3124,6 +3151,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             GradientOptions.MaxGradientNorm = savedOptMaxNorm;
             _suppressModelBatchEnd--;
         }
+        ObserveBatchLoss(solution, recordedLosses);
         ModelOwnStepCount++;
         LastModelStepDeclineReason = null;
         return true;
@@ -3543,6 +3571,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         ClearSerializedTapeState();
         // The moments and the step count of their bias correction start over together.
         foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
+        ModelOwnStepCount = 0;
         DisposeCachedGpuGradBuffers();
         SetLastDeviceGradientNorm(null);
         _lastStepGradientNormSq = null;
@@ -3635,6 +3664,98 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private Func<int, ILearningRateScheduler?>? _scheduleForRun;
 
+    /// <summary>
+    /// The paper recipe's rate and schedule for a batch size, set when the recipe states the batch its rate was tuned at
+    /// and nobody configured a rate or a batch. Null otherwise, and after <see cref="FitRecipeRateToBatch"/>.
+    /// </summary>
+    internal Func<int, (double Rate, Func<int, ILearningRateScheduler?>? ScheduleForRun, ILearningRateScheduler? Schedule)>? RecipeForBatch
+    {
+        get => _batchRecipeConsumed ? null : _recipeForBatch;
+        set
+        {
+            _recipeForBatch = value;
+            _batchRecipeConsumed = false;
+            _unfittedSchedule = _learningRateScheduler;
+            _unfittedRate = GetCurrentLearningRate();
+            _unfittedScheduleForRun = _scheduleForRun;
+        }
+    }
+
+    private Func<int, (double Rate, Func<int, ILearningRateScheduler?>? ScheduleForRun, ILearningRateScheduler? Schedule)>? _recipeForBatch;
+    private bool _batchRecipeConsumed;
+    private Func<int, ILearningRateScheduler?>? _unfittedScheduleForRun;
+    internal int RecipeReferenceBatch { get; set; }
+    private ILearningRateScheduler? _unfittedSchedule;
+    private double _unfittedRate;
+
+    /// <summary>
+    /// Fits the paper recipe's rate to the batch the first training step turns out to have (the linear scaling rule), when
+    /// it still has the paper's rate. Call it before the first step.
+    /// </summary>
+    /// <remarks>
+    /// A rate the caller set, a schedule the caller installed and an optimizer that has already stepped, here or in the file
+    /// it was loaded from, stay as they are.
+    /// </remarks>
+    internal void FitRecipeRateToBatch(int batchSize)
+    {
+        if (RecipeForBatch is not { } recipeForBatch || batchSize <= 0) return;
+        // Keep the factory available to rebuild the recipe on checkpoint restore.
+        _batchRecipeConsumed = true;
+        // BeginTrainingRun fits the same schedule to a known length first, which keeps its starting rate.
+        bool untouched = GetCurrentLearningRate() == _unfittedRate
+            && (ReferenceEquals(_learningRateScheduler, _unfittedSchedule) || ScheduleIsRecipes)
+            && _learningRateScheduler is not LearningRateSchedulerBase { CurrentStep: > 0 };
+        if (!untouched) return;
+
+        var (rate, scheduleForRun, schedule) = recipeForBatch(batchSize);
+        _rateForBatch = batch => recipeForBatch(batch).Rate / rate;
+        _fittedBatch = batchSize;
+        _fittedSchedule = _learningRateScheduler;
+        if (rate == GradientOptions.InitialLearningRate) return;
+        GradientOptions.InitialLearningRate = rate;
+        if (scheduleForRun is not null && _runLength > 0) schedule = scheduleForRun(_runLength) ?? schedule;
+        SetLearningRateScheduler(schedule);
+        ScheduleForRun = scheduleForRun;
+        _fittedSchedule = _learningRateScheduler;
+    }
+
+    private Func<int, double>? _rateForBatch;
+    private int _fittedBatch;
+    private ILearningRateScheduler? _fittedSchedule;
+
+    /// <summary>
+    /// Gives the next step the rate of its own batch size, when <see cref="FitRecipeRateToBatch"/> fitted the recipe to
+    /// another one, until the returned action puts the rate back.
+    /// </summary>
+    /// <remarks>
+    /// The rows left over at the end of an epoch make a small batch with a noisy gradient. At the full batches' rate, 3 rows
+    /// after 42 batches of 32 kept MobileNetV2 at 79% of the digits, against 97% without them.
+    /// </remarks>
+    /// <returns>The action, or null when the rate stays.</returns>
+    internal Action? UseRateForBatch(int batchSize)
+    {
+        if (_rateForBatch is null || batchSize <= 0 || batchSize == _fittedBatch) return null;
+        // A schedule installed since is the caller's, and so is its rate.
+        if (!ReferenceEquals(_learningRateScheduler, _fittedSchedule) && !ScheduleIsRecipes) return null;
+        double full = GetCurrentLearningRate(), own = full * _rateForBatch(batchSize);
+        if (own == full) return null;
+        bool priorOverride = _rateSetOverSchedule;
+        var schedule = _learningRateScheduler;
+        SetScheduledLearningRate(own);
+        return () =>
+        {
+            // A schedule step clears the override even when it advances to the same rate.
+            if (!ReferenceEquals(_learningRateScheduler, schedule)
+                || (schedule is not null && !_rateSetOverSchedule)
+                || GetCurrentLearningRate() != own) return;
+            SetLearningRate(full);
+            _rateSetOverSchedule = priorOverride;
+        };
+    }
+
+    // The length BeginTrainingRun last fitted the schedule to, in the unit the schedule steps in; 0 when it is not known.
+    private int _runLength;
+
     // The scheduler a recipe made, here or in the optimizer a loaded state came from. Any other one in use is the caller's.
     private ILearningRateScheduler? _recipeSchedule;
 
@@ -3659,6 +3780,39 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Restores serialized scheduler state in-place into the existing <see cref="_learningRateScheduler"/> when its
+    /// runtime type matches (preserving non-serializable delegates such as <see cref="LambdaLRScheduler"/> and recipe hooks).
+    /// </summary>
+    internal bool TryRestoreScheduleStateInPlace(string typeName, Dictionary<string, object> stateDict, Action<Action> onUndo)
+    {
+        if (_learningRateScheduler is not { } existing)
+            return false;
+
+        string existingName = existing.GetType().FullName ?? existing.GetType().Name;
+        if (!string.Equals(existingName, typeName, StringComparison.Ordinal))
+            return false;
+
+        var previousState = existing.GetState();
+        var previousCurrentLr = _currentLearningRate;
+        var previousRateSetOverSchedule = _rateSetOverSchedule;
+        double? previousEpochLr = _epochLrSchedule?.LearningRate;
+        onUndo(() =>
+        {
+            existing.LoadState(previousState);
+            SetLearningRate(previousCurrentLr);
+            _rateSetOverSchedule = previousRateSetOverSchedule;
+            if (_epochLrSchedule is not null && previousEpochLr.HasValue)
+                _epochLrSchedule.LearningRate = previousEpochLr.Value;
+            RefreshPendingFusedPlanSchedules();
+        });
+
+        existing.LoadState(stateDict);
+        SetLearningRate(existing.CurrentLearningRate);
+        RefreshPendingFusedPlanSchedules();
+        return true;
+    }
+
+    /// <summary>
     /// Fits the paper recipe's schedule to a training run, before its first step: warmup and decay span the steps already
     /// taken and the ones this run adds.
     /// </summary>
@@ -3674,6 +3828,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (ScheduleForRun is null || !ScheduleIsRecipes || _learningRateScheduler is not LearningRateSchedulerBase current) return;
         long added = _schedulerStepMode == SchedulerStepMode.StepPerEpoch ? epochs : steps;
         int position = current.CurrentStep;
+        _runLength = added <= 0 ? 0 : (int)Math.Min(int.MaxValue, position + added);
         if (ScheduleForRun(added <= 0 ? 0 : (int)Math.Min(int.MaxValue, position + added)) is not { } fitted) return;
         for (int step = 0; step < position; step++) fitted.Step();
         if (fitted.GetType() == current.GetType()
@@ -3733,13 +3888,53 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     private const int FusedOptimizerStateMagic = 0x54504F41;
-    private const int FusedOptimizerStateVersion = 6;
+    private const int FusedOptimizerStateEnrollmentVersion = 6;
+    private const int FusedOptimizerStateVersion = 8;
+    private const int FusedOptimizerStateDoublePlanVersion = 9;
 
     private void RefreshPendingFusedPlanSchedules()
     {
         if (_pendingFusedPlanState is not { Length: > 8 })
             return;
-        if (!TryGetFusedLrSchedule(out var freshSchedule))
+
+        using var input = _pendingFusedPlanState.OpenRead();
+        using var reader = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (reader.ReadInt32() != FusedOptimizerStateMagic)
+            return;
+        int version = reader.ReadInt32();
+        if (version < 3 || version > FusedOptimizerStateDoublePlanVersion)
+            return;
+
+        var checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
+            reader,
+            doubleHyperparameters: version >= 4,
+            hasVelocityIncludesLearningRate: version >= 5,
+            hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
+            hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion);
+        if (checkpoint is null || checkpoint.Schedules.Length == 0)
+            return;
+
+        AiDotNet.Tensors.Engines.Compilation.LrSchedule? freshSchedule = null;
+        bool hasFreshSchedule = false;
+        if (_learningRateScheduler is null
+            || _learningRateScheduler.GetType() == typeof(LearningRateSchedulers.ConstantLRScheduler))
+        {
+            hasFreshSchedule = true;
+        }
+        else if (_schedulerStepMode == SchedulerStepMode.StepPerBatch
+            && LearningRateSchedulers.FusedLrScheduleMapper.TryMapAtStep(
+                _learningRateScheduler, checkpoint.OptimizerStep, out var resumedSchedule))
+        {
+            freshSchedule = resumedSchedule;
+            hasFreshSchedule = true;
+        }
+        else if (TryGetFusedLrSchedule(out var mappedSchedule))
+        {
+            freshSchedule = mappedSchedule;
+            hasFreshSchedule = true;
+        }
+
+        if (!hasFreshSchedule)
             return;
 
         AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleCheckpoint? freshCheckpoint = freshSchedule is null
@@ -3749,22 +3944,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 Array.Empty<int>())
             : freshSchedule.TryCaptureCheckpoint();
         if (freshCheckpoint is null)
-            return;
-
-        using var input = _pendingFusedPlanState.OpenRead();
-        using var reader = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
-        if (reader.ReadInt32() != FusedOptimizerStateMagic)
-            return;
-        int version = reader.ReadInt32();
-        if (version < 3 || version > FusedOptimizerStateVersion)
-            return;
-
-        var checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
-            reader,
-            doubleHyperparameters: version >= 4,
-            hasVelocityIncludesLearningRate: version >= 5,
-            hasEnrollmentMetadata: version >= FusedOptimizerStateVersion);
-        if (checkpoint is null || checkpoint.Schedules.Length == 0)
             return;
 
         for (int i = 0; i < checkpoint.Schedules.Length; i++)
@@ -3801,14 +3980,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (reader.ReadInt32() != FusedOptimizerStateMagic)
             return;
         int version = reader.ReadInt32();
-        if (version < 3 || version > FusedOptimizerStateVersion)
+        if (version < 3 || version > FusedOptimizerStateDoublePlanVersion)
             return;
 
         var checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
             reader,
             doubleHyperparameters: version >= 4,
             hasVelocityIncludesLearningRate: version >= 5,
-            hasEnrollmentMetadata: version >= FusedOptimizerStateVersion,
+            hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
+            hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion,
             expectedParameterLengths: expectedLengths);
         if (checkpoint is null || checkpoint.Parameters.Length != planParameters.Count)
             return;
@@ -5396,7 +5576,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     /// <summary>Whether this optimizer explicitly reports every accepted or rejected native update for output handoffs.</summary>
     protected virtual bool ReportsRetainedOutputUpdateOutcome => false;
-    internal bool HasRetainedOutputOutcomeReporting => ReportsRetainedOutputUpdateOutcome;
+    internal virtual bool HasRetainedOutputOutcomeReporting => ReportsRetainedOutputUpdateOutcome;
 
     /// <summary>Reports successful completion of a native update to an active retained-output handoff.</summary>
     protected void ReportRetainedOutputUpdateAccepted()
@@ -5819,6 +5999,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             writer.Write(ScheduleOwnerExtensionMarker);
             writer.Write(ScheduleIsRecipes);
         }
+
+        if (_fittedBatch > 0 && (ReferenceEquals(_learningRateScheduler, _fittedSchedule) || ScheduleIsRecipes))
+        {
+            writer.Write(BatchRecipeExtensionMarker);
+            writer.Write(_fittedBatch);
+            writer.Write(RecipeReferenceBatch);
+        }
     }
 
     /// <inheritdoc />
@@ -5868,6 +6055,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         public PreparedScheduler? Scheduler;
         public SchedulerStepMode? StepMode;
         public bool? ScheduleIsRecipes;
+        public int FittedBatch;
+        public int ReferenceBatch;
+        public Func<int, double>? BatchScale;
+        public Func<int, ILearningRateScheduler?>? FittedScheduleForRun;
         public FusedPlanStateBuffer? FusedPlanState;
         public (int Step, int Epoch)? Counters;
         public bool RestoredEagerMoments;
@@ -6066,6 +6257,31 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         if (TryConsumeMarker(reader, ScheduleOwnerExtensionMarker)) parsed.ScheduleIsRecipes = reader.ReadBoolean();
+        if (TryConsumeMarker(reader, BatchRecipeExtensionMarker))
+        {
+            int batch = reader.ReadInt32();
+            int reference = reader.ReadInt32();
+            if (batch <= 0 || reference < 0)
+                throw new InvalidOperationException("Invalid optimizer batch recipe in checkpoint.");
+            parsed.FittedBatch = batch;
+            parsed.ReferenceBatch = reference;
+            if (_recipeForBatch is { } recipe)
+            {
+                // Stage the factories before mutating any live optimizer state. The serialized
+                // scheduler owns its position and current rate, so do not install a new one.
+                var (rate, scheduleForRun, _) = recipe(batch);
+                if (!(rate > 0) || double.IsInfinity(rate))
+                    throw new InvalidOperationException("Invalid fitted learning rate in checkpoint.");
+                parsed.BatchScale = size => recipe(size).Rate / rate;
+                parsed.FittedScheduleForRun = scheduleForRun;
+            }
+            else if (reference > 0)
+            {
+                // A standalone optimizer can lack the model's recipe factory. Preserve the
+                // paper's linear scaling and ceiling while continuing its saved scheduler.
+                parsed.BatchScale = size => (double)Math.Min(size, reference) / Math.Min(batch, reference);
+            }
+        }
         return parsed;
     }
 
@@ -6094,6 +6310,22 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 _schedulerStepMode = mode;
                 GradientOptions.SchedulerStepMode = mode;
             }
+        }
+
+        _fittedBatch = parsed.FittedBatch;
+        _rateForBatch = parsed.BatchScale;
+        _fittedSchedule = _fittedBatch > 0 ? _learningRateScheduler : null;
+        if (_fittedBatch > 0)
+        {
+            _batchRecipeConsumed = true;
+            RecipeReferenceBatch = parsed.ReferenceBatch;
+            _scheduleForRun = parsed.FittedScheduleForRun;
+        }
+        else if (_batchRecipeConsumed)
+        {
+            // A checkpoint from before fitting must not inherit this instance's previous fit.
+            _batchRecipeConsumed = false;
+            _scheduleForRun = _unfittedScheduleForRun;
         }
 
         ClearSerializedTapeState();
@@ -6794,12 +7026,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             if (reader.ReadInt32() != FusedOptimizerStateMagic) return;
             int version = reader.ReadInt32();
-            if (version < 3 || version > FusedOptimizerStateVersion) return;
+            if (version < 3 || version > FusedOptimizerStateDoublePlanVersion) return;
             checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
                 reader,
                 doubleHyperparameters: version >= 4,
                 hasVelocityIncludesLearningRate: version >= 5,
-                hasEnrollmentMetadata: version >= FusedOptimizerStateVersion);
+                hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
+                hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion);
         }
 
         bool carriesRate = VelocityCarriesLearningRate;
@@ -6842,7 +7075,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
             writer.Write(FusedOptimizerStateMagic);
-            writer.Write(FusedOptimizerStateVersion);
+            writer.Write(checkpoint.DoublePlan is not null ? FusedOptimizerStateDoublePlanVersion : FusedOptimizerStateVersion);
             AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Write(writer, checkpoint);
             return true;
         });
@@ -7759,6 +7992,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     public virtual void DisposeGpuState()
     {
+        ReleaseStepGraphs();
         _gpuScalarBuffer.Dispose();
         DisposeCachedGpuBuffersCore();
         SetLastDeviceGradientNorm(null);
@@ -7766,11 +8000,66 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private readonly Dictionary<Tensor<T>, (IGpuBuffer Buffer, IDirectGpuBackend Backend)> _cachedGpuGradBuffers =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly List<ConcurrentDictionary<Tensor<T>, Tensor<T>>> _trackedOptimizerStateTables = new();
     private readonly object _cachedGpuGradBuffersLock = new();
 
     private protected virtual void DisposeCachedGpuBuffersCore()
     {
         DisposeCachedGpuGradBuffers();
+        DisposeTrackedOptimizerStateTables();
+    }
+
+    private void TrackOptimizerStateTable(ConcurrentDictionary<Tensor<T>, Tensor<T>> stateTable)
+    {
+        lock (_cachedGpuGradBuffersLock)
+        {
+            for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
+            {
+                if (ReferenceEquals(_trackedOptimizerStateTables[i], stateTable))
+                {
+                    return;
+                }
+            }
+
+            _trackedOptimizerStateTables.Add(stateTable);
+        }
+    }
+
+    private void DisposeTrackedOptimizerStateTables()
+    {
+        lock (_cachedGpuGradBuffersLock)
+        {
+            bool releasedAnyDeviceBuffer = false;
+            for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
+            {
+                var table = _trackedOptimizerStateTables[i];
+                List<(Tensor<T> Key, Tensor<T> State)>? gpuEntries = null;
+                foreach (var kvp in table)
+                {
+                    var stateTensor = kvp.Value;
+                    if (stateTensor is not null && (stateTensor.IsGpuResident || stateTensor.HasPendingGpuData))
+                    {
+                        (gpuEntries ??= new List<(Tensor<T>, Tensor<T>)>()).Add((kvp.Key, stateTensor));
+                    }
+                }
+
+                if (gpuEntries is null) continue;
+
+                for (int j = 0; j < gpuEntries.Count; j++)
+                {
+                    var (key, stateTensor) = gpuEntries[j];
+                    var hostCopy = new Tensor<T>(stateTensor.ToArray(), (int[])stateTensor._shape.Clone());
+                    table[key] = hostCopy;
+                    stateTensor.Dispose();
+                    releasedAnyDeviceBuffer = true;
+                }
+            }
+
+            if (releasedAnyDeviceBuffer)
+            {
+                InvalidateTapeStateFastPathCache();
+            }
+        }
     }
 
     private protected void DisposeCachedGpuGradBuffers()
@@ -7810,6 +8099,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Tensor<T> param,
         bool createStateOnDevice)
     {
+        TrackOptimizerStateTable(stateTable);
         if (stateTable.TryGetValue(param, out var existing))
         {
             if (existing._shape.SequenceEqual(param._shape))
@@ -8083,6 +8373,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             foreach (var graph in _stepGraphs.Values) DestroyStepGraph(gpuEngine, graph);
         _stepGraphs.Clear();
         // The staging buffers existed for the graphs to read at fixed addresses; with the graphs gone nothing names them.
+        foreach (var staged in _stepStaging.Values)
+            staged.Dispose();
         _stepStaging.Clear();
     }
 

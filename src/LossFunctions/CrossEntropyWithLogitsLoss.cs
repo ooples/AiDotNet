@@ -200,8 +200,13 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
 
         // Dense targets over the last axis: the engine's single softmax cross-entropy op is exactly the objective
         // composed below (log-softmax, target-weighted sum, mean over the supervised rows), and an engine can run it as
-        // fused kernels -- on CUDA, three kernels instead of about forty per training step.
-        if (classAxis == predicted.Shape.Length - 1 && predicted.Shape.Length >= 2
+        // fused kernels -- on CUDA, three kernels instead of about forty per training step. Guard compiled CPU graph
+        // capture (GraphMode / GraphCaptureCompatibility) to DirectGpuTensorEngine because CpuEngine's
+        // SoftmaxCrossEntropy op captures a private CpuEngine+SoftmaxCrossEntropyState reference object that fails
+        // compiled-tape closure replay validation on subsequent steps.
+        if ((Engine is DirectGpuTensorEngine
+                || (!GraphMode.IsActive && !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive))
+            && classAxis == predicted.Shape.Length - 1 && predicted.Shape.Length >= 2
             && target.Shape.ToArray().SequenceEqual(predicted.Shape.ToArray()))
         {
             return Engine.TensorSoftmaxCrossEntropy(predicted, target);

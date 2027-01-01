@@ -27,7 +27,20 @@ public abstract partial class OCRBase<T> :
         IReadOnlyList<(Tensor<T> Image, string Text)> samples) => RunSamples(samples, update: false);
 
     private T RunSamples(IReadOnlyList<(Tensor<T> Image, string Text)> samples, bool update)
-        => RunPictureSamples(samples.Select(sample => (PictureSampleObjective<T>.SinglePicture(sample.Image, Name),
-                sample.Text ?? throw new ArgumentException("A picture of text needs its transcription.", nameof(samples)))).ToList(),
-            update, TrainRecognition);
+    {
+        var lines = samples.Select(sample =>
+        {
+            if (sample.Text is null) throw new ArgumentException("A picture of text needs its transcription.", nameof(samples));
+            var picture = PictureSampleObjective<T>.SinglePicture(sample.Image, Name);
+            int width = RecognitionWidth(picture.Shape[2], picture.Shape[3]);
+            return (Image: ResizeBilinear(picture, Options.RecognitionHeight, width), sample.Text);
+        }).ToList();
+
+        // Lines keep their aspect ratio, so their widths differ. The shorter ones repeat their last column up to the widest line
+        // of the batch, as the reference pipeline batches them (clovaai deep-text-recognition-benchmark, NormalizePAD); PreprocessCrop
+        // pads a narrow line the same way.
+        int widest = lines.Max(line => line.Image.Shape[3]);
+        return RunPictureSamples(lines.Select(line =>
+            (line.Image.Shape[3] == widest ? line.Image : PadWidthReplicate(line.Image, widest), line.Text)).ToList(), update, TrainRecognition);
+    }
 }

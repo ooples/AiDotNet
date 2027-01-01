@@ -59,6 +59,8 @@ namespace AiDotNet.AutoML.NAS
     internal sealed class GatedSupernetSearch<T>
     {
         private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+        private static readonly T GumbelMin = Ops.FromDouble(1e-10);
+        private static readonly T GumbelMax = Ops.FromDouble(1.0 - 1e-10);
 
         private readonly SearchSpaceBase<T> _searchSpace;
         private readonly int _numNodes;
@@ -245,16 +247,25 @@ namespace AiDotNet.AutoML.NAS
                 var sample = sampleGates(views, false, progress);
                 var loss = supernet.GatedLoss(input, target, sample.Gates, sample.Active);
                 var gradients = tape.ComputeGradients(loss, weightSources, false);
-                var weightGradients = weightSources
-                    .Select((source, i) => gradients.TryGetValue(source, out var gradient)
-                        ? gradient.Reshape(new[] { weightVectors[i].Length }).ToVector()
-                        : new Vector<T>(weightVectors[i].Length))
-                    .ToList();
-
-                T clipScale = NeuralArchitectureSearch<T>.GradientClipScale(weightGradients, clipNorm);
-                for (int i = 0; i < weightVectors.Count; i++)
+                var activeIndices = new List<int>(gradients.Count);
+                var activeGradients = new List<Vector<T>>(gradients.Count);
+                for (int i = 0; i < weightSources.Count; i++)
                 {
-                    NeuralArchitectureSearch<T>.SgdMomentumStep(weightVectors[i], weightGradients[i], weightBuffers[i],
+                    if (gradients.TryGetValue(weightSources[i], out var gradient))
+                    {
+                        activeIndices.Add(i);
+                        activeGradients.Add(gradient.Reshape(new[] { weightVectors[i].Length }).ToVector());
+                    }
+                }
+
+                if (activeGradients.Count == 0)
+                    return;
+
+                T clipScale = NeuralArchitectureSearch<T>.GradientClipScale(activeGradients, clipNorm);
+                for (int k = 0; k < activeIndices.Count; k++)
+                {
+                    int i = activeIndices[k];
+                    NeuralArchitectureSearch<T>.SgdMomentumStep(weightVectors[i], activeGradients[k], weightBuffers[i],
                         learningRate, momentum, weightDecay, clipScale);
                 }
             }
@@ -267,7 +278,7 @@ namespace AiDotNet.AutoML.NAS
         internal static Tensor<T> GumbelNoise(int[] shape, Random random)
         {
             var engine = AiDotNetEngine.Current;
-            var u = engine.TensorRandomUniformRange(shape, Ops.FromDouble(1e-10), Ops.FromDouble(1.0 - 1e-10), random.Next());
+            var u = engine.TensorRandomUniformRange(shape, GumbelMin, GumbelMax, random.Next());
             return engine.TensorNegate(engine.TensorLog(engine.TensorNegate(engine.TensorLog(u))));
         }
 
@@ -367,7 +378,9 @@ namespace AiDotNet.AutoML.NAS
 
         private int[] Permutation(int count)
         {
-            var order = Enumerable.Range(0, count).ToArray();
+            var order = new int[count];
+            for (int i = 0; i < count; i++)
+                order[i] = i;
             for (int i = count - 1; i > 0; i--)
             {
                 int j = _random.Next(i + 1);

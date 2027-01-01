@@ -149,6 +149,37 @@ public class SigmoidActivation<T> : ActivationFunctionBase<T>, IOutputDerivative
     /// </remarks>
     public override Matrix<T> Derivative(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var jacobian = new Matrix<T>(n, n);
+            var inSpan = input.AsSpan();
+            var cells = jacobian.AsWritableSpan();
+            int stride = n + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    double s = 1.0 / (1.0 + Math.Exp(-Unsafe.Add(ref inRef, i)));
+                    Unsafe.Add(ref outRef, i * stride) = s * (1.0 - s);
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    double s = 1.0 / (1.0 + Math.Exp(-(double)Unsafe.Add(ref inRef, i)));
+                    Unsafe.Add(ref outRef, i * stride) = (float)(s * (1.0 - s));
+                }
+            }
+
+            return jacobian;
+        }
+
         Vector<T> sigmoid = Activate(input);
         return Matrix<T>.CreateDiagonal(sigmoid.Transform(s => NumOps.Multiply(s, NumOps.Subtract(NumOps.One, s))));
     }
@@ -233,7 +264,7 @@ public class SigmoidActivation<T> : ActivationFunctionBase<T>, IOutputDerivative
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
@@ -263,14 +294,27 @@ public class SigmoidActivation<T> : ActivationFunctionBase<T>, IOutputDerivative
     private static Tensor<T> ComputeDerivativeFromOutputDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                var one = System.Numerics.Vector<double>.One;
+                int limit = n - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var y = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var res = y * (one - y);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                }
+            }
+            for (; i < n; i++)
             {
                 double y = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = y * (1.0 - y);
@@ -280,7 +324,20 @@ public class SigmoidActivation<T> : ActivationFunctionBase<T>, IOutputDerivative
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                var one = System.Numerics.Vector<float>.One;
+                int limit = n - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var y = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var res = y * (one - y);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                }
+            }
+            for (; i < n; i++)
             {
                 float y = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = y * (1.0f - y);

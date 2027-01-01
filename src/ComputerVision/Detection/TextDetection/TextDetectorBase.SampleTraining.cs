@@ -27,7 +27,22 @@ public abstract partial class TextDetectorBase<T> :
         IReadOnlyList<(Tensor<T> Image, IReadOnlyList<TextPolygonTarget> Texts)> samples) => RunSamples(samples, update: false);
 
     private T RunSamples(IReadOnlyList<(Tensor<T> Image, IReadOnlyList<TextPolygonTarget> Texts)> samples, bool update)
-        => RunPictureSamples(samples.Select(sample => (PictureSampleObjective<T>.SinglePicture(sample.Image, Name),
-                sample.Texts ?? throw new ArgumentException("A picture without text needs an empty list of texts, not null.", nameof(samples)))).ToList(),
+        => RunPictureSamples(samples.Select(sample => AtInputSize(sample.Image, sample.Texts)).ToList(),
             update, (images, texts) => TrainTextDetections(images, new TextDetectionTrainingBatch(texts)));
+
+    // The picture at the network's input size, where Preprocess would bring it, with its polygons in those pixels: pictures of
+    // different sizes then fit in one batch.
+    private (Tensor<T> Image, IReadOnlyList<TextPolygonTarget> Target) AtInputSize(Tensor<T> image, IReadOnlyList<TextPolygonTarget> texts)
+    {
+        if (texts is null || texts.Any(text => text is null))
+            throw new ArgumentException("A picture needs a list of texts without null entries; without text the list is empty.", nameof(texts));
+        var picture = PictureSampleObjective<T>.SinglePicture(image, Name);
+        var (height, width) = GetValidatedInputSize();
+        int sourceHeight = picture.Shape[2], sourceWidth = picture.Shape[3];
+        if (sourceHeight == height && sourceWidth == width) return (picture, texts);
+
+        double scaleX = (double)width / sourceWidth, scaleY = (double)height / sourceHeight;
+        return (CvTensorOps<T>.ResizeBilinearAsymmetric(picture, height, width),
+            texts.Select(text => new TextPolygonTarget(TextTargetGeometry.Scale(text.Points, scaleX, scaleY), text.Transcription)).ToList());
+    }
 }

@@ -124,6 +124,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
     /// Cached adjacency matrix for forward/backward passes.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Cached graph adjacency matrix reused across forward passes")]
     private Tensor<T>? _cachedAdjacencyMatrix;
 
     /// <summary>
@@ -329,6 +330,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             TrainStepWithAdjacency(nodeFeatures, adjacencyMatrix, labels);
         }
     }
@@ -467,8 +469,10 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         var allLabels = graphLabels.ToArray();
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int g = 0; g < graphs.Count; g++)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Slice this graph's label row out as a fresh [1, numClasses] copy.
                 var graphLabel = new Tensor<T>(
                     allLabels.AsSpan(g * graphLabelClasses, graphLabelClasses).ToArray(), [1, graphLabelClasses]);
@@ -885,7 +889,13 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
             return _cachedAdjacencyMatrix;
         }
 
-        var adj = Tensor<T>.CreateDefault([numNodes, numNodes], NumOps.One);
+        // A feature tensor contains no topology. Preserve each node through a
+        // self-loop without inventing edges between unrelated samples, matching
+        // GraphAttentionNetwork.EnsureAdjacencyMatrix and preventing dense
+        // all-ones sum aggregation from overflowing across stacked GIN layers.
+        var adj = new Tensor<T>([numNodes, numNodes]);
+        for (int i = 0; i < numNodes; i++)
+            adj.SetFlat(i * numNodes + i, NumOps.One);
 
         _cachedAdjacencyMatrix = adj;
         return adj;

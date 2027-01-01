@@ -78,6 +78,34 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// <summary>Frames of the voice's reference mel spectrogram (12; a style encoder that pools by 16 needs more).</summary>
     protected virtual int VoiceReferenceFrames => 12;
 
+    /// <inheritdoc />
+    protected override bool UsesPlainTensorPairTraining(INeuralNetworkModel<T> network)
+        => network is not AiDotNet.TextToSpeech.TtsModelBase<T> { TrainsOnSampleObjective: true };
+
+    /// <inheritdoc />
+    protected override async Task<bool> TryCheckSampleObjectiveModelThroughBuilderAsync(
+        AiDotNet.NeuralNetworks.NeuralNetworkBase<T> created, Random rng, string testMethod)
+    {
+        if (created is not AiDotNet.TextToSpeech.TtsModelBase<T> tts || !tts.TrainsOnSampleObjective)
+            return false;
+
+        int[] inputShape = EffectiveInputShape;
+        int[] outputShape = ShapeCheckedOutputShape;
+        var probe = CreateRandomTensor(inputShape, rng);
+        const int sampleCount = 2;
+        var samples = new AiDotNet.TextToSpeech.TtsTrainingSample<T>[sampleCount];
+        for (int i = 0; i < sampleCount; i++)
+        {
+            var input = i == 0 ? probe : CreateRandomTensor(inputShape, rng);
+            var target = CreateLossCompatibleTarget(created, outputShape, rng);
+            samples[i] = SyntheticSupervision(input, target, tts);
+        }
+
+        await ModelLifecycleGate.CheckSampleObjectiveModelThroughBuilderAsync(
+            GetType(), testMethod, () => (AiDotNet.NeuralNetworks.NeuralNetworkBase<T>)CreateNetwork(), samples, probe);
+        return true;
+    }
+
     /// <summary>
     /// Trains a model whose paper needs supervision a token/mel pair does not carry (FastSpeech 2's forced-alignment
     /// durations) through its typed entry point, with synthetic supervision consistent with the fixture's target:

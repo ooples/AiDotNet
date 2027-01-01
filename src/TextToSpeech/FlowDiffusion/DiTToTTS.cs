@@ -76,8 +76,13 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
         _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 1);
         _useNativeMode = true; ApplyBaseOptions(); InitializePaperModel();
         if (IsCodecStage) EnsureCodecTraining();
-        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate,
+                WeightDecay = _options.WeightDecay,
+            });
     }
 
     private void ApplyBaseOptions()
@@ -209,6 +214,9 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     /// <remarks>BigVGAN's mel spectrogram, which the released vocoder reads.</remarks>
     private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
         => ComputeMel(audio);
+
+    /// <inheritdoc />
+    internal override int TargetFrames(int samples) => HiFiGanFrames(samples);
 
     /// <summary>Builds an optional zero-shot acoustic prompt. When its transcript is supplied, synthesis prepends it to the requested new text before text encoding.</summary>
     public TtsVoice<T> CreateVoice(Tensor<T> recording, int sampleRate, string? transcript = null)

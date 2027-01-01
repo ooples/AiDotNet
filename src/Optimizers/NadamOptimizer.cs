@@ -254,9 +254,12 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         // Dozat (2016), Alg. 8 with constant momentum: the momentum term is bias-corrected with 1 - beta1^(t+1) (it
         // stands for the NEXT step's momentum), the gradient term with 1 - beta1^t. Using 1 - beta1^t for both made
         // the first steps up to ~2x off the fused kernel and the paper.
-        T biasCorrectionM = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _tapeStep));
-        T biasCorrectionMNext = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _tapeStep + 1));
-        T biasCorrectionV = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _tapeStep));
+        double bc1Val = 1.0 - Math.Pow(_options.Beta1, _tapeStep);
+        double bc1NextVal = 1.0 - Math.Pow(_options.Beta1, _tapeStep + 1);
+        double bc2Val = 1.0 - Math.Pow(_options.Beta2, _tapeStep);
+        T biasCorrectionM = NumOps.FromDouble(bc1Val);
+        T biasCorrectionMNext = NumOps.FromDouble(bc1NextVal);
+        T biasCorrectionV = NumOps.FromDouble(bc2Val);
         T nesterovFactor = NumOps.Divide(oneMinusBeta1, biasCorrectionM);
 
         // GPU-resident step; CPU fallback per-param when not GPU-resident.
@@ -308,6 +311,9 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                     (float)learningRateValue, (float)_options.Beta1, (float)_options.Beta2, (float)_options.Epsilon, 0f, _tapeStep))
                 continue;
 
+            if (TryStepHostSimd(param, grad, m, v, learningRateValue, _options.Beta1, _options.Beta2, _options.Epsilon, bc1Val, bc1NextVal, bc2Val))
+                continue;
+
             // m = beta1 * m + (1 - beta1) * grad
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
 
@@ -326,6 +332,160 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             var update = Engine.TensorMultiplyScalar(Engine.TensorDivide(mHatNesterov, denom), CurrentLearningRate);
             Engine.TensorSubtractInPlace(param, update);
         }
+    }
+
+    private bool TryStepHostSimd(Tensor<T> param, Tensor<T> grad, Tensor<T> m, Tensor<T> v,
+        double lr, double beta1, double beta2, double epsilon, double bc1, double bc1Next, double bc2)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || m.Length != length || v.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !m.IsContiguous || !v.IsContiguous)
+        {
+            return false;
+        }
+
+        double invBc1Next = 1.0 / bc1Next;
+        double invBc2 = 1.0 / bc2;
+        double nesterovVal = (1.0 - beta1) / bc1;
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            float[]? vA = ((Tensor<float>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            if (pA is null || gA is null || mA is null || vA is null
+                || pO < 0 || gO < 0 || mO < 0 || vO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || mO + length > mA.Length || vO + length > vA.Length)
+            {
+                return false;
+            }
+
+            float lrF = (float)lr;
+            float b1F = (float)beta1;
+            float oneMinusB1F = (float)(1.0 - beta1);
+            float b2F = (float)beta2;
+            float oneMinusB2F = (float)(1.0 - beta2);
+            float epsF = (float)epsilon;
+            float invBc1NextF = (float)invBc1Next;
+            float invBc2F = (float)invBc2;
+            float nesterovF = (float)nesterovVal;
+
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<float>(lrF);
+                var vB1 = new System.Numerics.Vector<float>(b1F);
+                var vOneMinusB1 = new System.Numerics.Vector<float>(oneMinusB1F);
+                var vB2 = new System.Numerics.Vector<float>(b2F);
+                var vOneMinusB2 = new System.Numerics.Vector<float>(oneMinusB2F);
+                var vEps = new System.Numerics.Vector<float>(epsF);
+                var vInvBc1Next = new System.Numerics.Vector<float>(invBc1NextF);
+                var vInvBc2 = new System.Numerics.Vector<float>(invBc2F);
+                var vNesterov = new System.Numerics.Vector<float>(nesterovF);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<float>(gA, gO + i);
+                    var mVal = vB1 * new System.Numerics.Vector<float>(mA, mO + i) + vOneMinusB1 * g;
+                    mVal.CopyTo(mA, mO + i);
+                    var vVal = vB2 * new System.Numerics.Vector<float>(vA, vO + i) + vOneMinusB2 * (g * g);
+                    vVal.CopyTo(vA, vO + i);
+
+                    var mHatNesterov = vB1 * (mVal * vInvBc1Next) + vNesterov * g;
+                    var denom = System.Numerics.Vector.SquareRoot(vVal * vInvBc2) + vEps;
+                    var p = new System.Numerics.Vector<float>(pA, pO + i) - (mHatNesterov / denom) * vLr;
+                    p.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float mVal = b1F * mA[mO + i] + oneMinusB1F * g;
+                mA[mO + i] = mVal;
+                float vVal = b2F * vA[vO + i] + oneMinusB2F * (g * g);
+                vA[vO + i] = vVal;
+
+                float mHatNesterov = b1F * (mVal * invBc1NextF) + nesterovF * g;
+                float denom = (float)Math.Sqrt(vVal * invBc2F) + epsF;
+                pA[pO + i] -= (mHatNesterov / denom) * lrF;
+            }
+
+            m.IncrementVersion();
+            v.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            double[]? vA = ((Tensor<double>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            if (pA is null || gA is null || mA is null || vA is null
+                || pO < 0 || gO < 0 || mO < 0 || vO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || mO + length > mA.Length || vO + length > vA.Length)
+            {
+                return false;
+            }
+
+            double oneMinusB1 = 1.0 - beta1;
+            double oneMinusB2 = 1.0 - beta2;
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<double>(lr);
+                var vB1 = new System.Numerics.Vector<double>(beta1);
+                var vOneMinusB1 = new System.Numerics.Vector<double>(oneMinusB1);
+                var vB2 = new System.Numerics.Vector<double>(beta2);
+                var vOneMinusB2 = new System.Numerics.Vector<double>(oneMinusB2);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+                var vInvBc1Next = new System.Numerics.Vector<double>(invBc1Next);
+                var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
+                var vNesterov = new System.Numerics.Vector<double>(nesterovVal);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<double>(gA, gO + i);
+                    var mVal = vB1 * new System.Numerics.Vector<double>(mA, mO + i) + vOneMinusB1 * g;
+                    mVal.CopyTo(mA, mO + i);
+                    var vVal = vB2 * new System.Numerics.Vector<double>(vA, vO + i) + vOneMinusB2 * (g * g);
+                    vVal.CopyTo(vA, vO + i);
+
+                    var mHatNesterov = vB1 * (mVal * vInvBc1Next) + vNesterov * g;
+                    var denom = System.Numerics.Vector.SquareRoot(vVal * vInvBc2) + vEps;
+                    var p = new System.Numerics.Vector<double>(pA, pO + i) - (mHatNesterov / denom) * vLr;
+                    p.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double mVal = beta1 * mA[mO + i] + oneMinusB1 * g;
+                mA[mO + i] = mVal;
+                double vVal = beta2 * vA[vO + i] + oneMinusB2 * (g * g);
+                vA[vO + i] = vVal;
+
+                double mHatNesterov = beta1 * (mVal * invBc1Next) + nesterovVal * g;
+                double denom = Math.Sqrt(vVal * invBc2) + epsilon;
+                pA[pO + i] -= (mHatNesterov / denom) * lr;
+            }
+
+            m.IncrementVersion();
+            v.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

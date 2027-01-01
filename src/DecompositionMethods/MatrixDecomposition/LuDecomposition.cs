@@ -1,4 +1,7 @@
 global using AiDotNet.Enums.AlgorithmTypes;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Exceptions;
@@ -122,6 +125,11 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        if (typeof(T) == typeof(double) && _columnOrder.Length == 0)
+        {
+            return SolveDouble(b);
+        }
+
         var pb = PermutateVector(b, P);
         var y = ForwardSubstitution(L, pb);
         if (_columnOrder.Length == 0)
@@ -136,6 +144,105 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
             0,
             Tensor<int>.FromVector(_columnOrder),
             Tensor<T>.FromVector(z)).ToVector();
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b)
+    {
+        int n = L.Rows;
+        var result = new Vector<T>(n);
+        if (n == 0)
+        {
+            return result;
+        }
+
+        var lMatRef = L;
+        var uMatRef = U;
+        var lSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref lMatRef).AsSpan();
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMatRef).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var pSpan = P.AsSpan();
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+
+        // Check L diagonal
+        for (int i = 0; i < n; i++)
+        {
+            double diag = lSpan[i * n + i];
+            if (diag == 0.0 || double.IsNaN(diag) || double.IsInfinity(diag))
+            {
+                throw new MatrixFactorizationException("The lower triangular factor is singular.");
+            }
+        }
+
+        // Permute b into xSpan
+        for (int i = 0; i < n; i++)
+        {
+            xSpan[i] = bSpan[pSpan[i]];
+        }
+
+        // Forward substitution: L * y = Pb
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * n;
+            double sum = 0.0;
+            int j = 0;
+            if (i >= simdWidth)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vlSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(lSpan.Slice(rowOff, i));
+                var vxSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(xSpan.Slice(0, i));
+                for (int v = 0; v < vlSpan.Length; v++)
+                {
+                    vSum += vlSpan[v] * vxSpan[v];
+                }
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                j = vlSpan.Length * simdWidth;
+            }
+            for (; j < i; j++)
+            {
+                sum += lSpan[rowOff + j] * xSpan[j];
+            }
+            xSpan[i] = (xSpan[i] - sum) / lSpan[rowOff + i];
+        }
+
+        // Check U diagonal bottom-up
+        for (int i = n - 1; i >= 0; i--)
+        {
+            double diag = uSpan[i * n + i];
+            if (diag == 0.0 || double.IsNaN(diag) || double.IsInfinity(diag))
+            {
+                throw new MatrixFactorizationException(
+                    $"The upper triangular factor has an invalid pivot at index {i}.");
+            }
+        }
+
+        // Back substitution: U * x = y
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int rowOff = i * n;
+            double sum = 0.0;
+            int rem = n - (i + 1);
+            int j = i + 1;
+            if (rem >= simdWidth)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vuSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(uSpan.Slice(rowOff + j, rem));
+                var vxSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(xSpan.Slice(j, rem));
+                for (int v = 0; v < vuSpan.Length; v++)
+                {
+                    vSum += vuSpan[v] * vxSpan[v];
+                }
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                j += vuSpan.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                sum += uSpan[rowOff + j] * xSpan[j];
+            }
+            xSpan[i] = (xSpan[i] - sum) / uSpan[rowOff + i];
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -177,6 +284,11 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
             return (new Matrix<T>(0, 0), new Matrix<T>(0, 0), new Vector<int>(0));
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeLuPartialPivotingDouble(matrix, n);
+        }
+
         // PA = LU with partial (row) pivoting in one engine factorization.
         var (permutation, lower, upper) = LinalgDispatch<T>.LU(Tensor<T>.FromMatrix(matrix));
 
@@ -195,6 +307,128 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
         // and pb[i] = b[P[i]]: the row order is the argmax along axis 1.
         var rowOrder = Engine.TensorArgMax(permutation, 1);
         return (lower.ToMatrix(), upper.ToMatrix(), rowOrder.ToVector());
+    }
+
+    private static (Matrix<T> L, Matrix<T> U, Vector<int> P) ComputeLuPartialPivotingDouble(Matrix<T> matrix, int n)
+    {
+        var work = new double[n * n];
+        Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan().CopyTo(work);
+
+        var pVec = new Vector<int>(n);
+        var pSpan = pVec.AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            pSpan[i] = i;
+        }
+
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        for (int k = 0; k < n; k++)
+        {
+            int pivotRow = k;
+            double maxAbs = Math.Abs(work[k * n + k]);
+            for (int i = k + 1; i < n; i++)
+            {
+                double val = Math.Abs(work[i * n + k]);
+                if (val > maxAbs)
+                {
+                    maxAbs = val;
+                    pivotRow = i;
+                }
+            }
+
+            double pivotVal = work[pivotRow * n + k];
+            if (pivotVal == 0.0 || double.IsNaN(pivotVal) || double.IsInfinity(pivotVal))
+            {
+                throw new MatrixFactorizationException(
+                    $"LU factorization encountered a zero or non-finite pivot at index {k}.");
+            }
+
+            if (pivotRow != k)
+            {
+                int rowK = k * n;
+                int rowP = pivotRow * n;
+                for (int j = 0; j < n; j++)
+                {
+                    double tmp = work[rowK + j];
+                    work[rowK + j] = work[rowP + j];
+                    work[rowP + j] = tmp;
+                }
+                int tmpP = pSpan[k];
+                pSpan[k] = pSpan[pivotRow];
+                pSpan[pivotRow] = tmpP;
+            }
+
+            int rest = n - k - 1;
+            if (rest == 0)
+            {
+                break;
+            }
+
+            const int ParallelMinTrailingRows = 128;
+            double invPivot = 1.0 / work[k * n + k];
+            int pivotRowOff = k * n;
+            if (rest >= ParallelMinTrailingRows)
+            {
+                Parallel.For(k + 1, n, i =>
+                {
+                    int rowI = i * n;
+                    double mult = work[rowI + k] * invPivot;
+                    work[rowI + k] = mult;
+                    if (mult == 0.0) return;
+
+                    var vMult = new System.Numerics.Vector<double>(mult);
+                    int j = k + 1;
+                    int limit = n - simdWidth;
+                    for (; j <= limit; j += simdWidth)
+                    {
+                        (new System.Numerics.Vector<double>(work, rowI + j) - vMult * new System.Numerics.Vector<double>(work, pivotRowOff + j))
+                            .CopyTo(work, rowI + j);
+                    }
+                    for (; j < n; j++)
+                    {
+                        work[rowI + j] -= mult * work[pivotRowOff + j];
+                    }
+                });
+            }
+            else
+            {
+                for (int i = k + 1; i < n; i++)
+                {
+                    int rowI = i * n;
+                    double mult = work[rowI + k] * invPivot;
+                    work[rowI + k] = mult;
+                    if (mult == 0.0) continue;
+
+                    var vMult = new System.Numerics.Vector<double>(mult);
+                    int j = k + 1;
+                    int limit = n - simdWidth;
+                    for (; j <= limit; j += simdWidth)
+                    {
+                        (new System.Numerics.Vector<double>(work, rowI + j) - vMult * new System.Numerics.Vector<double>(work, pivotRowOff + j))
+                            .CopyTo(work, rowI + j);
+                    }
+                    for (; j < n; j++)
+                    {
+                        work[rowI + j] -= mult * work[pivotRowOff + j];
+                    }
+                }
+            }
+        }
+
+        var lMat = new Matrix<T>(n, n);
+        var uMat = new Matrix<T>(n, n);
+        var lSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref lMat).AsWritableSpan();
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMat).AsWritableSpan();
+
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * n;
+            work.AsSpan(rowOff, i).CopyTo(lSpan.Slice(rowOff, i));
+            lSpan[rowOff + i] = 1.0;
+            work.AsSpan(rowOff + i, n - i).CopyTo(uSpan.Slice(rowOff + i, n - i));
+        }
+
+        return (lMat, uMat, pVec);
     }
 
     /// <summary>

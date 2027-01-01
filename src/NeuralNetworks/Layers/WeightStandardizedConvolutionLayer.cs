@@ -25,6 +25,11 @@ internal sealed partial class WeightStandardizedConvolutionLayer<T> : LayerBase<
 
     private readonly int _inputChannels, _outputChannels, _kernelSize, _stride, _padding;
     private readonly double _epsilon;
+    private static readonly int[] StandardizationAxes = new[] { 1, 2, 3 };
+    [Scratch]
+    [KeepsActivation("Caches standardized weights across inference passes keyed by weight version.")]
+    private Tensor<T>? _cachedStandardizedWeight;
+    private long _cachedWeightVersion = -1;
 
     /// <summary>Creates the convolution.</summary>
     /// <param name="inputChannels">Input channels.</param>
@@ -84,12 +89,26 @@ internal sealed partial class WeightStandardizedConvolutionLayer<T> : LayerBase<
     {
         if (input.Rank != 4 || input.Shape[1] != _inputChannels)
             throw new ArgumentException($"Expected [B, {_inputChannels}, H, W], got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+
+        bool canCache = !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
+        if (canCache && _cachedStandardizedWeight is not null && _cachedWeightVersion == _weight.Version)
+        {
+            return Engine.Conv2D(input, _cachedStandardizedWeight, _stride, _padding, dilation: 1);
+        }
+
         var shape = _weight.Shape.ToArray();
-        var axes = new[] { 1, 2, 3 };
-        var centered = Engine.TensorSubtract(_weight, Engine.TensorBroadcastTo(Engine.ReduceMean(_weight, axes, keepDims: true), shape));
-        var variance = Engine.ReduceMean(Engine.TensorMultiply(centered, centered), axes, keepDims: true);
+        var centered = Engine.TensorSubtract(_weight, Engine.TensorBroadcastTo(Engine.ReduceMean(_weight, StandardizationAxes, keepDims: true), shape));
+        var variance = Engine.ReduceMean(Engine.TensorMultiply(centered, centered), StandardizationAxes, keepDims: true);
         var scale = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(_epsilon)));
         var standardized = Engine.TensorDivide(centered, Engine.TensorBroadcastTo(scale, shape));
+
+        if (canCache)
+        {
+            _cachedStandardizedWeight = standardized;
+            _cachedWeightVersion = _weight.Version;
+        }
+
         return Engine.Conv2D(input, standardized, _stride, _padding, dilation: 1);
     }
 

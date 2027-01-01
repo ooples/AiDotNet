@@ -111,7 +111,9 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
 
     #region Native Mode Fields
 
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly ILossFunction<T> _lossFunction;
     private readonly int _embedDim;
     private readonly int _numHeads;
@@ -236,9 +238,11 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
 
         _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();
         // The declared paper recipe. Adam at its generic rate of 1e-3 collapses the full-size model to one constant answer.
-        _optimizer = optimizer
+        var trainingOptimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }

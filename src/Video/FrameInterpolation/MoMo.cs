@@ -65,8 +65,10 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
 {
     #region Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly MoMoOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -100,11 +102,13 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+        var trainingOptimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }
@@ -142,11 +146,20 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumHeads) * 2, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
     }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+        => ApplyDiffusionStepSchedule(input, output, _options.NumDiffusionSteps, _options.MomentumCoefficient);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

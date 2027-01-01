@@ -48,6 +48,8 @@ public class InstructionTunedVLMOptions : GenerativeVLMOptions
     }
 
     /// <summary>Gets or sets the instruction-tuned architecture type.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Qwen2-VL has a fixed MLP merger architecture; its constructor rejects changing InstructionArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("LLaVA-NeXT has a fixed MLP projector architecture; its constructor rejects changing InstructionArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<>))]
     public InstructionTunedArchitectureType InstructionArchitectureType { get; set; } =
         InstructionTunedArchitectureType.MLPProjection;
 

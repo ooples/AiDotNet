@@ -1,4 +1,4 @@
-﻿using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -269,6 +269,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
@@ -323,6 +325,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
@@ -1142,7 +1146,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.ShiftWindow(input, predictions, _sequenceLength, steps);
+        => ForecastWindowOps.MoveWindow(input, predictions, _sequenceLength, steps, _numFeatures);
 
     /// <summary>
     /// Concatenates multiple prediction tensors.

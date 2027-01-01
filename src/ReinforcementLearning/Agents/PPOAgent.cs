@@ -341,6 +341,7 @@ public partial class PPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
 
         for (int epoch = 0; epoch < _ppoOptions.TrainingEpochs; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Shuffle indices for minibatch sampling
             var indices = Enumerable.Range(0, _trajectory.Length).OrderBy(_ => Random.Next()).ToList();
 

@@ -49,6 +49,12 @@ namespace AiDotNet.CausalInference;
 /// References:
 /// - Rosenbaum &amp; Rubin (1983). "The Central Role of the Propensity Score"
 /// </para>
+/// <para>
+/// <b>Serialization:</b> Because matching compares new covariates against the fitted cohort, models fitted via
+/// the three-argument <c>Fit(features, treatment, outcome)</c> retain the fitted training covariates, treatment
+/// assignments, and outcomes when serialized. Models fitted via the two-argument <c>Fit(features, treatment)</c>
+/// clear the outcome vector and do not serialize the cached cohort.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -111,10 +117,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </summary>
     private int _matchRatio;
 
-    /// <summary>
-    /// Random number generator for tie-breaking.
-    /// </summary>
-    private Random _random;
+    // Recreate the same tie-breaking order for repeated predictions and restored models.
+    private int _matchingSeed;
 
     /// <summary>
     /// Cached treatment vector from fitting.
@@ -190,9 +194,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         _caliper = caliper;
         _withReplacement = withReplacement;
         _matchRatio = matchRatio;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _matchingSeed = seed ?? RandomHelper.CreateSecureRandom().Next();
     }
 
     /// <summary>
@@ -619,7 +621,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var targetIndices = Engine.Reshape(targetCoordinates, new[] { targetCoordinates.Length });
 
         // Shuffle the sources for random matching order (one draw per source, as before)
-        var shuffled = sourceIndices.ToArray().OrderBy(_ => _random.Next()).ToArray();
+        var random = RandomHelper.CreateSeededRandom(_matchingSeed);
+        var shuffled = sourceIndices.ToArray().OrderBy(_ => random.Next()).ToArray();
         var sourceScores = Engine.TensorIndexSelect(propensityScores, new Tensor<int>(shuffled, new[] { shuffled.Length }), 0);
         var targetScores = Engine.TensorIndexSelect(propensityScores, targetIndices, 0);
 
@@ -741,6 +744,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             { "Caliper", _caliper },
             { "WithReplacement", _withReplacement },
             { "MatchRatio", _matchRatio },
+            { "MatchingSeed", _matchingSeed },
             { "RandomSeed", RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty }
         };
 
@@ -749,7 +753,57 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             data["PropensityCoefficients"] = _propensityCoefficients.ToArray();
         }
 
+        SerializeCachedMatchingData(data);
+
         return data;
+    }
+
+    private void SerializeCachedMatchingData(Dictionary<string, object> data)
+    {
+        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
+        {
+            return;
+        }
+
+        int rows = _cachedFeatures.Rows;
+        int cols = _cachedFeatures.Columns;
+        data["CachedRows"] = rows;
+        data["CachedCols"] = cols;
+        data["CachedFeatures"] = Tensor<T>.FromMatrix(_cachedFeatures).ToArray();
+        data["CachedTreatment"] = _cachedTreatment.ToArray();
+        data["CachedOutcome"] = _cachedOutcome.ToArray();
+    }
+
+    private void LoadCachedMatchingData(Newtonsoft.Json.Linq.JObject modelDataObj)
+    {
+        _cachedFeatures = null;
+        _cachedTreatment = null;
+        _cachedOutcome = null;
+
+        var rowsToken = modelDataObj["CachedRows"];
+        var colsToken = modelDataObj["CachedCols"];
+        var featuresToken = modelDataObj["CachedFeatures"];
+        var treatmentToken = modelDataObj["CachedTreatment"];
+        var outcomeToken = modelDataObj["CachedOutcome"];
+        if (rowsToken is null && colsToken is null && featuresToken is null && treatmentToken is null && outcomeToken is null)
+            return; // Legacy payload without matching data.
+        if (rowsToken is null || colsToken is null || featuresToken is null || treatmentToken is null || outcomeToken is null)
+            throw new System.IO.InvalidDataException("Incomplete propensity matching cache.");
+
+        int rows = rowsToken.ToObject<int>();
+        int cols = colsToken.ToObject<int>();
+        var flat = featuresToken.ToObject<T[]>();
+        var treatment = treatmentToken.ToObject<int[]>();
+        var outcome = outcomeToken.ToObject<T[]>();
+        if (rows <= 0 || cols <= 0 || cols != NumFeatures || flat is null || flat.Length != (long)rows * cols ||
+            treatment is null || treatment.Length != rows || outcome is null || outcome.Length != rows)
+            throw new System.IO.InvalidDataException("Invalid propensity matching cache dimensions.");
+        if (treatment.Any(value => value != 0 && value != 1) || !treatment.Contains(0) || !treatment.Contains(1))
+            throw new System.IO.InvalidDataException("Cached treatment must contain both groups and only values 0 and 1.");
+
+        _cachedFeatures = new Tensor<T>(flat, new[] { rows, cols }).ToMatrix();
+        _cachedTreatment = new Vector<int>(treatment);
+        _cachedOutcome = new Vector<T>(outcome);
     }
 
     /// <summary>
@@ -778,9 +832,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
                 ? seedToken.ToObject<int>()
                 : null;
         RestoreRandomSeed(restoredSeed);
-        _random = restoredSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(restoredSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _matchingSeed = modelDataObj["MatchingSeed"]?.ToObject<int>() ?? restoredSeed ?? 0;
 
         var coeffsToken = modelDataObj["PropensityCoefficients"];
         if (coeffsToken is not null)
@@ -792,6 +844,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
                 NumFeatures = coeffs.Length - 1; // -1 for intercept
             }
         }
+
+        LoadCachedMatchingData(modelDataObj);
     }
 
     #endregion

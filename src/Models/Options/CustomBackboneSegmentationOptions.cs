@@ -12,6 +12,19 @@
 /// </remarks>
 public abstract class CustomBackboneSegmentationOptions : PanopticSegmentationOptions
 {
+    /// <summary>Initializes the shared custom backbone settings with their defaults.</summary>
+    protected CustomBackboneSegmentationOptions()
+    {
+    }
+
+    /// <summary>Copies the shared custom backbone settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected CustomBackboneSegmentationOptions(CustomBackboneSegmentationOptions other) : base(other)
+    {
+        CustomLayerRole = other.CustomLayerRole;
+    }
+
     /// <summary>
     /// Gets or sets what the layers supplied through the architecture stand for: the whole network (default), or the
     /// model's backbone. Not read when the architecture supplies no layers.

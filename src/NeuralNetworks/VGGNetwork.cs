@@ -63,11 +63,56 @@ namespace AiDotNet.NeuralNetworks;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Very Deep Convolutional Networks for Large-Scale Image Recognition", "https://arxiv.org/abs/1409.1556", Year = 2015, Authors = "Karen Simonyan, Andrew Zisserman")]
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.01, Momentum = 0.9, WeightDecay = 5e-4, ReferenceBatchSize = 256,
-                VelocityIncludesLearningRate = true,
+                VelocityIncludesLearningRate = true, MaxGradientNorm = 0,
                 Schedule = LearningRateSchedulerType.ReduceOnPlateau,
-                Source = "Simonyan and Zisserman 2015, Sec. 3.1 (Training): SGD, initial lr 0.01 divided by 10 on plateau, momentum 0.9, weight decay 5e-4. Sec. 3.3: the implementation is derived from Caffe, whose velocity carries the learning rate.")]
+                Source = "Simonyan and Zisserman 2015, Sec. 3.1 (Training): SGD, initial lr 0.01 divided by 10 on plateau, momentum 0.9, weight decay 5e-4. Sec. 3.3: the implementation is derived from Caffe, whose velocity carries the learning rate. The paper names no gradient clipping, and torchvision's reference training has none.")]
 public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool FitsPaperRateToBatch => true;
+
+    /// <summary>
+    /// Loads a torchvision VGG state dict: <c>features.N</c> counts every convolution, batch norm, ReLU and pooling, and
+    /// <c>classifier.0</c>, <c>.3</c> and <c>.6</c> are the fully connected layers.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        int index = 0, dense = 0, inputs = 0, channels = _options.InputChannels;
+        int height = _options.InputHeight, width = _options.InputWidth;
+        foreach (var layer in Layers)
+        {
+            switch (layer)
+            {
+                case ConvolutionalLayer<T> conv:
+                    conv.ResolveFromShape(new[] { 1, channels, height, width });
+                    TextToSpeech.CodecBased.TorchParameters.Conv2d(conv, source, $"features.{index}.weight",
+                        new[] { conv.OutputDepth, channels, 3, 3 }, $"features.{index}.bias");
+                    channels = conv.OutputDepth;
+                    // The ReLU is part of the convolution when no batch norm stands between them.
+                    index += _options.UseBatchNormalization ? 1 : 2;
+                    break;
+                case BatchNormalizationLayer<T> norm:
+                    norm.ResolveFromShape(new[] { 1, channels, height, width });
+                    TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, source, $"features.{index}.", channels);
+                    index += 2;
+                    break;
+                case MaxPoolingLayer<T>:
+                    index++;
+                    height /= 2;
+                    width /= 2;
+                    inputs = channels * height * width;
+                    break;
+                case DenseLayer<T> linear:
+                    int outputs = dense == 2 ? _options.NumClasses : 4096;
+                    TextToSpeech.CodecBased.TorchParameters.Linear(Engine, linear, inputs, outputs, source,
+                        $"classifier.{3 * dense}.weight", $"classifier.{3 * dense}.bias");
+                    dense++;
+                    inputs = outputs;
+                    break;
+            }
+        }
+    }
+
     /// <inheritdoc/>
     private protected override bool RowsPredictIndependently(int sampleRank)
         => InferenceForwardDeclaredBy(typeof(VGGNetwork<T>)) && LayersKeepRowsApart(sampleRank);
@@ -176,14 +221,15 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         }
 
         var inputShape = architecture.GetInputShape();
-        if (inputShape[0] != options.InputChannels ||
-            inputShape[1] != options.InputHeight ||
-            inputShape[2] != options.InputWidth)
+        var expectedInputShape = options.InputShape;
+        if (inputShape[0] != expectedInputShape[0] ||
+            inputShape[1] != expectedInputShape[1] ||
+            inputShape[2] != expectedInputShape[2])
         {
             throw new ArgumentException(
                 $"Architecture input shape [{inputShape[0]}, {inputShape[1]}, {inputShape[2]}] " +
                 $"does not match options input shape " +
-                $"[{options.InputChannels}, {options.InputHeight}, {options.InputWidth}].",
+                $"[{expectedInputShape[0]}, {expectedInputShape[1]}, {expectedInputShape[2]}].",
                 nameof(architecture));
         }
     }

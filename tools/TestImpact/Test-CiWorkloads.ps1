@@ -125,7 +125,7 @@ finally { Pop-Location }
 $matrixWriter = [regex]::Match($workflow,
     '(?ms)^      - name: Write expected shard matrix\r?\n        shell: pwsh\r?\n        run: \|\r?\n(?<code>.*?)(?=^      - name:)')
 Assert-True $matrixWriter.Success 'The file-based expected shard matrix writer is missing.'
-$matrixExpression = '${{ needs.build.outputs.ledger_matrix || needs.select-shards.outputs.ledger_matrix }}'
+$matrixExpression = '${{ (needs.build.result == ''success'' && needs.build.outputs.ledger_matrix) || (needs.build-hosted-fallback.result == ''success'' && needs.build-hosted-fallback.outputs.ledger_matrix) || needs.select-shards.outputs.ledger_matrix }}'
 Assert-True ($matrixWriter.Groups['code'].Value.Contains($matrixExpression)) `
     'Regression inventory does not require imported ordinary shards.'
 Assert-True ($workflow -notmatch '(?m)^ +EXPECTED_SHARD_MATRIX:') `
@@ -369,28 +369,32 @@ foreach ($route in @((Get-ControlRunsOn -Runners @($cpuBusy))) + @(Get-BuildRuns
         "Route reason omitted the measured capacity or reported an unobserved queue: $($route.Reason)"
 }
 
-# Get-BuildRunsOn: the build with all analyzers takes a free runner of the build label, the compat build a free one of
-# the cpu label; never the control runner.
+# Get-BuildRunsOn: both the main build and the compat+pack build require a free runner of the build label,
+# falling back to hosted; never the control runner or an ordinary cpu-only runner.
 $buildArray = '["self-hosted","linux","x64","aidotnet-cpu","aidotnet-build"]'
 $cpuIdle2 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu', 'aidotnet-build')
+$cpuIdle3 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu', 'aidotnet-build')
 $largeBusy = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu', 'aidotnet-build') $true
+$routes = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle2, $cpuIdle3) -Pending @{})
+Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'build,build' -and $routes[0].Value -ceq $buildArray -and $routes[1].Value -ceq $buildArray) `
+    "Two idle build runners did not take both builds ($(($routes | ForEach-Object Tier) -join ','))."
 $routes = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuIdle2) -Pending @{})
-Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'build,cpu' -and $routes[0].Value -ceq $buildArray -and $routes[1].Value -ceq $cpuArray) `
-    "Two idle runners did not take both builds ($(($routes | ForEach-Object Tier) -join ','))."
+Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'build,hosted' -and $routes[0].Value -ceq $buildArray -and $routes[1].Value -ceq '"ubuntu-latest"') `
+    "One idle build runner + one cpu-only runner routed compat to cpu instead of hosted ($(($routes | ForEach-Object Tier) -join ','))."
 $tiers = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuBusy) -Pending @{ 'aidotnet-cpu' = 1 } | ForEach-Object Tier)
-Assert-True (($tiers -join ',') -ceq 'hosted,cpu') "Without the build label a runner took the build, or did not take the compat build ($($tiers -join ','))."
+Assert-True (($tiers -join ',') -ceq 'hosted,hosted') "Without the build label a runner took a build ($($tiers -join ','))."
 $tiers = @(Get-BuildRunsOn -Runners @($cpuIdle, $largeBusy) -Pending @{} | ForEach-Object Tier)
-Assert-True (($tiers -join ',') -ceq 'hosted,cpu') "The build waited for a busy build runner or went to a small one ($($tiers -join ','))."
+Assert-True (($tiers -join ',') -ceq 'hosted,hosted') "A build waited for a busy build runner or went to a small one ($($tiers -join ','))."
 $routes = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle2, $cpuBusy) -Pending @{ 'aidotnet-cpu' = 1 })
 Assert-True ((($routes | ForEach-Object Tier) -join ',') -ceq 'build,hosted' -and $routes[0].Value -ceq $buildArray -and $routes[1].Value -ceq '"ubuntu-latest"') `
-    "One free slot did not take exactly one build ($(($routes | ForEach-Object Tier) -join ','))."
+    "One free build slot did not take exactly one build ($(($routes | ForEach-Object Tier) -join ','))."
 $tiers = @(Get-BuildRunsOn -Runners @($ctl, $cpuBusy, $gpuIdle) -Pending @{ 'aidotnet-cpu' = 1 } | ForEach-Object Tier)
 Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'A build went to the control runner, a GPU runner or a busy cpu runner.'
-# Idle cpu runners that queued shards already target, or that other runs are deciding for, take no build.
+# Idle build runners that queued shards already target, or that other runs are deciding for, take no build.
 $tiers = @(Get-BuildRunsOn -Runners @($cpuIdle, $cpuIdle2) -Pending @{ 'aidotnet-cpu' = 2 } | ForEach-Object Tier)
 Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'A build took a cpu runner that queued shards already target.'
 $tiers = @(Get-BuildRunsOn -Runners @($cpuIdle, $cpuIdle2) -Pending @{} -Claimants 1 | ForEach-Object Tier)
-Assert-True (($tiers -join ',') -ceq 'hosted,cpu') 'A build took a cpu runner another run is deciding for.'
+Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'A build took a build runner another run is deciding for.'
 foreach ($bad in @(@{ Runners = $null; Pending = @{} }, @{ Runners = @($cpuIdle); Pending = $null }, @{ Runners = @($cpuOff); Pending = @{} })) {
     $tiers = @(Get-BuildRunsOn -Runners $bad.Runners -Pending $bad.Pending | ForEach-Object Tier)
     Assert-True (($tiers -join ',') -ceq 'hosted,hosted') 'An unreadable or offline fleet did not build hosted.'
@@ -433,7 +437,7 @@ try {
         $recorded.Runners = @((& $named 'control-1' 'aidotnet-control' $false), (& $named 'cpu-1' 'aidotnet-cpu' $false), (& $named 'cpu-2' 'aidotnet-cpu' $true))
         foreach ($case in @(
                 @{ Kind = 'Control'; Outputs = @('control_runs_on'); Refuse = $false; Expected = "control_runs_on=$controlArray" }
-                @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $false; Expected = "build_runs_on=`"ubuntu-latest`"|build_compat_runs_on=$cpuArray" }
+                @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $false; Expected = 'build_runs_on="ubuntu-latest"|build_compat_runs_on="ubuntu-latest"' }
                 @{ Kind = 'Control'; Outputs = @('control_runs_on'); Refuse = $true; Expected = 'control_runs_on="ubuntu-latest"' }
                 @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $true; Expected = 'build_runs_on="ubuntu-latest"|build_compat_runs_on="ubuntu-latest"' })) {
             $requests.Clear()
@@ -461,7 +465,8 @@ finally {
 $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/sonarcloud.yml') -Raw
 # A job a routing step can send to a self-hosted runner installs the CLI tools its scripts call (review of #2866):
 # ensure-ci-tools installs into one job's RUNNER_TEMP, so each such job that calls yq needs it itself.
-foreach ($jobName in 'build', 'select-shards') {
+# select-shards runs on ubuntu-latest directly to avoid self-hosted self-test timeouts, so only build is routed at run time.
+foreach ($jobName in @('build')) {
     $m = [regex]::Match($workflow, "(?ms)^  $([regex]::Escape($jobName)):\r?\n(?<body>.*?)(?=^  [a-z0-9_-]+:\r?$)")
     Assert-True $m.Success "sonarcloud.yml has no job '$jobName'."
     $body = $m.Groups['body'].Value

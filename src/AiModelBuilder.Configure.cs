@@ -273,6 +273,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="calculator">The fitness calculation strategy to use.</param>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
+    /// The calculator given here is used instead of the one on the options of the optimizer, for this build only, and the
+    /// result's training notices say so when both were set. Without any, a neural network is scored by its validation loss,
+    /// a classifier by its accuracy and any other model by R-squared. Streaming training and knowledge distillation score all
+    /// their validation rows together after each epoch. Training that cannot use the calculator says so in the same notices.
+    ///
     /// <b>For Beginners:</b> This determines how we score how well our model is doing.
     /// Different problems might need different scoring methods. For example, when predicting house prices,
     /// we might care about the average error in dollars, but when predicting if an email is spam,
@@ -555,55 +560,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Configures advanced reasoning capabilities for the model using Chain-of-Thought, Tree-of-Thoughts, and Self-Consistency strategies.
-    /// </summary>
-    /// <param name="config">The reasoning configuration (optional, uses defaults if null).</param>
-    /// <returns>This builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Reasoning capabilities make AI models "think step by step" instead of
-    /// giving quick answers that might be wrong. Just like a student showing their work on a math test,
-    /// reasoning strategies help the AI:
-    /// - Break down complex problems into manageable steps
-    /// - Explore multiple solution approaches
-    /// - Verify and refine its answers
-    /// - Provide transparent, explainable reasoning
-    ///
-    /// After building your model, use the reasoning methods on AiModelResult:
-    /// - ReasonAsync(): Solve problems with configurable reasoning strategies
-    /// - QuickReasonAsync(): Fast answers for simple problems
-    /// - DeepReasonAsync(): Thorough analysis for complex problems
-    ///
-    /// Example:
-    /// <code>
-    /// // Configure reasoning during model building
-    /// var agentConfig = new AgentConfiguration&lt;double&gt;
-    /// {
-    ///     ApiKey = "sk-...",
-    ///     Provider = LLMProvider.OpenAI,
-    ///     IsEnabled = true
-    /// };
-    ///
-    /// var result = await new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-    ///     .ConfigureAgentAssistance(agentConfig)
-    ///     .ConfigureReasoning()
-    ///     .BuildAsync();
-    ///
-    /// // Use reasoning on the trained model
-    /// var reasoningResult = await result.ReasonAsync(
-    ///     "Explain why this prediction was made and what factors contributed most?",
-    ///     ReasoningMode.ChainOfThought
-    /// );
-    /// // Result is available in the returned value
-    /// </code>
-    /// </para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureReasoning(ReasoningConfig? config = null)
-    {
-        _reasoningConfig = config ?? new ReasoningConfig();
-        return this;
-    }
-
-    /// <summary>
     /// Configures inference-time optimizations for faster predictions.
     /// </summary>
     /// <param name="config">Inference optimization configuration (optional, uses defaults if null).</param>
@@ -641,180 +597,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureInferenceOptimizations(AiDotNet.Configuration.InferenceOptimizationConfig? config = null)
     {
         _inferenceOptimizationConfig = config ?? AiDotNet.Configuration.InferenceOptimizationConfig.Default;
+        _inferenceOptimizationExplicitlyConfigured = true;
         return this;
     }
 
-    /// <summary>
-    /// Enables and configures speculative decoding using an explicit draft model. The serving engine verifies
-    /// this draft's guessed tokens against the target model, accelerating generation beyond the built-in N-gram
-    /// prompt-lookup draft — with no change to the output.
-    /// </summary>
-    /// <param name="draftModel">The "guesser" implementing <see cref="AiDotNet.Inference.SpeculativeDecoding.IDraftModel{T}"/>.
-    /// Use the ready-made <see cref="AiDotNet.Inference.SpeculativeDecoding.NGramDraftModel{T}"/> (zero-cost, no model)
-    /// or <see cref="AiDotNet.Inference.SpeculativeDecoding.NeuralDraftModel{T}"/> (wraps a smaller model's forward),
-    /// or supply your own implementation for full control.</param>
-    /// <param name="options">Optional tuning (speculation depth, policy, method, tree speculation). When omitted, the
-    /// existing/default tuning is used. Calling this method turns speculative decoding on regardless.</param>
-    /// <returns>The builder, for chaining.</returns>
-    /// <remarks>
-    /// <para>
-    /// The draft model is a live object, so it applies to in-process serving only (it is not serialized with the
-    /// model artifact).
-    /// </para>
-    /// <para><b>For Beginners:</b> Speculative decoding uses a small, fast "guesser" to propose the next few
-    /// tokens, which the big model checks all at once — often 1.5–3× faster with identical output. This overload
-    /// lets you plug in your own guesser instead of the default word-pattern (N-gram) one. If you just want the
-    /// speedup with no extra model, call the tuning-only overload — it uses the free N-gram guesser.
-    /// </para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureSpeculativeDecoding(
-        AiDotNet.Inference.SpeculativeDecoding.IDraftModel<T> draftModel,
-        AiDotNet.Configuration.SpeculativeDecodingOptions? options = null)
+    internal void SetReasoningConfig(ReasoningConfig config)
     {
-        _servingDraftModel = draftModel ?? throw new ArgumentNullException(nameof(draftModel));
-        ApplySpeculativeDecodingOptions(options);
-        return this;
+        _reasoningConfig = config;
     }
 
-    /// <summary>
-    /// Enables and configures speculative decoding using one of <i>your own models</i> as the draft "guesser".
-    /// This is a convenience over the <see cref="AiDotNet.Inference.SpeculativeDecoding.IDraftModel{T}"/> overload:
-    /// the model you built or loaded (e.g. via <c>ConfigureModel</c> on a smaller/faster network, or an ONNX import)
-    /// is wrapped as the draft. The serving engine verifies its guesses against the target model, so the output is
-    /// unchanged.
-    /// </summary>
-    /// <param name="draftModel">A smaller/faster token-generation model whose <c>Predict</c> maps a
-    /// <c>[1, sequenceLength]</c> token tensor to next-token logits (an
-    /// <see cref="IFullModel{T, TInput, TOutput}"/> over <c>Tensor&lt;T&gt;</c> that also implements
-    /// <see cref="Interfaces.IModelShape"/> so the vocabulary size can be read).</param>
-    /// <param name="options">Optional tuning (speculation depth, policy, method, tree speculation). When omitted, the
-    /// existing/default tuning is used. Calling this method turns speculative decoding on regardless.</param>
-    /// <returns>The builder, for chaining.</returns>
-    /// <remarks>
-    /// <para>
-    /// The wrapped draft is a live object, so it applies to in-process serving only. For draft models that are not
-    /// token→logits tensor models, wrap them yourself in a
-    /// <see cref="AiDotNet.Inference.SpeculativeDecoding.NeuralDraftModel{T}"/> and use the
-    /// <see cref="AiDotNet.Inference.SpeculativeDecoding.IDraftModel{T}"/> overload.
-    /// </para>
-    /// <para><b>For Beginners:</b> Because AiDotNet lets you train or load your own models, you can use a small,
-    /// cheap model of your own as the "guesser" for a bigger one. Pass that smaller model here and it becomes the
-    /// draft — the big model still checks every guess, so quality is identical, just faster.
-    /// </para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureSpeculativeDecoding(
-        IFullModel<T, TInput, TOutput> draftModel,
-        AiDotNet.Configuration.SpeculativeDecodingOptions? options = null)
+    private ReasoningConfig? ResolveReasoningConfig()
+        => _reasoningConfig
+            ?? ((_model as IConfigurableModel<T>)?.GetOptions() as AiDotNet.NeuralNetworks.Options.TransformerOptions)?.Reasoning;
+
+    private AiDotNet.Configuration.InferenceOptimizationConfig? ResolveInferenceOptimizationConfig()
     {
-        if (draftModel is null)
+        if (_inferenceOptimizationExplicitlyConfigured)
         {
-            throw new ArgumentNullException(nameof(draftModel));
-        }
-        _servingDraftModel = WrapModelAsDraftModel(draftModel, options);
-        ApplySpeculativeDecodingOptions(options);
-        return this;
-    }
-
-    /// <summary>
-    /// Enables and tunes speculative decoding using the built-in, zero-cost N-gram / prompt-lookup draft (no extra
-    /// model required). The serving engine verifies its guesses against the target model, so the output is identical
-    /// — just faster for repetitive text.
-    /// </summary>
-    /// <param name="options">Tuning for speculation (depth, policy, method, tree speculation). Calling this method
-    /// turns speculative decoding on.</param>
-    /// <returns>The builder, for chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This is the simplest way to get the speculative-decoding speedup: no second model,
-    /// just the free word-pattern guesser. To use a smarter guesser instead, use one of the other
-    /// <c>ConfigureSpeculativeDecoding</c> overloads that take a draft model.
-    /// </para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureSpeculativeDecoding(
-        AiDotNet.Configuration.SpeculativeDecodingOptions options)
-    {
-        if (options is null)
-        {
-            throw new ArgumentNullException(nameof(options));
-        }
-        ApplySpeculativeDecodingOptions(options);
-        return this;
-    }
-
-    /// <summary>
-    /// Applies speculative-decoding tuning onto the builder's inference config and turns speculation on. Passing a
-    /// non-null <paramref name="options"/> replaces the whole tuning block; a null keeps the existing tuning. The act
-    /// of calling any <c>ConfigureSpeculativeDecoding</c> overload is treated as an explicit opt-in, so the enable
-    /// flag is set here.
-    /// </summary>
-    private void ApplySpeculativeDecodingOptions(AiDotNet.Configuration.SpeculativeDecodingOptions? options)
-    {
-        _inferenceOptimizationConfig ??= AiDotNet.Configuration.InferenceOptimizationConfig.Default;
-        if (options is not null)
-        {
-            _inferenceOptimizationConfig.SpeculativeDecoding = options;
-        }
-        else if (_inferenceOptimizationConfig.SpeculativeDecoding is null)
-        {
-            _inferenceOptimizationConfig.SpeculativeDecoding = new AiDotNet.Configuration.SpeculativeDecodingOptions();
-        }
-        _inferenceOptimizationConfig.SpeculativeDecoding.Enabled = true;
-    }
-
-    /// <summary>
-    /// Bridges a token-generation model into an <see cref="AiDotNet.Inference.SpeculativeDecoding.IDraftModel{T}"/>
-    /// by wrapping its <c>Predict</c> (token ids -&gt; next-token logits) in a
-    /// <see cref="AiDotNet.Inference.SpeculativeDecoding.NeuralDraftModel{T}"/>. The model must be a
-    /// <c>Tensor&lt;T&gt; -&gt; Tensor&lt;T&gt;</c> model that also implements <see cref="Interfaces.IModelShape"/>
-    /// so the vocabulary size (the output's last dimension) is known.
-    /// </summary>
-    private AiDotNet.Inference.SpeculativeDecoding.IDraftModel<T> WrapModelAsDraftModel(
-        IFullModel<T, TInput, TOutput> draftModel,
-        AiDotNet.Configuration.SpeculativeDecodingOptions? options)
-    {
-        if (draftModel is not IFullModel<T, Tensor<T>, Tensor<T>> tensorDraft ||
-            draftModel is not Interfaces.IModelShape shape)
-        {
-            throw new NotSupportedException(
-                "ConfigureSpeculativeDecoding(IFullModel, ...) requires a token-generation model whose Predict maps a " +
-                "[1, sequenceLength] token tensor to next-token logits (an IFullModel<T, Tensor<T>, Tensor<T>> that also " +
-                "implements IModelShape). For other draft shapes, wrap your model in a NeuralDraftModel<T> and use the " +
-                "ConfigureSpeculativeDecoding(IDraftModel<T>, ...) overload.");
+            return _inferenceOptimizationConfig;
         }
 
-        int[] outputShape = shape.GetOutputShape();
-        int vocabSize = outputShape is { Length: > 0 } ? outputShape[outputShape.Length - 1] : 0;
-        if (vocabSize <= 0)
+        var spec = ((_model as IConfigurableModel<T>)?.GetOptions() as AiDotNet.NeuralNetworks.Options.TransformerOptions)?.SpeculativeDecoding;
+        if (spec is null)
         {
-            throw new NotSupportedException(
-                "The draft model's output shape does not expose a vocabulary size (a positive last dimension). Wrap it in " +
-                "a NeuralDraftModel<T> with an explicit vocabSize and use the ConfigureSpeculativeDecoding(IDraftModel<T>, ...) " +
-                "overload instead.");
+            return _inferenceOptimizationConfig;
         }
 
-        int maxDraftTokens = options is { SpeculationDepth: > 0 } ? options.SpeculationDepth : 5;
-        var numOps = MathHelper.GetNumericOperations<T>();
-
-        // token ids -> next-token logits, mirroring the exact tensor contract the serving engine feeds the target
-        // model: pack tokens into a [1, sequenceLength] tensor, run Predict, and read the LAST position's logit row.
-        Func<Vector<int>, Vector<T>> forward = tokenIds =>
-        {
-            var input = tokenIds.Transform(id => numOps.FromDouble(id)).AsTensor().Reshape(new[] { 1, tokenIds.Length });
-
-            var output = tensorDraft.Predict(input);
-            int rank = output.Shape.Length;
-            int runtimeVocab = rank >= 1 ? output.Shape[rank - 1] : 0;
-            int lastPos = rank > 2 ? output.Shape[rank - 2] - 1 : 0;
-
-            // Row-major, batch 0: the last position's row starts at lastPos * runtimeVocab ([1, seq, vocab]) or 0 ([1, vocab]).
-            var logits = new Vector<T>(vocabSize);
-            int copy = Math.Min(vocabSize, runtimeVocab);
-            int offset = rank > 2 ? lastPos * runtimeVocab : 0;
-            var source = output.IsContiguous ? output.AsSpan() : output.ToVector().AsSpan();
-            source.Slice(offset, copy).CopyTo(logits.AsWritableSpan());
-            return logits;
-        };
-
-        return new AiDotNet.Inference.SpeculativeDecoding.NeuralDraftModel<T>(forward, vocabSize, maxDraftTokens);
+        var resolved = _inferenceOptimizationConfig is not null
+            ? _inferenceOptimizationConfig.Clone()
+            : AiDotNet.Configuration.InferenceOptimizationConfig.Default;
+        resolved.SpeculativeDecoding = spec.Clone();
+        return resolved;
     }
 
     /// <summary>
@@ -1448,13 +1261,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <param name="cancellationToken">A token that cancels the build. It is checked before any work starts. What it
     /// does after that depends on the training path: the supervised and streaming paths stop at the next epoch
-    /// boundary and return the model trained so far (they do not throw), and data loading observes it. The
+    /// boundary and return the model trained so far. A model that trains without epochs, such as a tree, or that runs its
+    /// own epochs and has not finished the first, has nothing to return yet: it throws. Data loading observes the token. The
     /// self-supervised and image-only paths throw at the next epoch boundary, and the evolution path passes it to the
     /// evolution run. The reinforcement-learning and meta-learning paths, and the AutoML inner search, do not observe
     /// it once training has started.</param>
     /// <returns>A task whose result is the trained <see cref="AiModelResult{T, TInput, TOutput}"/>.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before
-    /// training started or during data loading; on the self-supervised and image-only paths, during training (thrown
+    /// training started or during data loading; in a model that trains without epochs, or that runs its own and had not
+    /// finished the first; on the self-supervised and image-only paths, during training (thrown
     /// at the next epoch boundary); or while the evolution run observed it.</exception>
     /// <exception cref="InvalidOperationException">Thrown if no training path was configured, or the configured
     /// RAG components do not form a valid pipeline.</exception>
@@ -1542,7 +1357,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The scope flows through every build route and its workers. Only the result retains the engine on success.
         using var lease = ApplyGpuConfigurationCore();
         using var engineScope = lease.Enter();
-        ApplyForecastSampling();
         ThrowIfRowDataNeverReachesTraining();
         ReportAccelerationIfRequested();
         var result = await BuildOnSelectedEngineAsync(cancellationToken).ConfigureAwait(false);
@@ -1814,8 +1628,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
             AugmentationConfig = _augmentationConfig,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             DeploymentConfiguration = deploymentConfig,
             BiasDetector = _biasDetector,
             FairnessEvaluator = _fairnessEvaluator,
@@ -2178,7 +1992,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
-            SegmentationVisualization = _segmentationVisualizationConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
             LoRAConfiguration = _loraConfiguration,
             BiasDetector = _biasDetector,
             FairnessEvaluator = _fairnessEvaluator,
@@ -2188,7 +2002,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             RagGenerator = _ragGenerator,
             QueryProcessors = _queryProcessors,
             DeploymentConfiguration = deploymentConfig,
-            ReasoningConfig = _reasoningConfig,
+            ReasoningConfig = ResolveReasoningConfig(),
             KnowledgeGraph = _knowledgeGraph,
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
@@ -2425,12 +2239,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         QuantizationInfo? quantizationInfo = null;
         AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null;
+        IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? quantizationRooflineReport = null;
         if (_quantizer != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
             int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
             var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
-            var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
+            var (quantizedModel, quantizationInfoResult, retentionReportResult, rooflineReportResult) = ApplyQuantizationIfConfigured(
                 optimizationResult.BestSolution,
                 _quantizer,
                 calibrationData);
@@ -2440,6 +2255,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 optimizationResult.BestSolution = quantizedModel;
                 quantizationInfo = quantizationInfoResult;
                 quantizationRetentionReport = retentionReportResult;
+                quantizationRooflineReport = rooflineReportResult;
             }
         }
 
@@ -2463,7 +2279,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             preprocessingInfo,
             quantizationInfo,
             profilerSession,
-            quantizationRetentionReport: quantizationRetentionReport);
+            quantizationRetentionReport: quantizationRetentionReport,
+            quantizationRooflineReport: quantizationRooflineReport);
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the
@@ -2477,7 +2294,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Dictionary<string, List<double>>? trainingMetricsHistory = null,
         bool earlyStopTriggered = false,
         string? stopReason = null,
-        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null)
+        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null,
+        IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? quantizationRooflineReport = null)
     {
         var deploymentConfig = DeploymentConfiguration.Create(
             _quantizer?.Configuration,
@@ -2513,8 +2331,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
             AugmentationConfig = _augmentationConfig,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             KnowledgeGraph = _knowledgeGraph,
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
@@ -2540,6 +2358,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
         result.QuantizationRetentionReport = quantizationRetentionReport;
+        result.QuantizationRooflineReport = quantizationRooflineReport;
         result.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
         ProcessKnowledgeGraphOptions(result);
         AttachSafetyPipeline(result);
@@ -2678,13 +2497,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "The configured model must implement IRLAgent<T> for RL training. " +
                 "Use RL agent types like DQNAgent, PPOAgent, SACAgent, etc.");
 
-        // An option set on the RL options wins over the matching Configure* call.
-        bool ownCuriosity = _rlOptions.IntrinsicRewardModule is not null;
         var loop = new AiDotNet.ReinforcementLearning.Training.RLTrainingLoop<T>(
             _rlOptions, rlAgent,
-            _rlOptions.ExplorationStrategy ?? _configuredExplorationStrategy,
-            _rlOptions.IntrinsicRewardModule ?? _configuredIntrinsicRewardModule,
-            ownCuriosity ? _rlOptions.IntrinsicRewardWeight : _configuredIntrinsicRewardWeight,
+            _rlOptions.ExplorationStrategy,
+            _rlOptions.IntrinsicRewardModule,
+            _rlOptions.IntrinsicRewardWeight,
             CreateRewardShaper(_rlOptions),
             CreateRLCheckpointManager(_rlOptions),
             verbose ? Console.WriteLine : null);
@@ -2746,8 +2563,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             KnowledgeGraph = _knowledgeGraph,
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,

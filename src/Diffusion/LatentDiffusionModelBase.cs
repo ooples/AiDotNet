@@ -184,6 +184,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             throw new ArgumentException(
                 "SetParameterChunks received more chunks than the model's registered components "
                 + "consume.", nameof(chunks));
+
+        OnParametersRestored();
 #endif
     }
 
@@ -457,10 +459,61 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         {
             var batched = EncodeToLatent(
                 Engine.Reshape(sample, new[] { 1, sample.Shape[0], sample.Shape[1], sample.Shape[2] }), sampleMode: true);
-            return Engine.Reshape(batched, new[] { batched.Shape[1], batched.Shape[2], batched.Shape[3] });
+            var unbatched = Engine.Reshape(batched, new[] { batched.Shape[1], batched.Shape[2], batched.Shape[3] });
+            return MatchLatentChannels(unbatched);
         }
 
-        return EncodeToLatent(sample, sampleMode: true);
+        return MatchLatentChannels(EncodeToLatent(sample, sampleMode: true));
+    }
+
+    /// <summary>
+    /// Whether this model allows adapting an image-VAE latent whose channel depth differs from
+    /// <see cref="LatentChannels"/> during image-space training (for example cascaded image priors such as
+    /// Stable Cascade Stage C). Models whose denoiser operates on a different modality than their conditioning
+    /// image VAE (such as 3D point-cloud or implicit models) leave this false so image-space training fails
+    /// explicitly instead of training on tiled image latents.
+    /// </summary>
+    private protected virtual bool AllowsImageLatentChannelAdaptation => false;
+
+    /// <summary>
+    /// Validates or adapts an image-VAE latent whose channel depth differs from <see cref="LatentChannels"/>.
+    /// </summary>
+    private Tensor<T> MatchLatentChannels(Tensor<T> encoded)
+    {
+        int target = LatentChannels;
+        if (target <= 0 || (encoded.Rank != 3 && encoded.Rank != 4))
+            return encoded;
+
+        int channelAxis = encoded.Rank - 3;
+        int current = encoded.Shape[channelAxis];
+        if (current == target || current <= 0)
+            return encoded;
+
+        if (!AllowsImageLatentChannelAdaptation)
+        {
+            throw new ArgumentException(
+                $"{GetType().Name} denoises {target}-channel samples, but its VAE produces {current}-channel image latents. "
+                + $"Set {nameof(TrainingSampleSpace)} to {nameof(DiffusionTrainingSampleSpace.Latent)} and pass native {target}-channel samples.",
+                "input");
+        }
+
+        int repeats = (target + current - 1) / current;
+        Tensor<T> expanded = encoded;
+        if (repeats > 1)
+        {
+            var tileFactors = new int[encoded.Rank];
+            for (int i = 0; i < tileFactors.Length; i++) tileFactors[i] = 1;
+            tileFactors[channelAxis] = repeats;
+            expanded = Engine.TensorTile(encoded, tileFactors);
+        }
+
+        if (expanded.Shape[channelAxis] == target)
+            return expanded;
+
+        var starts = new int[expanded.Rank];
+        var lengths = (int[])expanded._shape.Clone();
+        lengths[channelAxis] = target;
+        return Engine.TensorSlice(expanded, starts, lengths);
     }
 
     private static void RequireChannels(Tensor<T> sample, int channels, string what, string source, string remedy)
@@ -530,6 +583,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
 
@@ -639,6 +693,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Denoising loop (starting from startStep)
         foreach (var timestep in timesteps.Skip(startIndex))
         {
+            BuildCancellation.ThrowIfRequested();
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
 
@@ -769,6 +824,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var timesteps = Scheduler.Timesteps;
         for (int step = 0; step < timesteps.Length; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             int timestep = timesteps[step];
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
@@ -847,6 +903,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput => negativeEmbedding != null
                 ? ApplyGuidance(
                     predictNoise(modelInput, timestep, negativeEmbedding),
@@ -918,6 +975,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     // True when none of the int-timestep prediction hooks is overridden below LatentDiffusionModelBase: an
     // override can change what the model predicts, and the tensor path would silently bypass it.
+    internal bool TrainsNoisePredictorOnly => UsesBaseNoisePrediction(GetType());
+
     private static bool UsesBaseNoisePrediction(Type type) => BaseNoisePredictionByType.GetOrAdd(type, t =>
     {
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance
@@ -1041,8 +1100,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             {
                 shape[0],
                 LatentChannels,
-                shape[2] / VAE.DownsampleFactor,
-                shape[3] / VAE.DownsampleFactor
+                Math.Max(1, shape[2] / VAE.DownsampleFactor),
+                Math.Max(1, shape[3] / VAE.DownsampleFactor)
             }, false);
         }
         return (new[] { 1, LatentChannels, 64, 64 }, false);

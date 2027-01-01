@@ -1,7 +1,12 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.AnomalyDetection.Linear;
@@ -185,7 +190,7 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
         // Solve the one-class dual exactly as LIBSVM (and so scikit-learn's OneClassSVM) does. The solver works
         // in LIBSVM's scale (0 <= alpha_i <= 1, sum(alpha) = nu*n); dividing alpha and rho by nu*n gives the
         // dual of Scholkopf et al. (0 <= alpha_i <= 1/(nu*n), sum(alpha) = 1).
-        double[] kernel = ComputeKernelMatrix(X, X, effectiveGamma).Contiguous().Cast<double>().ToArray();
+        double[] kernel = ComputeSymmetricRbfKernelArray(X, effectiveGamma);
         var (alphaScaled, rhoScaled) = OneClassSvmDualSolver.Solve(
             kernel, n, _nu, _tolerance, (long)_maxIterations * n);
         double scale = _nu * n;
@@ -203,12 +208,29 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
         }
 
         var svIndices = svIndexList.ToArray();
+        var svAlphas = svAlphaList.ToArray();
         _supportVectors = AnomalyTensorOps.SelectRows(AnomalyTensorOps.ToTensor(X), svIndices).ToMatrix();
-        _alphas = new Tensor<double>(svAlphaList.ToArray(), new[] { svIndices.Length }).Cast<T>().ToVector();
-        _rho = NumOps.FromDouble(rhoScaled / scale);
+        _alphas = new Tensor<double>(svAlphas, new[] { svIndices.Length }).Cast<T>().ToVector();
+        double rhoDouble = rhoScaled / scale;
+        _rho = NumOps.FromDouble(rhoDouble);
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X, effectiveGamma);
+        // Reuse the already-computed training kernel matrix to compute training scores without
+        // recomputing exp(-gamma * ||x_i - x_j||^2) or allocating intermediate tensors.
+        var scoreArr = new double[n];
+        int svCount = svIndices.Length;
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * n;
+            double sum = 0.0;
+            for (int s = 0; s < svCount; s++)
+            {
+                sum += svAlphas[s] * kernel[rowOff + svIndices[s]];
+            }
+            scoreArr[i] = rhoDouble - sum;
+        }
+        var trainingScores = typeof(T) == typeof(double)
+            ? new Vector<T>(Unsafe.As<double[], T[]>(ref scoreArr))
+            : new Tensor<double>(scoreArr, new[] { n }).Cast<T>().ToVector();
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
@@ -260,6 +282,87 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
                 AnomalyTensorOps.PairwiseSquaredDistances(block, support), negGamma)), alphaColumn),
                 new[] { block.Shape[0] }));
         return engine.TensorNegate(engine.TensorSubtractScalar(decision, _rho)).ToVector();
+    }
+
+    // Computes the symmetric n x n RBF kernel matrix directly into a double[] on CPU,
+    // exploiting symmetry (K[i,j] == K[j,i]) and unit diagonal (K[i,i] == 1.0).
+    private double[] ComputeSymmetricRbfKernelArray(Matrix<T> X, double gamma)
+    {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = X.Rows;
+            int d = X.Columns;
+            var kernel = new double[n * n];
+            double negGamma = -gamma;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double px = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(X.AsSpan()));
+                int vecWidth = System.Numerics.Vector.IsHardwareAccelerated ? System.Numerics.Vector<double>.Count : 0;
+                for (int i = 0; i < n; i++)
+                {
+                    int rowI = i * n;
+                    int xOffI = i * d;
+                    kernel[rowI + i] = 1.0;
+                    for (int j = 0; j < i; j++)
+                    {
+                        int xOffJ = j * d;
+                        double sumSq = 0.0;
+                        int f = 0;
+                        if (vecWidth > 0 && d >= vecWidth)
+                        {
+                            var acc = System.Numerics.Vector<double>.Zero;
+                            for (; f <= d - vecWidth; f += vecWidth)
+                            {
+                                var vi = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref px, xOffI + f)));
+                                var vj = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref px, xOffJ + f)));
+                                var diff = vi - vj;
+                                acc += diff * diff;
+                            }
+                            sumSq = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+                        }
+                        for (; f < d; f++)
+                        {
+                            double diff = Unsafe.Add(ref px, xOffI + f) - Unsafe.Add(ref px, xOffJ + f);
+                            sumSq += diff * diff;
+                        }
+                        double kVal = Math.Exp(negGamma * sumSq);
+                        kernel[rowI + j] = kVal;
+                        kernel[j * n + i] = kVal;
+                    }
+                }
+            }
+            else
+            {
+                ref float px = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(X.AsSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowI = i * n;
+                    int xOffI = i * d;
+                    kernel[rowI + i] = 1.0;
+                    for (int j = 0; j < i; j++)
+                    {
+                        int xOffJ = j * d;
+                        double sumSq = 0.0;
+                        for (int f = 0; f < d; f++)
+                        {
+                            double diff = Unsafe.Add(ref px, xOffI + f) - Unsafe.Add(ref px, xOffJ + f);
+                            sumSq += diff * diff;
+                        }
+                        double kVal = Math.Exp(negGamma * sumSq);
+                        kernel[rowI + j] = kVal;
+                        kernel[j * n + i] = kVal;
+                    }
+                }
+            }
+
+            return kernel;
+        }
+
+        return ComputeKernelMatrix(X, X, gamma).Contiguous().Cast<double>().ToArray();
     }
 
     // RBF kernel exp(-gamma * ||x1_i - x2_j||^2) between the rows of X1 and X2.

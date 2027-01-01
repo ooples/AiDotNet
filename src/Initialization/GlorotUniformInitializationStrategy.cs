@@ -29,9 +29,7 @@ public class GlorotUniformInitializationStrategy<T> : InitializationStrategyBase
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
     {
         double limit = Math.Sqrt(6.0 / (inputSize + outputSize));
-        var span = weights.AsWritableSpan();
-        var rng = Random;
-        ConversionsHelper.FillFromSamples(span, () => (rng.NextDouble() * 2.0 - 1.0) * limit);
+        FillUniformSymmetric(weights.AsWritableSpan(), limit);
     }
 
     /// <inheritdoc />

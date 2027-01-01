@@ -105,9 +105,9 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </para>
     /// </remarks>
     public M5ModelTree(M5ModelTreeOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options)
+        : base(options ??= new M5ModelTreeOptions())
     {
-        _options = options ?? new M5ModelTreeOptions();
+        _options = options;
         _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
     }
 

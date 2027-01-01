@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -452,6 +453,7 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
 
         for (int step = 0; step <= _hyperparameterOptimizationSteps; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             var factor = FactorOf(theta);
             T noise = NoiseOf(theta);
             var lower = CombinedFactor(factor, noise, out _);

@@ -133,7 +133,26 @@ public class MeanSquaredErrorLoss<T> : LossFunctionBase<T>
         {
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecSize = System.Numerics.Vector<double>.Count;
+                int limit = n - vecSize;
+                var vSum = System.Numerics.Vector<double>.Zero;
+                for (; i <= limit; i += vecSize)
+                {
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref yRef, i)));
+                    var vd = vp - vy;
+                    vSum += vd * vd;
+                }
+
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+            }
+
+            for (; i < n; i++)
             {
                 double d = Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i);
                 sum += d * d;
@@ -146,7 +165,31 @@ public class MeanSquaredErrorLoss<T> : LossFunctionBase<T>
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecSize = System.Numerics.Vector<float>.Count;
+                int limit = n - vecSize;
+                var vSumLo = System.Numerics.Vector<double>.Zero;
+                var vSumHi = System.Numerics.Vector<double>.Zero;
+                for (; i <= limit; i += vecSize)
+                {
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref yRef, i)));
+                    System.Numerics.Vector.Widen(vp, out var vpLo, out var vpHi);
+                    System.Numerics.Vector.Widen(vy, out var vyLo, out var vyHi);
+                    var vdLo = vpLo - vyLo;
+                    var vdHi = vpHi - vyHi;
+                    vSumLo += vdLo * vdLo;
+                    vSumHi += vdHi * vdHi;
+                }
+
+                sum = System.Numerics.Vector.Dot(vSumLo + vSumHi, System.Numerics.Vector<double>.One);
+            }
+
+            for (; i < n; i++)
             {
                 double d = (double)Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i);
                 sum += d * d;

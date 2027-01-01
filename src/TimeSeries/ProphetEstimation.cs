@@ -38,7 +38,8 @@ internal static class ProphetEstimation
                 for (int p = 0; p < right.Length; p++) right[p] += ProphetPosterior.Dot(normal[p], q, 0);
             }
 
-            double[] target = Solve(posterior, normal, right, q, noise * noise);
+            double[] target = Solve(posterior, normal, right, q, noise * noise, cancellation);
+            if (cancellation.IsCancellationRequested || AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) break;
             double density = posterior.LogDensity(q, squares, noise);
             double[] next = target;
             double nextSquares = posterior.SquaredError(next);
@@ -71,7 +72,7 @@ internal static class ProphetEstimation
     /// Minimises |J z - J q - r|²/2 + v·(Σ ridge·z²/2 + Σ|changes|/tau), v the squared noise, from the coefficients
     /// <paramref name="q"/>.
     /// </summary>
-    private static double[] Solve(ProphetPosterior posterior, double[][] normal, double[] right, double[] q, double variance)
+    private static double[] Solve(ProphetPosterior posterior, double[][] normal, double[] right, double[] q, double variance, CancellationToken cancellation)
     {
         int count = q.Length;
         double limit = variance / posterior.LaplaceScale;
@@ -85,6 +86,11 @@ internal static class ProphetEstimation
         double[] z = (double[])q.Clone();
         var sign = new int[count];
         var active = new bool[count];
+        var indexBuf = new int[count];
+        var scaleBuf = new double[count];
+        var restBuf = new double[count];
+        var solutionBuf = new double[count];
+        var factorFlat = new double[count * count];
         for (int p = 0; p < count; p++)
         {
             sign[p] = posterior.IsChange(p) ? Math.Sign(z[p]) : 0;
@@ -94,27 +100,28 @@ internal static class ProphetEstimation
         // Every change of the active set lowers the objective, so the search ends; the bound is for rounding.
         for (int round = 0; round < 20 * count + 100; round++)
         {
-            double[] target = SolveActive(system, right, active, sign, limit);
+            if (cancellation.IsCancellationRequested || AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) return q;
+            SolveActive(system, right, active, sign, limit, indexBuf, scaleBuf, restBuf, factorFlat, solutionBuf);
             int first = -1;
             double share = 1.0;
             for (int p = 0; p < count; p++)
             {
                 // A change of rate that would pass zero stops there.
-                if (!active[p] || sign[p] == 0 || target[p] * sign[p] >= 0.0) continue;
-                double reach = z[p] / (z[p] - target[p]);
+                if (!active[p] || sign[p] == 0 || solutionBuf[p] * sign[p] >= 0.0) continue;
+                double reach = z[p] / (z[p] - solutionBuf[p]);
                 if (reach < share || first < 0) (first, share) = (p, reach);
             }
 
             if (first >= 0)
             {
-                for (int p = 0; p < count; p++) if (active[p]) z[p] += share * (target[p] - z[p]);
+                for (int p = 0; p < count; p++) if (active[p]) z[p] += share * (solutionBuf[p] - z[p]);
                 z[first] = 0.0;
                 sign[first] = 0;
                 active[first] = false;
                 continue;
             }
 
-            z = target;
+            Array.Copy(solutionBuf, z, count);
             int worst = -1;
             double strongest = limit * (1.0 + 1e-9), direction = 0.0;
             for (int p = ProphetPosterior.FirstChange; p < posterior.FirstFeature; p++)
@@ -133,11 +140,16 @@ internal static class ProphetEstimation
     }
 
     // The coefficients of the active set that solve system·z = right - limit·sign; the others are zero.
-    private static double[] SolveActive(double[][] system, double[] right, bool[] active, int[] sign, double limit)
+    private static void SolveActive(
+        double[][] system, double[] right, bool[] active, int[] sign, double limit,
+        int[] index, double[] scale, double[] rest, double[] factorFlat, double[] solution)
     {
-        int[] index = Enumerable.Range(0, active.Length).Where(p => active[p]).ToArray();
-        int n = index.Length;
-        var scale = new double[n];
+        int n = 0;
+        for (int p = 0; p < active.Length; p++)
+        {
+            if (active[p]) index[n++] = p;
+        }
+
         // Columns brought to length 1, with the diagonal raised a hair: two equal columns then share their coefficient
         // instead of dividing by zero. The refinement below takes the effect of the raise out where it matters.
         for (int a = 0; a < n; a++)
@@ -146,38 +158,45 @@ internal static class ProphetEstimation
             scale[a] = diagonal > 0.0 ? 1.0 / Math.Sqrt(diagonal) : 0.0;
         }
 
-        var factor = new double[n][];
         for (int a = 0; a < n; a++)
         {
-            double[] row = factor[a] = new double[a + 1];
+            int rowA = a * n;
+            double[] sysRowA = system[index[a]];
+            double scaleA = scale[a];
             for (int b = 0; b <= a; b++)
             {
-                double value = a == b ? 1.0 + 1e-13 : system[index[a]][index[b]] * scale[a] * scale[b];
-                for (int c = 0; c < b; c++) value -= row[c] * factor[b][c];
-                row[b] = a == b ? Math.Sqrt(Math.Max(value, 1e-14)) : value / factor[b][b];
+                int rowB = b * n;
+                double value = a == b ? 1.0 + 1e-13 : sysRowA[index[b]] * scaleA * scale[b];
+                for (int c = 0; c < b; c++) value -= factorFlat[rowA + c] * factorFlat[rowB + c];
+                factorFlat[rowA + b] = a == b ? Math.Sqrt(Math.Max(value, 1e-14)) : value / factorFlat[rowB + b];
             }
         }
 
-        var solution = new double[active.Length];
-        var rest = new double[n];
+        Array.Clear(solution, 0, active.Length);
         for (int pass = 0; pass < 3; pass++)
         {
-            for (int a = 0; a < n; a++) rest[a] = scale[a] * (right[index[a]] - limit * sign[index[a]] - ProphetPosterior.Dot(system[index[a]], solution, 0));
             for (int a = 0; a < n; a++)
             {
-                for (int c = 0; c < a; c++) rest[a] -= factor[a][c] * rest[c];
-                rest[a] /= factor[a][a];
+                int idxA = index[a];
+                rest[a] = scale[a] * (right[idxA] - limit * sign[idxA] - ProphetPosterior.Dot(system[idxA], solution, 0));
+            }
+            for (int a = 0; a < n; a++)
+            {
+                int rowA = a * n;
+                double rVal = rest[a];
+                for (int c = 0; c < a; c++) rVal -= factorFlat[rowA + c] * rest[c];
+                rest[a] = rVal / factorFlat[rowA + a];
             }
 
             for (int a = n - 1; a >= 0; a--)
             {
-                rest[a] /= factor[a][a];
-                for (int c = 0; c < a; c++) rest[c] -= factor[a][c] * rest[a];
+                int rowA = a * n;
+                double rVal = rest[a] / factorFlat[rowA + a];
+                rest[a] = rVal;
+                for (int c = 0; c < a; c++) rest[c] -= factorFlat[rowA + c] * rVal;
             }
 
             for (int a = 0; a < n; a++) solution[index[a]] += scale[a] * rest[a];
         }
-
-        return solution;
     }
 }

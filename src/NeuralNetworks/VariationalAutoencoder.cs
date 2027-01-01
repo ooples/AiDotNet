@@ -520,7 +520,10 @@ public partial class VariationalAutoencoder<T> : VectorModelLayoutBase<T>, IAuxi
             var kl = Engine.TensorMultiplyScalar(
                 Engine.ReduceSum(perElement, allAxes, keepDims: false),
                 NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(0.5 / batch)));
-            _pendingKlLoss = kl;
+            if (IsTrainingMode && !InferenceMode.IsActive)
+            {
+                _pendingKlLoss = kl;
+            }
         }
         RememberLatent();
         return output;

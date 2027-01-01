@@ -142,15 +142,22 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// </summary>
     public bool UseAMSGrad => _options.UseAMSGrad;
 
+    // The float kernels compute 1 - beta after conversion. A valid coefficient sufficiently
+    // close to one can round to one, losing the entire gradient and the bias denominator.
+    private bool RequiresSeparateBetaComplements => typeof(T) == typeof(float)
+        && ((float)_options.Beta1 == 1f || (float)_options.Beta2 == 1f);
+
     /// <inheritdoc/>
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
     {
         config = default;
-        if (_options.UseAdaptiveLearningRate) return false;
-        // A masked run cannot be expressed here: the config below carries decay as a single float, so
-        // the compiled kernel would decay every parameter including the ones the mask exempts. Decline
-        // rather than diverge from the eager path.
-        if (_options.WeightDecayMask is not null || _options.LearningRateMask is not null) return false;
+        if (_options.UseAdaptiveLearningRate || RequiresSeparateBetaComplements) return false;
+        // A masked run with element-wise variation inside a tensor cannot be expressed by per-tensor parameter groups,
+        // so decline it rather than diverge from the eager path. Tensor-uniform masks (one constant multiplier per
+        // tensor, such as SAM 2's layer-wise decay and bias/LayerNorm exemptions) map onto FusedParameterGroups.
+        if ((_options.WeightDecayMask is not null || _options.LearningRateMask is not null)
+            && !TryGetTensorUniformMasks(out _, out _))
+            return false;
         // The eager tape step clips before the update. The compiled plan can reproduce a global-norm
         // clip (carried below) but not a per-element value clip, so a value-clipped run stays eager.
         bool clips = GradientOptions.EnableGradientClipping;
@@ -394,15 +401,23 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
         T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
         T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _tapeStep));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _tapeStep));
+        double correction1 = 1 - Math.Pow(_options.Beta1, _tapeStep);
+        double correction2 = 1 - Math.Pow(_options.Beta2, _tapeStep);
+        T biasCorrection1 = NumOps.FromDouble(correction1);
+        T biasCorrection2 = NumOps.FromDouble(correction2);
+        // SIMD accumulates with the stored float betas, including their float complements.
+        // Correct those same moments, retaining double precision for the subtraction near one.
+        bool separateComplements = RequiresSeparateBetaComplements;
+        bool floatKernel = typeof(T) == typeof(float) && !separateComplements;
+        double hostCorrection1 = floatKernel ? 1 - Math.Pow((float)_options.Beta1, _tapeStep) : correction1;
+        double hostCorrection2 = floatKernel ? 1 - Math.Pow((float)_options.Beta2, _tapeStep) : correction2;
         T weightDecay = NumOps.FromDouble(_options.WeightDecay);
 
         // GPU-RESIDENT ADAMW: see AdamOptimizer.Step for the rationale — run the
         // update on the GPU (GpuOptimizer.TryAdamWStep -> backend.AdamWUpdate, decoupled weight decay) so grads
         // never download. Moments are GPU-resident; falls back to the tensor-op path per-param otherwise.
         AiDotNet.Tensors.Engines.DirectGpuTensorEngine? gpuEngine =
-            typeof(T) == typeof(float) && !_options.UseAMSGrad
+            floatKernel && !_options.UseAMSGrad
                 ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine
                 : null;
         IDirectGpuBackend? gpuBackend = gpuEngine?.GetBackend();
@@ -574,11 +589,25 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             // Host fast path: one fused pass per parameter (m, v and the decayed parameter updated in place),
             // chunked across the pool. Per-tensor uniform masks (e.g. 0 on embeddings/LayerNorm/biases, 1 on 2D weights)
             // fold directly into effectiveLr and effectiveWeightDecay.
-            if (uniformParameterMasks && !_options.UseAMSGrad
-                && TryFusedHostAdamWStep(param, grad, m, v, effectiveLr, effectiveWeightDecay,
-                    1.0 - Math.Pow(_options.Beta1, _tapeStep), 1.0 - Math.Pow(_options.Beta2, _tapeStep)))
+            if (uniformParameterMasks && !separateComplements)
             {
-                return;
+                if (!_options.UseAMSGrad
+                    && TryFusedHostAdamWStep(param, grad, m, v, effectiveLr, effectiveWeightDecay, hostCorrection1, hostCorrection2))
+                {
+                    return;
+                }
+                if (_options.UseAMSGrad)
+                {
+                    if (!_tapeVMax.TryGetValue(param, out var vMaxFast))
+                    {
+                        vMaxFast = new Tensor<T>(param._shape);
+                        _tapeVMax[param] = vMaxFast;
+                    }
+                    if (TryFusedHostAdamWAMSGradStep(param, grad, m, v, vMaxFast, effectiveLr, effectiveWeightDecay, correction1, correction2))
+                    {
+                        return;
+                    }
+                }
             }
 
             // m = beta1 * m + (1 - beta1) * grad
@@ -694,6 +723,153 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         return true;
     }
 
+    /// <summary>
+    /// Zero-allocation, single-pass SIMD host AdamW + AMSGrad update for contiguous
+    /// <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostAdamWAMSGradStep(
+        Tensor<T> param, Tensor<T> grad, Tensor<T> m, Tensor<T> v, Tensor<T> vMax,
+        double lr, double effectiveWeightDecay, double bc1, double bc2)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != m.Length
+            || param.Length != v.Length || param.Length != vMax.Length
+            || !param.IsContiguous || !grad.IsContiguous || !m.IsContiguous || !v.IsContiguous || !vMax.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        double b1 = _options.Beta1;
+        double b2 = _options.Beta2;
+        double oneMinusB1 = 1.0 - b1;
+        double oneMinusB2 = 1.0 - b2;
+        double eps = _options.Epsilon;
+        double invBc1 = 1.0 / bc1;
+        double invBc2 = 1.0 / bc2;
+        double stepSize = lr * invBc1;
+        double decayFactor = 1.0 - lr * effectiveWeightDecay;
+
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var vA = ((Tensor<float>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            var vmA = ((Tensor<float>)(object)vMax).GetCpuBackingForContiguousWrite(out int vmO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(vA, vO, length) || !CoversHostRange(vmA, vmO, length)
+                || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float fb1 = (float)b1, fb2 = (float)b2;
+            float f1mb1 = (float)oneMinusB1, f1mb2 = (float)oneMinusB2;
+            float fInvBc2 = (float)invBc2, fStepSize = (float)stepSize;
+            float feps = (float)eps, fDecay = (float)decayFactor;
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vB1 = new System.Numerics.Vector<float>(fb1);
+                var v1mB1 = new System.Numerics.Vector<float>(f1mb1);
+                var vB2 = new System.Numerics.Vector<float>(fb2);
+                var v1mB2 = new System.Numerics.Vector<float>(f1mb2);
+                var vInvBc2 = new System.Numerics.Vector<float>(fInvBc2);
+                var vStepSize = new System.Numerics.Vector<float>(fStepSize);
+                var vEps = new System.Numerics.Vector<float>(feps);
+                var vDecay = new System.Numerics.Vector<float>(fDecay);
+                for (; i <= limit; i += vecLen)
+                {
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vm = vB1 * new System.Numerics.Vector<float>(mA, mO + i) + v1mB1 * vg;
+                    var vv = vB2 * new System.Numerics.Vector<float>(vA, vO + i) + v1mB2 * (vg * vg);
+                    vm.CopyTo(mA, mO + i);
+                    vv.CopyTo(vA, vO + i);
+                    var vvMax = System.Numerics.Vector.Max(new System.Numerics.Vector<float>(vmA, vmO + i), vv);
+                    vvMax.CopyTo(vmA, vmO + i);
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vDenom = System.Numerics.Vector.SquareRoot(vvMax * vInvBc2) + vEps;
+                    (vp * vDecay - (vStepSize * vm) / vDenom).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float mNew = fb1 * mA[mO + i] + f1mb1 * g;
+                float vNew = fb2 * vA[vO + i] + f1mb2 * g * g;
+                mA[mO + i] = mNew;
+                vA[vO + i] = vNew;
+                float vMaxPrev = vmA[vmO + i];
+                float vMaxNew = vNew > vMaxPrev ? vNew : vMaxPrev;
+                vmA[vmO + i] = vMaxNew;
+                pA[pO + i] = pA[pO + i] * fDecay - (fStepSize * mNew) / ((float)Math.Sqrt(vMaxNew * fInvBc2) + feps);
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var vA = ((Tensor<double>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            var vmA = ((Tensor<double>)(object)vMax).GetCpuBackingForContiguousWrite(out int vmO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(vA, vO, length) || !CoversHostRange(vmA, vmO, length)
+                || !CoversHostRange(gA, gO, length))
+                return false;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vB1 = new System.Numerics.Vector<double>(b1);
+                var v1mB1 = new System.Numerics.Vector<double>(oneMinusB1);
+                var vB2 = new System.Numerics.Vector<double>(b2);
+                var v1mB2 = new System.Numerics.Vector<double>(oneMinusB2);
+                var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
+                var vStepSize = new System.Numerics.Vector<double>(stepSize);
+                var vEps = new System.Numerics.Vector<double>(eps);
+                var vDecay = new System.Numerics.Vector<double>(decayFactor);
+                for (; i <= limit; i += vecLen)
+                {
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vm = vB1 * new System.Numerics.Vector<double>(mA, mO + i) + v1mB1 * vg;
+                    var vv = vB2 * new System.Numerics.Vector<double>(vA, vO + i) + v1mB2 * (vg * vg);
+                    vm.CopyTo(mA, mO + i);
+                    vv.CopyTo(vA, vO + i);
+                    var vvMax = System.Numerics.Vector.Max(new System.Numerics.Vector<double>(vmA, vmO + i), vv);
+                    vvMax.CopyTo(vmA, vmO + i);
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vDenom = System.Numerics.Vector.SquareRoot(vvMax * vInvBc2) + vEps;
+                    (vp * vDecay - (vStepSize * vm) / vDenom).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double mNew = b1 * mA[mO + i] + oneMinusB1 * g;
+                double vNew = b2 * vA[vO + i] + oneMinusB2 * g * g;
+                mA[mO + i] = mNew;
+                vA[vO + i] = vNew;
+                double vMaxPrev = vmA[vmO + i];
+                double vMaxNew = vNew > vMaxPrev ? vNew : vMaxPrev;
+                vmA[vmO + i] = vMaxNew;
+                pA[pO + i] = pA[pO + i] * decayFactor - (stepSize * mNew) / (Math.Sqrt(vMaxNew * invBc2) + eps);
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        m.IncrementVersion();
+        v.IncrementVersion();
+        vMax.IncrementVersion();
+        return true;
+    }
+
     private static bool TryAllFiniteInUnitInterval(Vector<T> mask)
     {
         if (mask.Length == 0) return true;
@@ -760,6 +936,131 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// <summary>
     /// Validates the mutable mask at the point of use and returns it when configured.
     /// </summary>
+    /// <summary>
+    /// Whether this optimizer carries tensor-uniform learning-rate or weight-decay masks that map onto
+    /// <see cref="Training.FusedParameterGroups"/>.
+    /// </summary>
+    internal bool HasTensorUniformMasks =>
+        (_options.WeightDecayMask is not null || _options.LearningRateMask is not null)
+        && TryGetTensorUniformMasks(out _, out _);
+
+    /// <summary>
+    /// Value-sensitive signature for the current mask configuration so compiled and distributed parameter-group caches
+    /// notice in-place mask value mutations as well as mask reference changes.
+    /// </summary>
+    internal int MaskPolicySignature
+    {
+        get
+        {
+            unchecked
+            {
+                int hash = 17;
+                if (!TryGetTensorUniformMasks(out var rates, out var decays))
+                    return 0;
+
+                var maskParameters = _options.MaskParameters;
+                if (maskParameters is null)
+                    return 0;
+
+                hash = (hash * 397) ^ maskParameters.Count;
+                hash = (hash * 397) ^ (rates is not null ? 1 : 0);
+                hash = (hash * 397) ^ (decays is not null ? 2 : 0);
+                for (int i = 0; i < maskParameters.Count; i++)
+                {
+                    var tensor = maskParameters[i];
+                    hash = (hash * 397) ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tensor);
+                    if (rates is not null && rates.TryGetValue(tensor, out double rate))
+                        hash = (hash * 397) ^ BitConverter.DoubleToInt64Bits(rate).GetHashCode();
+                    if (decays is not null && decays.TryGetValue(tensor, out double decay))
+                        hash = (hash * 397) ^ BitConverter.DoubleToInt64Bits(decay).GetHashCode();
+                }
+
+                return hash == 0 ? 1 : hash;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extracts per-tensor rate and decay multipliers when <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.WeightDecayMask"/>
+    /// and/or <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.LearningRateMask"/> are constant within each tensor in
+    /// <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.MaskParameters"/>.
+    /// </summary>
+    internal bool TryGetTensorUniformMasks(
+        out Dictionary<Tensor<T>, double>? rateFactors,
+        out Dictionary<Tensor<T>, double>? decayFactors)
+    {
+        rateFactors = null;
+        decayFactors = null;
+
+        var decayMask = _options.WeightDecayMask;
+        var rateMask = _options.LearningRateMask;
+        if (decayMask is null && rateMask is null)
+            return true;
+
+        if (_options.MaskParameters is not { Count: > 0 } maskParameters)
+            return false;
+
+        int totalLength = 0;
+        for (int i = 0; i < maskParameters.Count; i++)
+            totalLength = checked(totalLength + maskParameters[i].Length);
+
+        if ((decayMask is not null && decayMask.Length != totalLength)
+            || (rateMask is not null && rateMask.Length != totalLength))
+            return false;
+
+        var comparer = Helpers.TensorReferenceComparer<Tensor<T>>.Instance;
+        var rates = rateMask is not null ? new Dictionary<Tensor<T>, double>(maskParameters.Count, comparer) : null;
+        var decays = decayMask is not null ? new Dictionary<Tensor<T>, double>(maskParameters.Count, comparer) : null;
+        ReadOnlySpan<T> rateSpan = rateMask is not null ? rateMask.AsSpan() : default;
+        ReadOnlySpan<T> decaySpan = decayMask is not null ? decayMask.AsSpan() : default;
+
+        int offset = 0;
+        for (int i = 0; i < maskParameters.Count; i++)
+        {
+            var tensor = maskParameters[i];
+            int count = tensor.Length;
+            if (count <= 0)
+                continue;
+
+            if (rates is not null)
+            {
+                if (!TryReadUniformMaskValue(rateSpan.Slice(offset, count), maxAllowed: double.PositiveInfinity, out double rateValue))
+                    return false;
+                rates[tensor] = rateValue;
+            }
+
+            if (decays is not null)
+            {
+                if (!TryReadUniformMaskValue(decaySpan.Slice(offset, count), maxAllowed: 1.0, out double decayValue))
+                    return false;
+                decays[tensor] = decayValue;
+            }
+
+            offset += count;
+        }
+
+        rateFactors = rates;
+        decayFactors = decays;
+        return true;
+    }
+
+    private bool TryReadUniformMaskValue(ReadOnlySpan<T> slice, double maxAllowed, out double value)
+    {
+        T first = slice[0];
+        value = NumOps.ToDouble(first);
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0 || value > maxAllowed)
+            return false;
+
+        var eq = EqualityComparer<T>.Default;
+        for (int j = 1; j < slice.Length; j++)
+        {
+            if (!eq.Equals(slice[j], first))
+                return false;
+        }
+
+        return true;
+    }
+
     private Vector<T>? GetValidatedWeightDecayMask(int expectedLength)
     {
         var mask = _options.WeightDecayMask;

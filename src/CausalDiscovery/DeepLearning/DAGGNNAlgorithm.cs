@@ -90,6 +90,7 @@ public class DAGGNNAlgorithm<T> : DeepCausalBase<T>
 
         for (int epoch = 0; epoch < MaxEpochs; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             (Zs, Zt) = EmbeddingStep(Zs, Zt, dataGrad, offDiagonal, alpha, rho, d);
 
             // Apply only a BOUNDED acyclicity penalty in the second half of training (warm-up; see the rho

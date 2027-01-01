@@ -1334,21 +1334,6 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
         }
     }
 
-    /// <summary>
-    /// The persistent tensors the components leave out of their parameter vectors, in the order of the vector.
-    /// </summary>
-    internal IEnumerable<Tensor<T>> NonParameterBuffers()
-        => OrderedEntries().SelectMany(entry => ComponentsBehind(entry.Source)).OfType<INonParameterBufferSource<T>>()
-            .SelectMany(source => source.NonParameterBuffers());
-
-    // The components behind a generated adapter, or the source itself.
-    private static IEnumerable<object?> ComponentsBehind(IParameterSource<T>? source) => source switch
-    {
-        ComponentAccessorParameterSource<T> accessor => new object?[] { accessor.Current },
-        ComponentCollectionParameterSource<T> collection => collection.Current,
-        _ => new object?[] { source },
-    };
-
     private static IEnumerable<ParameterChunk<T>> CollectionChunks(List<IParameterSource<T>> members)
     {
         for (int index = 0; index < members.Count; index++)

@@ -224,6 +224,9 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         var allRows = new int[n];
         for (int i = 0; i < n; i++) allRows[i] = i;
         int sampleSize = Options.Subsample < 1.0 ? Math.Max(1, (int)(n * Options.Subsample)) : n;
+        int[]? samplePool = sampleSize < n ? new int[n] : null;
+        int[]? sampleBuffer = sampleSize < n ? new int[sampleSize] : null;
+        double[]? multiclassProb = outputs > 1 ? new double[numClasses] : null;
 
         double learningRate = Options.LearningRate;
         var gradient = new double[outputs][];
@@ -245,13 +248,15 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             {
                 BinaryGradient(indicator[1], score[0], gradient[0], hessian[0], exponential);
             }
-            else
+            else if (multiclassProb is not null)
             {
-                MulticlassGradient(indicator, score, gradient, hessian);
+                MulticlassGradient(indicator, score, gradient, hessian, multiclassProb);
             }
 
             // One row sample per stage, drawn without replacement and shared by the stage's trees.
-            int[] rows = sampleSize < n ? SampleRows(allRows, sampleSize) : allRows;
+            int[] rows = sampleSize < n && samplePool is not null && sampleBuffer is not null
+                ? SampleRows(allRows, sampleSize, samplePool, sampleBuffer)
+                : allRows;
 
             var stage = new DecisionTreeRegression<T>[outputs];
             for (int k = 0; k < outputs; k++)
@@ -272,9 +277,23 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             }
 
             // Scores move only after every tree of the stage is fitted, for all rows, sampled or not.
-            for (int k = 0; k < outputs; k++)
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
             {
-                AddScaled(DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(x)), learningRate, score[k]);
+                for (int k = 0; k < outputs; k++)
+                {
+                    stage[k].AddPredictionsFromColumns(columns, learningRate, score[k]);
+                }
+            }
+            else
+            {
+                for (int k = 0; k < outputs; k++)
+                {
+                    var preds = DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(x));
+                    for (int i = 0; i < n; i++)
+                    {
+                        score[k][i] += learningRate * preds[i];
+                    }
+                }
             }
 
             _stages.Add(stage);
@@ -345,11 +364,10 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     /// The negative gradient of the K-class deviance, <c>y_k - p_k</c>, and the denominator term
     /// <c>|r|(1 - |r|)</c> of Friedman's leaf estimate (2001, eq. 32).
     /// </summary>
-    private static void MulticlassGradient(double[][] indicator, double[][] score, double[][] gradient, double[][] hessian)
+    private static void MulticlassGradient(double[][] indicator, double[][] score, double[][] gradient, double[][] hessian, double[] probability)
     {
         int numClasses = score.Length;
         int n = score[0].Length;
-        var probability = new double[numClasses];
         for (int i = 0; i < n; i++)
         {
             Softmax(score, i, probability);
@@ -388,22 +406,21 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         for (int f = 0; f < importances.Length; f++) importances[f] += treeImportances[f];
     }
 
-    /// <summary>A sample of <paramref name="size"/> distinct rows (a partial Fisher-Yates shuffle of a copy).</summary>
-    private int[] SampleRows(int[] allRows, int size)
+    /// <summary>A sample of <paramref name="size"/> distinct rows (a partial Fisher-Yates shuffle into reusable buffers).</summary>
+    private int[] SampleRows(int[] allRows, int size, int[] pool, int[] sample)
     {
         if (_random is null)
         {
             throw new InvalidOperationException("Random number generator not initialized.");
         }
 
-        var pool = (int[])allRows.Clone();
+        Array.Copy(allRows, pool, allRows.Length);
         for (int i = 0; i < size; i++)
         {
             int j = i + _random.Next(pool.Length - i);
             (pool[i], pool[j]) = (pool[j], pool[i]);
         }
 
-        var sample = new int[size];
         Array.Copy(pool, sample, size);
         return sample;
     }
@@ -414,6 +431,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     }
 
     /// <summary>The raw score of every output for every row of <paramref name="input"/>.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
     private double[][] RawScores(Matrix<T> input)
     {
         int n = input.Rows;
@@ -425,11 +443,68 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             score[k].AsSpan().Fill(_initialScores[k]);
         }
 
-        foreach (var stage in _stages)
+        int cols = input.Columns;
+        if (NumFeatures > 0 && cols != NumFeatures)
         {
+            throw new ArgumentException(
+                $"Input feature count ({cols}) does not match expected NumFeatures ({NumFeatures}).",
+                nameof(input));
+        }
+
+        bool canUseFlat = typeof(T) == typeof(double) || typeof(T) == typeof(float);
+#if NET7_0_OR_GREATER
+        bool isDouble = typeof(T) == typeof(double);
+#else
+        bool isDouble = false;
+#endif
+        double[]? convertedRows = null;
+        if (canUseFlat && !isDouble && _stages.Count > 0)
+        {
+            convertedRows = new double[n * cols];
+            for (int i = 0; i < n; i++)
+            {
+                var src = input.GetRowReadOnlySpan(i);
+                int offset = i * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    convertedRows[offset + c] = NumOps.ToDouble(src[c]);
+                }
+            }
+        }
+
+        for (int s = 0; s < _stages.Count; s++)
+        {
+            var stage = _stages[s];
             for (int k = 0; k < stage.Length; k++)
             {
-                AddScaled(DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(input)), learningRate, score[k]);
+                var flat = canUseFlat ? stage[k].Flatten() : null;
+                if (flat is not null)
+                {
+                    var dest = score[k];
+                    for (int i = 0; i < n; i++)
+                    {
+                        ReadOnlySpan<double> rowSpan;
+#if NET7_0_OR_GREATER
+                        if (isDouble)
+                        {
+                            var src = input.GetRowReadOnlySpan(i);
+                            rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
+                        }
+                        else
+#endif
+                        {
+                            rowSpan = convertedRows.AsSpan(i * cols, cols);
+                        }
+
+                        dest[i] += learningRate * flat.PredictRow(rowSpan);
+                    }
+                }
+                else
+                {
+                    AddScaled(DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(input)), learningRate, score[k]);
+                }
             }
         }
 
@@ -476,17 +551,62 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        if (input.Rows == 0)
+        int n = input.Rows;
+        if (n == 0)
         {
             return new Vector<T>(0);
         }
 
         // Those versions gave a tie to the larger label.
         if (_leafResidualMeans.Count > 0) return PredictBinaryLabels(PredictProbabilities(input));
-        return ClassIndicesToLabels(ArgMaxRows(PredictProbabilities(input)));
+
+        int numClasses = Math.Max(1, NumClasses);
+        var result = new T[n];
+        if (numClasses == 1)
+        {
+            T label0 = ClassLabels[0];
+            for (int i = 0; i < n; i++) result[i] = label0;
+            return new Vector<T>(result);
+        }
+
+        double[][] score = RawScores(input);
+        if (score.Length == 1)
+        {
+            T label0 = ClassLabels[0];
+            T label1 = ClassLabels[1];
+            double[] s0 = score[0];
+            for (int i = 0; i < n; i++)
+            {
+                // p = 1/(1 + exp(-slope * s)) > 0.5 iff s > 0 (since slope > 0); tie goes to index 0 (ArgMaxRows).
+                result[i] = s0[i] > 0.0 ? label1 : label0;
+            }
+        }
+        else
+        {
+            int outputs = score.Length;
+            var labels = ClassLabels.ToArray();
+            for (int i = 0; i < n; i++)
+            {
+                int best = 0;
+                double bestScore = score[0][i];
+                for (int k = 1; k < outputs; k++)
+                {
+                    double s = score[k][i];
+                    if (s > bestScore)
+                    {
+                        bestScore = s;
+                        best = k;
+                    }
+                }
+                result[i] = labels[best];
+            }
+        }
+
+        return new Vector<T>(result);
     }
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Direct sigmoid/softmax into output matrix from double raw scores.")]
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
         if (ClassLabels is null)
@@ -501,48 +621,44 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         }
 
         int numClasses = Math.Max(1, NumClasses);
-        var probability = new double[numClasses][];
-        for (int c = 0; c < numClasses; c++) probability[c] = new double[n];
+        var result = new Matrix<T>(n, numClasses);
 
         if (numClasses == 1)
         {
             // A single class (or no data) was seen in training: it is predicted with certainty.
-            probability[0].AsSpan().Fill(1.0);
-        }
-        else
-        {
-            FillProbabilities(RawScores(input), probability);
+            T one = NumOps.One;
+            for (int i = 0; i < n; i++) result[i, 0] = one;
+            return result;
         }
 
-        var columns = new List<Vector<T>>(numClasses);
-        for (int c = 0; c < numClasses; c++) columns.Add(ToVector(probability[c]));
-        return StackColumns(columns);
-    }
-
-    private void FillProbabilities(double[][] score, double[][] probability)
-    {
-        int n = probability[0].Length;
+        double[][] score = RawScores(input);
         if (score.Length == 1)
         {
             // Column 0 is the smaller label, column 1 the larger. The exponential loss models half the log-odds.
             // Models saved by 0.236.1 and earlier were fitted with the deviance whatever the setting.
             double slope = Options.Loss == GradientBoostingLoss.Exponential && _leafResidualMeans.Count == 0 ? 2.0 : 1.0;
+            double[] s0 = score[0];
             for (int i = 0; i < n; i++)
             {
-                double p = 1.0 / (1.0 + Math.Exp(-slope * score[0][i]));
-                probability[1][i] = p;
-                probability[0][i] = 1.0 - p;
+                double p = 1.0 / (1.0 + Math.Exp(-slope * s0[i]));
+                result[i, 0] = NumOps.FromDouble(1.0 - p);
+                result[i, 1] = NumOps.FromDouble(p);
             }
-
-            return;
         }
-
-        var row = new double[score.Length];
-        for (int i = 0; i < n; i++)
+        else
         {
-            Softmax(score, i, row);
-            for (int k = 0; k < row.Length; k++) probability[k][i] = row[k];
+            var row = new double[score.Length];
+            for (int i = 0; i < n; i++)
+            {
+                Softmax(score, i, row);
+                for (int k = 0; k < row.Length; k++)
+                {
+                    result[i, k] = NumOps.FromDouble(row[k]);
+                }
+            }
         }
+
+        return result;
     }
 
     /// <inheritdoc/>

@@ -3,6 +3,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using Xunit;
 
@@ -40,8 +41,6 @@ public class Bucket14_SegmentationVisualizationTests : ConfigureMethodTestBase
         var loader = MakeCanaryLoader(features, labels);
         // This test verifies configuration transport, not optimization. A parameter-free,
         // self-supervised model keeps that contract isolated from architecture cloning.
-        var model = new PassThroughSelfSupervisedModel();
-
         var config = new SegmentationVisualizationConfig
         {
             Alpha = 0.25,               // deliberately not the 0.5 default
@@ -49,11 +48,11 @@ public class Bucket14_SegmentationVisualizationTests : ConfigureMethodTestBase
             ContourThickness = 7,
             MinDisplayConfidence = 0.9,
         };
+        var model = new PassThroughSelfSupervisedModel(new TestSegmentationOptions { Visualization = config });
 
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureDataLoader(loader)
-            .ConfigureSegmentationVisualization(config)
             .BuildAsync();
 
         Assert.NotNull(result.Options);
@@ -583,9 +582,21 @@ public class Bucket14_SegmentationVisualizationTests : ConfigureMethodTestBase
         return mask;
     }
 
-    private sealed class PassThroughSelfSupervisedModel :
-        IFullModel<float, Tensor<float>, Tensor<float>>, ISelfSupervisedModel
+    private sealed class TestSegmentationOptions : SegmentationModelOptions
     {
+    }
+
+    private sealed class PassThroughSelfSupervisedModel :
+        IFullModel<float, Tensor<float>, Tensor<float>>, ISelfSupervisedModel, IConfigurableModel<float>
+    {
+        private readonly ModelOptions _options;
+
+        public PassThroughSelfSupervisedModel(ModelOptions? options = null)
+        {
+            _options = options ?? new TestSegmentationOptions();
+        }
+
+        public ModelOptions GetOptions() => _options;
         public long ParameterCount => 0;
         public bool SupportsParameterInitialization => false;
         public ILossFunction<float> DefaultLossFunction => new MeanSquaredErrorLoss<float>();

@@ -426,7 +426,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             // One mean over the node and its neighbours, one weight matrix.
             var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
             var count = Engine.TensorAddScalar(Engine.ReduceSum(adjacency, [2], keepDims: true), NumOps.One);
-            var mean = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
+            var mean = Engine.TensorDivide(total, count);
             combined = BatchedMatMul3Dx2D(mean, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
         }
         else
@@ -439,7 +439,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
                 : Engine.TensorAdd(fromSelf, fromNeighbors);
         }
 
-        return _useBias ? Engine.TensorAdd(combined, BroadcastBias(_bias, batchSize, numNodes)) : combined;
+        return _useBias ? Engine.TensorAdd(combined, Engine.Reshape(_bias, [1, 1, _outputFeatures])) : combined;
     }
 
     private Tensor<T> Aggregate(Tensor<T> input, Tensor<T> adjacency, int batchSize, int numNodes)
@@ -450,7 +450,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         if (HasPooling)
         {
             var projected = BatchedMatMul3Dx2D(input, _poolingWeights, batchSize, numNodes, _inputFeatures, _poolingHiddenSize);
-            messages = Engine.ReLU(Engine.TensorAdd(projected, BroadcastBias(_poolingBias, batchSize, numNodes)));
+            messages = Engine.ReLU(Engine.TensorAdd(projected, Engine.Reshape(_poolingBias, [1, 1, _poolingHiddenSize])));
         }
 
         switch (_aggregatorType)
@@ -463,8 +463,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
                 // that sum to less than 1, whose neighbourhood would then not be averaged.
                 var degrees = Engine.ReduceSum(adjacency, [2], keepDims: true);
                 var divisor = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
-                return Engine.TensorDivide(
-                    Engine.BatchMatMul(adjacency, messages), Engine.TensorTile(divisor, [1, 1, AggregatedFeatures]));
+                return Engine.TensorDivide(Engine.BatchMatMul(adjacency, messages), divisor);
             default:
                 return Engine.BatchMatMul(adjacency, messages);
         }
@@ -545,7 +544,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         int rows = input.Shape[0];
         var gates = Engine.TensorAdd(
             Engine.TensorAdd(Engine.TensorMatMul(input, _lstmInputWeights), Engine.TensorMatMul(hidden, _lstmRecurrentWeights)),
-            Engine.TensorTile(Engine.Reshape(_lstmBias, [1, 4 * _lstmHiddenSize]), [rows, 1]));
+            Engine.Reshape(_lstmBias, [1, 4 * _lstmHiddenSize]));
         Tensor<T> Gate(int index) => Engine.TensorSlice(gates, [0, index * _lstmHiddenSize], [rows, _lstmHiddenSize]);
 
         var nextCell = Engine.TensorAdd(
@@ -554,10 +553,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         var nextHidden = Engine.TensorMultiply(Engine.Sigmoid(Gate(3)), Engine.Tanh(nextCell));
 
         // A row whose neighbours are used up keeps its state.
-        var mask = Engine.TensorTile(active, [1, _lstmHiddenSize]);
         return (
-            Engine.TensorAdd(hidden, Engine.TensorMultiply(mask, Engine.TensorSubtract(nextHidden, hidden))),
-            Engine.TensorAdd(cell, Engine.TensorMultiply(mask, Engine.TensorSubtract(nextCell, cell))));
+            Engine.TensorAdd(hidden, Engine.TensorMultiply(active, Engine.TensorSubtract(nextHidden, hidden))),
+            Engine.TensorAdd(cell, Engine.TensorMultiply(active, Engine.TensorSubtract(nextCell, cell))));
     }
 
     /// <summary>
@@ -688,20 +686,14 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         // Sum over feature dimension to get squared norms
         var normSquared = Engine.ReduceSum(squared, [2], keepDims: true);
 
-        // Add epsilon for numerical stability
-        var epsilon = new Tensor<T>(normSquared._shape);
-        epsilon.Fill(NumOps.FromDouble(1e-12));
-        normSquared = Engine.TensorAdd(normSquared, epsilon);
+        // Add epsilon for numerical stability without allocating an extra tensor
+        normSquared = Engine.TensorAddScalar(normSquared, NumOps.FromDouble(1e-12));
 
         // Take square root
         var norm = Engine.TensorSqrt(normSquared);
 
-        // Broadcast norm to match feature dimension: [batch, nodes, 1] -> [batch, nodes, features]
-        int featureDim = features.Shape[2];
-        var normBroadcast = Engine.TensorTile(norm, [1, 1, featureDim]);
-
-        // Divide features by norm
-        return Engine.TensorDivide(features, normBroadcast);
+        // Broadcast divide features [batch, nodes, features] by norm [batch, nodes, 1]
+        return Engine.TensorDivide(features, norm);
     }
 
     /// <inheritdoc/>

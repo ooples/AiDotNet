@@ -40,7 +40,7 @@ public class RWKVTransducerOptions : ModelOptions
         CgmlpDim = other.CgmlpDim;
         MaxEncoderFrames = other.MaxEncoderFrames;
         NumMels = other.NumMels;
-        VocabSize = other.VocabSize;
+        _vocabSize = other._vocabSize;
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         DropoutRate = other.DropoutRate;
@@ -97,14 +97,16 @@ public class RWKVTransducerOptions : ModelOptions
     public int MaxEncoderFrames { get; set; } = 750;
     /// <summary>Gets or sets the number of mel filterbank channels in the input features.</summary>
     public int NumMels { get; set; } = 80;
-    /// <summary>Output vocabulary size; must equal <see cref="Vocabulary"/>'s length.</summary>
-    /// <value>The token count. Defaults to the built-in character tokenizer's size.</value>
-    /// <remarks>
-    /// This defaulted to 5000 while the shipped tokenizer holds 34 characters, so the model built a
-    /// 5000-class output layer emitting ids no decoder here could name. Supply a matching
-    /// <see cref="Vocabulary"/> to use a larger tokenizer; <c>Validate</c> requires the two to agree.
-    /// </remarks>
-    public int VocabSize { get; set; } = GetDefaultVocabulary().Length;
+    /// <summary>Output vocabulary size, blank (token 0) included.</summary>
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
+
+    private int? _vocabSize;
     /// <summary>Gets or sets the path of the pretrained ONNX model. The ONNX constructor sets it from its modelPath argument; setting it here does not load a model.</summary>
     public string? ModelPath { get; set; }
 

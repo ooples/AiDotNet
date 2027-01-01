@@ -186,4 +186,36 @@ public abstract class VocoderBase<T> : TtsModelBase<T>, IVocoder<T>, IShapeContr
         double maxGradNorm = 1.0
     )
         : base(architecture, lossFunction, maxGradNorm) { }
+
+    /// <summary>
+    /// Slices a single recording's target waveform from a batched target tensor.
+    /// Throws when the target does not align with <paramref name="batch"/> so recordings are never paired with mismatched audio.
+    /// </summary>
+    private protected Tensor<T> SliceBatchItem(Tensor<T> tensor, int index, int batch)
+    {
+        if (tensor.Rank >= 2 && tensor.Shape[0] == batch)
+        {
+            var starts = new int[tensor.Rank];
+            starts[0] = index;
+            var sizes = (int[])tensor._shape.Clone();
+            sizes[0] = 1;
+            return Engine.TensorSlice(tensor, starts, sizes);
+        }
+
+        if (tensor.Rank == 1 && tensor.Length >= batch && tensor.Length % batch == 0)
+        {
+            int samplesPerItem = tensor.Length / batch;
+            return Engine.TensorSlice(tensor, new[] { index * samplesPerItem }, new[] { samplesPerItem });
+        }
+
+        throw new ArgumentException(
+            $"{GetType().Name} expected target batch axis {batch} (or flat length divisible by {batch}), got shape [{string.Join(", ", tensor.Shape)}].",
+            nameof(tensor));
+    }
+
+    /// <summary>
+    /// Creates a deterministic per-step random generator derived from the sampling seed and persisted step counter.
+    /// </summary>
+    private protected static Random CreateVocoderStepRandom(int samplingSeed, long trainingSteps, int salt = 0)
+        => AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(samplingSeed + (int)trainingSteps * 7919 + salt));
 }

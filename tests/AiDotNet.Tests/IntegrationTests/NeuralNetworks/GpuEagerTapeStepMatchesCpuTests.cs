@@ -35,13 +35,12 @@ public class GpuEagerTapeStepMatchesCpuTests
     private const int MeasuredSteps = 3;
 
     // The reads a warm eager step may make, by the method that issues them, and the bytes of each: a device norm
-    // record for the network clip, one for the optimizer clip (left on the device by the clip and read once by AdamW's
-    // finiteness check, which it replaces the anomaly scan for), and the loss.
+    // record for the optimizer clip (left on the device by the clip and read once by AdamW's finiteness check, which it
+    // replaces the anomaly scan for), and the loss. The network clip leaves its norm on the device and reads nothing.
     private static readonly (string Caller, int Bytes)[] AllowedReadbacks =
     {
-        ("NeuralNetworkBase`1.ApplyGradientClipping", NormRecordBytes),
         ("GradientBasedOptimizerBase`3.TryCheckClippedDeviceNormFinite", NormRecordBytes),
-        ("NeuralNetworkBase`1.TrainWithTape", sizeof(float)),
+        ("NeuralNetworkBase`1.TrainWithTapeCore", sizeof(float)),
     };
 
     private const int NormRecordBytes = AiDotNet.Tensors.Engines.Gpu.DeterministicGradientNorm.RecordWords * sizeof(uint);

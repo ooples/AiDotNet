@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -135,6 +137,63 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
     {
         var svd = new SvdDecomposition<T>(A);
 
+        if (typeof(T) == typeof(double))
+        {
+            int n = A.Rows;
+            var uMat = new Matrix<T>(n, n);
+            var pMat = new Matrix<T>(n, n);
+            if (n > 0)
+            {
+                var svdU = svd.U;
+                var svdS = svd.S;
+                var svdVt = svd.Vt;
+                var uSvdSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref svdU).AsSpan();
+                var sSpan = Unsafe.As<Vector<T>, Vector<double>>(ref svdS).AsSpan();
+                var vtSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref svdVt).AsSpan();
+                var uOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMat).AsWritableSpan();
+                var pOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref pMat).AsWritableSpan();
+
+                // U_polar = U_svd * V^T
+                MatMulDouble(uSvdSpan, vtSpan, uOut, n);
+
+                // P = V * diag(S) * V^T = sum_k S[k] * Vt[k, :]^T * Vt[k, :]
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                for (int k = 0; k < n; k++)
+                {
+                    double sk = sSpan[k];
+                    if (sk == 0.0) continue;
+                    int vtRow = k * n;
+                    var vtRowSpan = vtSpan.Slice(vtRow, n);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double factor = sk * vtRowSpan[i];
+                        if (factor == 0.0) continue;
+                        var pRowSpan = pOut.Slice(i * n, n);
+                        int j = 0;
+                        if (n >= simdWidth)
+                        {
+                            var vFactor = new System.Numerics.Vector<double>(factor);
+                            var vP = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(pRowSpan);
+                            var vVt = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(vtRowSpan);
+                            for (int vi = 0; vi < vP.Length; vi++)
+                            {
+                                vP[vi] += vFactor * vVt[vi];
+                            }
+                            j = vP.Length * simdWidth;
+                        }
+                        for (; j < n; j++)
+                        {
+                            pRowSpan[j] += factor * vtRowSpan[j];
+                        }
+                    }
+                }
+            }
+
+            U = uMat;
+            P = pMat;
+            return;
+        }
+
         // VECTORIZED: Uses matrix multiplication and transpose operations which are already vectorized
         // Polar decomposition from SVD: A = U_svd * Σ * V^T
         // U_polar = U_svd * V^T, P = V * Σ * V^T
@@ -142,6 +201,39 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
         U = svd.U.Multiply(svd.Vt);
         var sigma = Matrix<T>.CreateDiagonal(svd.S);
         P = svd.Vt.Transpose().Multiply(sigma).Multiply(svd.Vt);
+    }
+
+    private static void MatMulDouble(ReadOnlySpan<double> a, ReadOnlySpan<double> b, Span<double> c, int n)
+    {
+        c.Clear();
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        for (int i = 0; i < n; i++)
+        {
+            int aRow = i * n;
+            var cRow = c.Slice(aRow, n);
+            for (int k = 0; k < n; k++)
+            {
+                double aik = a[aRow + k];
+                if (aik == 0.0) continue;
+                var bRow = b.Slice(k * n, n);
+                int j = 0;
+                if (n >= simdWidth)
+                {
+                    var vAik = new System.Numerics.Vector<double>(aik);
+                    var vC = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(cRow);
+                    var vB = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(bRow);
+                    for (int vi = 0; vi < vC.Length; vi++)
+                    {
+                        vC[vi] += vAik * vB[vi];
+                    }
+                    j = vC.Length * simdWidth;
+                }
+                for (; j < n; j++)
+                {
+                    cRow[j] += aik * bRow[j];
+                }
+            }
+        }
     }
 
     /// <summary>

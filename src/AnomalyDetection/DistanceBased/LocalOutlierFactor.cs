@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -163,6 +165,7 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         int n = X.Rows;
         if (n < 2)
@@ -198,6 +201,7 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     {
         EnsureFitted();
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         var kDistances = _neighborhoodRadii ?? throw new InvalidOperationException("Model not properly fitted.");
         var lrd = _lrd ?? throw new InvalidOperationException("Model not properly fitted.");
@@ -220,6 +224,56 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     // LOF: the mean of lrd(neighbour) / lrd(point); about 1 for an inlier, larger for an anomaly.
     private Vector<T> OutlierFactor(Tensor<T> pointDensity, Tensor<int> neighbors, Tensor<T> trainingDensity)
     {
+        int m = neighbors.Shape[0];
+        int k = neighbors.Shape[1];
+        if (m > 0 && k > 0 && AnomalyTensorOps.IsDirectCpu<T>()
+            && AnomalyTensorOps.IsDirectTensor(pointDensity)
+            && AnomalyTensorOps.IsDirectTensor(neighbors)
+            && AnomalyTensorOps.IsDirectTensor(trainingDensity))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pointDensity.AsSpan()));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(trainingDensity.AsSpan()));
+                ref int nRef = ref MemoryMarshal.GetReference(neighbors.AsSpan());
+                var res = new double[m];
+                double invK = 1.0 / k;
+                for (int i = 0; i < m; i++)
+                {
+                    int rowOff = i * k;
+                    double pd = Unsafe.Add(ref pRef, i);
+                    double sum = 0.0;
+                    for (int j = 0; j < k; j++)
+                    {
+                        sum += Unsafe.Add(ref tRef, Unsafe.Add(ref nRef, rowOff + j)) / pd;
+                    }
+                    res[i] = sum * invK;
+                }
+                return Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref res));
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pointDensity.AsSpan()));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(trainingDensity.AsSpan()));
+                ref int nRef = ref MemoryMarshal.GetReference(neighbors.AsSpan());
+                var res = new float[m];
+                float invK = 1.0f / k;
+                for (int i = 0; i < m; i++)
+                {
+                    int rowOff = i * k;
+                    float pd = Unsafe.Add(ref pRef, i);
+                    float sum = 0.0f;
+                    for (int j = 0; j < k; j++)
+                    {
+                        sum += Unsafe.Add(ref tRef, Unsafe.Add(ref nRef, rowOff + j)) / pd;
+                    }
+                    res[i] = sum * invK;
+                }
+                return Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref res));
+            }
+        }
+
         var engine = Engine;
         var ratios = AnomalyTensorOps.DivideColumn(
             AnomalyTensorOps.GatherByIndex(trainingDensity, neighbors), pointDensity);
@@ -230,6 +284,66 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     // Local reachability density 1 / (mean over the neighbours of max(k-distance(neighbour), distance) + guard).
     private Tensor<T> ReachabilityDensity(Tensor<T> distances, Tensor<int> neighbors, Tensor<T> trainingKDistances)
     {
+        int m = distances.Shape[0];
+        int k = distances.Shape[1];
+        if (m > 0 && k > 0 && AnomalyTensorOps.IsDirectCpu<T>()
+            && AnomalyTensorOps.IsDirectTensor(distances)
+            && AnomalyTensorOps.IsDirectTensor(neighbors)
+            && AnomalyTensorOps.IsDirectTensor(trainingKDistances))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(distances.AsSpan()));
+                ref double kRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(trainingKDistances.AsSpan()));
+                ref int nRef = ref MemoryMarshal.GetReference(neighbors.AsSpan());
+                var res = new double[m];
+                double invK = 1.0 / k;
+                double guard = _densityGuard > 0.0 ? NumOps.ToDouble(NumericTolerance.Of<T>(_densityGuard)) : 0.0;
+                for (int i = 0; i < m; i++)
+                {
+                    int rowOff = i * k;
+                    double sum = 0.0;
+                    for (int j = 0; j < k; j++)
+                    {
+                        double kd = Unsafe.Add(ref kRef, Unsafe.Add(ref nRef, rowOff + j));
+                        double d = Unsafe.Add(ref dRef, rowOff + j);
+                        sum += kd > d ? kd : d;
+                    }
+                    double avg = sum * invK;
+                    res[i] = _densityGuard > 0.0
+                        ? 1.0 / (avg + guard)
+                        : Math.Min(1.0 / avg, double.MaxValue);
+                }
+                return Tensor<T>.FromVector(Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref res)));
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(distances.AsSpan()));
+                ref float kRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(trainingKDistances.AsSpan()));
+                ref int nRef = ref MemoryMarshal.GetReference(neighbors.AsSpan());
+                var res = new float[m];
+                float invK = 1.0f / k;
+                float guard = _densityGuard > 0.0 ? (float)NumOps.ToDouble(NumericTolerance.Of<T>(_densityGuard)) : 0.0f;
+                for (int i = 0; i < m; i++)
+                {
+                    int rowOff = i * k;
+                    float sum = 0.0f;
+                    for (int j = 0; j < k; j++)
+                    {
+                        float kd = Unsafe.Add(ref kRef, Unsafe.Add(ref nRef, rowOff + j));
+                        float d = Unsafe.Add(ref dRef, rowOff + j);
+                        sum += kd > d ? kd : d;
+                    }
+                    float avg = sum * invK;
+                    res[i] = _densityGuard > 0.0
+                        ? 1.0f / (avg + guard)
+                        : Math.Min(1.0f / avg, float.MaxValue);
+                }
+                return Tensor<T>.FromVector(Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref res)));
+            }
+        }
+
         var engine = Engine;
         var reach = engine.TensorMax(AnomalyTensorOps.GatherByIndex(trainingKDistances, neighbors), distances);
         var mean = engine.TensorDivideScalar(

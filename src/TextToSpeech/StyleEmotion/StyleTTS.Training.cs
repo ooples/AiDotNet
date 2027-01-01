@@ -36,6 +36,10 @@ public partial class StyleTTS<T>
     /// <inheritdoc />
     /// <remarks>StyleTTS trains on phonemes and the recording's mel spectrogram alone, so a token/mel pair
     /// <c>[frames, mels]</c> is a full training sample.</remarks>
+    /// <inheritdoc />
+    // Paper-layer sample training prepares host utterance state and draws per-step RNG outside TrainWithCustomObjective.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");

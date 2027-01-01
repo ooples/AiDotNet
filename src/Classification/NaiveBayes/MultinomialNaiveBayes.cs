@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -115,11 +117,24 @@ public partial class MultinomialNaiveBayes<T> : NaiveBayesBase<T>
         // Negative values cause Log(negative) = NaN, silently corrupting the model.
         // Shift features to non-negative if any negatives are present.
         // Per scikit-learn: MultinomialNB handles this by shifting each feature by its minimum.
-        var engine = Engine;
         if (x.Rows == 0)
         {
             throw new ArgumentException("Training data must contain at least one sample.", nameof(x));
         }
+
+        if (typeof(T) == typeof(double))
+        {
+            ComputeClassParametersDouble(x, y);
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ComputeClassParametersFloat(x, y);
+            return;
+        }
+
+        var engine = Engine;
 
         // shift_f = max(0, -min_i x[i, f]); adding a zero shift leaves the features unchanged
         var features = Tensor<T>.FromMatrix(x);
@@ -144,6 +159,239 @@ public partial class MultinomialNaiveBayes<T> : NaiveBayesBase<T>
         var probs = engine.TensorDivide(engine.TensorAddScalar(featureSums, alpha),
             engine.TensorAddScalar(totalSums, alphaTimesNumFeatures));
         _logFeatureProbs = engine.TensorLog(probs).ToMatrix();
+    }
+
+    private void ComputeClassParametersDouble(Matrix<T> x, Vector<T> y)
+    {
+        int n = x.Rows;
+        int cols = x.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        double alpha = Options.Alpha;
+        double alphaTimesNumFeatures = alpha * numFeatures;
+
+        ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        var shiftVec = new Vector<T>(cols);
+        ref double shiftRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(shiftVec.AsWritableSpan()));
+
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        // Initialize shiftRef with first row's negated values, then reduce max(-x) across rows
+        for (int f = 0; f < cols; f++)
+        {
+            Unsafe.Add(ref shiftRef, f) = -Unsafe.Add(ref xRef, f);
+        }
+
+        for (int i = 1; i < n; i++)
+        {
+            ref double rowRef = ref Unsafe.Add(ref xRef, i * cols);
+            int f = 0;
+            for (; f <= cols - simdWidth; f += simdWidth)
+            {
+                var negV = -Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowRef, f)));
+                var curV = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref shiftRef, f)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref shiftRef, f)), System.Numerics.Vector.Max(curV, negV));
+            }
+            for (; f < cols; f++)
+            {
+                double neg = -Unsafe.Add(ref rowRef, f);
+                if (neg > Unsafe.Add(ref shiftRef, f))
+                {
+                    Unsafe.Add(ref shiftRef, f) = neg;
+                }
+            }
+        }
+
+        for (int f = 0; f < cols; f++)
+        {
+            if (Unsafe.Add(ref shiftRef, f) < 0.0)
+            {
+                Unsafe.Add(ref shiftRef, f) = 0.0;
+            }
+        }
+
+        _featureMinShift = shiftVec;
+
+        var logProbsMatrix = new Matrix<T>(numClasses, numFeatures);
+        if (numClasses == 0 || numFeatures == 0)
+        {
+            _logFeatureProbs = logProbsMatrix;
+            return;
+        }
+
+        ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(logProbsMatrix.AsWritableSpan()));
+
+        if (y.Length > 0 && ClassLabels is not null)
+        {
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+            ref double labelRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ClassLabels.AsSpan()));
+            int labelCount = ClassLabels.Length;
+
+            for (int i = 0; i < n; i++)
+            {
+                double yi = Unsafe.Add(ref yRef, i);
+                int c = FindLabelIndexDouble(ref labelRef, labelCount, yi);
+                if (c < 0) continue;
+
+                ref double rowRef = ref Unsafe.Add(ref xRef, i * cols);
+                ref double accRef = ref Unsafe.Add(ref outRef, c * numFeatures);
+                int f = 0;
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    var sv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref shiftRef, f)));
+                    var av = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref accRef, f)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref accRef, f)), av + (xv + sv));
+                }
+                for (; f < numFeatures; f++)
+                {
+                    Unsafe.Add(ref accRef, f) += Unsafe.Add(ref rowRef, f) + Unsafe.Add(ref shiftRef, f);
+                }
+            }
+        }
+
+        for (int c = 0; c < numClasses; c++)
+        {
+            ref double rowRef = ref Unsafe.Add(ref outRef, c * numFeatures);
+            double total = 0.0;
+            for (int f = 0; f < numFeatures; f++)
+            {
+                total += Unsafe.Add(ref rowRef, f);
+            }
+
+            double invDenom = 1.0 / (total + alphaTimesNumFeatures);
+            for (int f = 0; f < numFeatures; f++)
+            {
+                Unsafe.Add(ref rowRef, f) = Math.Log((Unsafe.Add(ref rowRef, f) + alpha) * invDenom);
+            }
+        }
+
+        _logFeatureProbs = logProbsMatrix;
+    }
+
+    private void ComputeClassParametersFloat(Matrix<T> x, Vector<T> y)
+    {
+        int n = x.Rows;
+        int cols = x.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        float alpha = (float)Options.Alpha;
+        float alphaTimesNumFeatures = (float)(Options.Alpha * numFeatures);
+
+        ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        var shiftVec = new Vector<T>(cols);
+        ref float shiftRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(shiftVec.AsWritableSpan()));
+
+        int simdWidth = System.Numerics.Vector<float>.Count;
+        for (int f = 0; f < cols; f++)
+        {
+            Unsafe.Add(ref shiftRef, f) = -Unsafe.Add(ref xRef, f);
+        }
+
+        for (int i = 1; i < n; i++)
+        {
+            ref float rowRef = ref Unsafe.Add(ref xRef, i * cols);
+            int f = 0;
+            for (; f <= cols - simdWidth; f += simdWidth)
+            {
+                var negV = -Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowRef, f)));
+                var curV = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref shiftRef, f)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref shiftRef, f)), System.Numerics.Vector.Max(curV, negV));
+            }
+            for (; f < cols; f++)
+            {
+                float neg = -Unsafe.Add(ref rowRef, f);
+                if (neg > Unsafe.Add(ref shiftRef, f))
+                {
+                    Unsafe.Add(ref shiftRef, f) = neg;
+                }
+            }
+        }
+
+        for (int f = 0; f < cols; f++)
+        {
+            if (Unsafe.Add(ref shiftRef, f) < 0f)
+            {
+                Unsafe.Add(ref shiftRef, f) = 0f;
+            }
+        }
+
+        _featureMinShift = shiftVec;
+
+        var logProbsMatrix = new Matrix<T>(numClasses, numFeatures);
+        if (numClasses == 0 || numFeatures == 0)
+        {
+            _logFeatureProbs = logProbsMatrix;
+            return;
+        }
+
+        ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(logProbsMatrix.AsWritableSpan()));
+
+        if (y.Length > 0 && ClassLabels is not null)
+        {
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+            ref float labelRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ClassLabels.AsSpan()));
+            int labelCount = ClassLabels.Length;
+
+            for (int i = 0; i < n; i++)
+            {
+                float yi = Unsafe.Add(ref yRef, i);
+                int c = FindLabelIndexFloat(ref labelRef, labelCount, yi);
+                if (c < 0) continue;
+
+                ref float rowRef = ref Unsafe.Add(ref xRef, i * cols);
+                ref float accRef = ref Unsafe.Add(ref outRef, c * numFeatures);
+                int f = 0;
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    var sv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref shiftRef, f)));
+                    var av = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref accRef, f)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref accRef, f)), av + (xv + sv));
+                }
+                for (; f < numFeatures; f++)
+                {
+                    Unsafe.Add(ref accRef, f) += Unsafe.Add(ref rowRef, f) + Unsafe.Add(ref shiftRef, f);
+                }
+            }
+        }
+
+        for (int c = 0; c < numClasses; c++)
+        {
+            ref float rowRef = ref Unsafe.Add(ref outRef, c * numFeatures);
+            float total = 0f;
+            for (int f = 0; f < numFeatures; f++)
+            {
+                total += Unsafe.Add(ref rowRef, f);
+            }
+
+            float invDenom = 1f / (total + alphaTimesNumFeatures);
+            for (int f = 0; f < numFeatures; f++)
+            {
+                Unsafe.Add(ref rowRef, f) = (float)Math.Log((Unsafe.Add(ref rowRef, f) + alpha) * invDenom);
+            }
+        }
+
+        _logFeatureProbs = logProbsMatrix;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindLabelIndexDouble(ref double labels, int count, double target)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (Unsafe.Add(ref labels, i) == target) return i;
+        }
+        return -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindLabelIndexFloat(ref float labels, int count, float target)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (Unsafe.Add(ref labels, i) == target) return i;
+        }
+        return -1;
     }
 
     /// <summary>
@@ -178,6 +426,16 @@ public partial class MultinomialNaiveBayes<T> : NaiveBayesBase<T>
             return new Tensor<T>(new[] { input.Rows, NumClasses });
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeLogLikelihoodsDouble(input);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return ComputeLogLikelihoodsFloat(input);
+        }
+
         // Apply the same shift used during training (clamped at zero), then sum x_f * log P(f|c)
         var engine = Engine;
         var features = Tensor<T>.FromMatrix(input);
@@ -194,6 +452,184 @@ public partial class MultinomialNaiveBayes<T> : NaiveBayesBase<T>
 
         features = engine.TensorClampMin(features, NumOps.Zero);
         return engine.TensorMatMul(features, engine.TensorTranspose(Tensor<T>.FromMatrix(_logFeatureProbs)));
+    }
+
+    private Tensor<T> ComputeLogLikelihoodsDouble(Matrix<T> input)
+    {
+        int n = input.Rows;
+        int cols = input.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        var result = new Tensor<T>(new[] { n, numClasses });
+        if (numFeatures == 0) return result;
+
+        ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double logPRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_logFeatureProbs!.AsSpan()));
+        ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        int shiftLen = _featureMinShift?.Length ?? 0;
+        ref double shiftRef = ref (shiftLen > 0
+            ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_featureMinShift!.AsSpan()))
+            : ref Unsafe.NullRef<double>());
+
+        var rowBuf = new double[numFeatures];
+        ref double bufRef = ref MemoryMarshal.GetReference<double>(rowBuf);
+        var zeroVec = System.Numerics.Vector<double>.Zero;
+
+        for (int i = 0; i < n; i++)
+        {
+            ref double rowRef = ref Unsafe.Add(ref xRef, i * cols);
+            int f = 0;
+            if (shiftLen >= numFeatures)
+            {
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    var sv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref shiftRef, f)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bufRef, f)), System.Numerics.Vector.Max(xv + sv, zeroVec));
+                }
+                for (; f < numFeatures; f++)
+                {
+                    double v = Unsafe.Add(ref rowRef, f) + Unsafe.Add(ref shiftRef, f);
+                    Unsafe.Add(ref bufRef, f) = v > 0.0 ? v : 0.0;
+                }
+            }
+            else if (shiftLen > 0)
+            {
+                for (; f < numFeatures; f++)
+                {
+                    double s = f < shiftLen ? Unsafe.Add(ref shiftRef, f) : 0.0;
+                    double v = Unsafe.Add(ref rowRef, f) + s;
+                    Unsafe.Add(ref bufRef, f) = v > 0.0 ? v : 0.0;
+                }
+            }
+            else
+            {
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bufRef, f)), System.Numerics.Vector.Max(xv, zeroVec));
+                }
+                for (; f < numFeatures; f++)
+                {
+                    double v = Unsafe.Add(ref rowRef, f);
+                    Unsafe.Add(ref bufRef, f) = v > 0.0 ? v : 0.0;
+                }
+            }
+
+            ref double outRowRef = ref Unsafe.Add(ref outRef, i * numClasses);
+            for (int c = 0; c < numClasses; c++)
+            {
+                ref double pRowRef = ref Unsafe.Add(ref logPRef, c * numFeatures);
+                var acc = System.Numerics.Vector<double>.Zero;
+                int j = 0;
+                for (; j <= numFeatures - simdWidth; j += simdWidth)
+                {
+                    var bv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bufRef, j)));
+                    var pv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRowRef, j)));
+                    acc += bv * pv;
+                }
+                double sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+                for (; j < numFeatures; j++)
+                {
+                    sum += Unsafe.Add(ref bufRef, j) * Unsafe.Add(ref pRowRef, j);
+                }
+                Unsafe.Add(ref outRowRef, c) = sum;
+            }
+        }
+
+        return result;
+    }
+
+    private Tensor<T> ComputeLogLikelihoodsFloat(Matrix<T> input)
+    {
+        int n = input.Rows;
+        int cols = input.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        int simdWidth = System.Numerics.Vector<float>.Count;
+
+        var result = new Tensor<T>(new[] { n, numClasses });
+        if (numFeatures == 0) return result;
+
+        ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float logPRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(_logFeatureProbs!.AsSpan()));
+        ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        int shiftLen = _featureMinShift?.Length ?? 0;
+        ref float shiftRef = ref (shiftLen > 0
+            ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(_featureMinShift!.AsSpan()))
+            : ref Unsafe.NullRef<float>());
+
+        var rowBuf = new float[numFeatures];
+        ref float bufRef = ref MemoryMarshal.GetReference<float>(rowBuf);
+        var zeroVec = System.Numerics.Vector<float>.Zero;
+
+        for (int i = 0; i < n; i++)
+        {
+            ref float rowRef = ref Unsafe.Add(ref xRef, i * cols);
+            int f = 0;
+            if (shiftLen >= numFeatures)
+            {
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    var sv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref shiftRef, f)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bufRef, f)), System.Numerics.Vector.Max(xv + sv, zeroVec));
+                }
+                for (; f < numFeatures; f++)
+                {
+                    float v = Unsafe.Add(ref rowRef, f) + Unsafe.Add(ref shiftRef, f);
+                    Unsafe.Add(ref bufRef, f) = v > 0f ? v : 0f;
+                }
+            }
+            else if (shiftLen > 0)
+            {
+                for (; f < numFeatures; f++)
+                {
+                    float s = f < shiftLen ? Unsafe.Add(ref shiftRef, f) : 0f;
+                    float v = Unsafe.Add(ref rowRef, f) + s;
+                    Unsafe.Add(ref bufRef, f) = v > 0f ? v : 0f;
+                }
+            }
+            else
+            {
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bufRef, f)), System.Numerics.Vector.Max(xv, zeroVec));
+                }
+                for (; f < numFeatures; f++)
+                {
+                    float v = Unsafe.Add(ref rowRef, f);
+                    Unsafe.Add(ref bufRef, f) = v > 0f ? v : 0f;
+                }
+            }
+
+            ref float outRowRef = ref Unsafe.Add(ref outRef, i * numClasses);
+            for (int c = 0; c < numClasses; c++)
+            {
+                ref float pRowRef = ref Unsafe.Add(ref logPRef, c * numFeatures);
+                var acc = System.Numerics.Vector<float>.Zero;
+                int j = 0;
+                for (; j <= numFeatures - simdWidth; j += simdWidth)
+                {
+                    var bv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bufRef, j)));
+                    var pv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRowRef, j)));
+                    acc += bv * pv;
+                }
+                float sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<float>.One);
+                for (; j < numFeatures; j++)
+                {
+                    sum += Unsafe.Add(ref bufRef, j) * Unsafe.Add(ref pRowRef, j);
+                }
+                Unsafe.Add(ref outRowRef, c) = sum;
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc/>

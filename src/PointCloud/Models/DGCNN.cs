@@ -112,6 +112,7 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     private readonly List<EdgeConvLayer<T>> _edgeConvLayers;
     private readonly List<ILayer<T>> _classificationHeadLayers;
     [Scratch]
+    [KeepsActivation("Retained for public ExtractGlobalFeatures API")]
     private Vector<T>? _globalFeatures;
 
     /// <summary>
@@ -295,12 +296,32 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
             throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
         }
 
-        var edgeFeatures = new List<Tensor<T>>();
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+
         Tensor<T> x = input;
+
+        if (_edgeConvLayers.Count == 0)
+        {
+            for (int i = 0; i < Layers.Count; i++)
+            {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                x = Layers[i].Forward(x);
+
+                if (Layers[i] is AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>)
+                {
+                    _globalFeatures = new Vector<T>(x.Data.ToArray());
+                }
+            }
+
+            return x;
+        }
+
+        var edgeFeatures = new List<Tensor<T>>();
 
         // Process through EdgeConv layers and collect features
         foreach (var edgeConvLayer in _edgeConvLayers)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             x = edgeConvLayer.Forward(x);
             edgeFeatures.Add(x);
         }
@@ -312,6 +333,7 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         int startIdx = _edgeConvLayers.Count;
         for (int i = startIdx; i < Layers.Count; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             x = Layers[i].Forward(x);
 
             // Capture global features after max pooling

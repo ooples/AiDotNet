@@ -51,7 +51,13 @@ public partial class SpeechBrain<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
+
+    /// <inheritdoc />
+    private protected override string[]? TranscriptVocabulary => _network is null ? null : _options.Vocabulary;
+
+    /// <inheritdoc />
+    internal override int TranscriptFrames(int samples) => _network?.EncodedLengthOf(samples) ?? base.TranscriptFrames(samples);
 
     private readonly SpeechBrainOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -61,6 +67,8 @@ public partial class SpeechBrain<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     private ConformerAsrNetwork<T>? _network;
     private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     internal ConformerAsrNetwork<T>? Network => _network;
+
+    private protected override Func<ConformerAsrNetwork<T>?>? SentenceNetwork => () => _network;
     /// <inheritdoc/>
     public IReadOnlyList<string> SupportedLanguages { get; }
     /// <inheritdoc />
@@ -93,16 +101,17 @@ public partial class SpeechBrain<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for SpeechBrain.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyAttention(encoded, _options.MaxTextLength);
+            tokens = _network.GreedyAttention(encoded, out confidence, _options.MaxTextLength);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -127,6 +136,14 @@ public partial class SpeechBrain<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
             else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
         }
         return sb.ToString().Trim();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration(), SavedSentenceTokens);
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();
@@ -164,7 +181,7 @@ public partial class SpeechBrain<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The CTC loss (Graves et al. 2006) of the target labels over SpecAugmented features.</remarks>

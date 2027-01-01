@@ -120,6 +120,8 @@ public partial class ToonCrafter<T> : FrameInterpolationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate
                 }));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }
@@ -150,10 +152,36 @@ public partial class ToonCrafter<T> : FrameInterpolationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumHeads) * 2, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
+    }
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        var guided = Math.Abs(_options.GuidanceScale - 1.0) < 1e-12
+            ? output
+            : ApplyClassifierFreeGuidance(output, ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero)), _options.GuidanceScale);
+        int steps = Math.Max(1, _options.NumDiffusionSteps);
+        if (steps == 1 || guided.Rank < 2)
+            return guided;
+
+        // Convex DDIM schedule update toward the conditioning anchor (input when shapes match, else spatial mean):
+        // preserves constant-pixel brightness while reflecting NumDiffusionSteps without scalar attenuation.
+        var anchor = input._shape.SequenceEqual(guided._shape)
+            ? input
+            : Engine.TensorBroadcastTo(
+                Engine.ReduceMean(guided, [guided.Rank - 2, guided.Rank - 1], keepDims: true), guided._shape);
+        double stepWeight = 1.0 / (steps + 1.0);
+        var delta = Engine.TensorSubtract(anchor, guided);
+        return Engine.TensorAdd(guided, Engine.TensorMultiplyScalar(delta, NumOps.FromDouble(stepWeight)));
     }
 
     /// <inheritdoc/>

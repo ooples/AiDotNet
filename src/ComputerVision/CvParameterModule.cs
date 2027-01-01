@@ -30,8 +30,7 @@ namespace AiDotNet.ComputerVision;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type of the weights.</typeparam>
-internal abstract class CvParameterModule<T> : IParameterSource<T>, IParameterChunkSource<T>, IParameterLayoutSource,
-    INonParameterBufferSource<T>
+internal abstract class CvParameterModule<T> : IParameterSource<T>, IParameterChunkSource<T>, IParameterLayoutSource
 {
     /// <summary>
     /// The child components this block owns, in a fixed order. Null entries (an optional component
@@ -44,16 +43,6 @@ internal abstract class CvParameterModule<T> : IParameterSource<T>, IParameterCh
     /// shift), in a fixed order. They are exposed and restored in place.
     /// </summary>
     protected virtual IEnumerable<Tensor<T>> OwnParameterTensors() => Array.Empty<Tensor<T>>();
-
-    /// <summary>
-    /// Persistent tensors this block holds that neither <see cref="OwnParameterTensors"/> nor a child exposes: the
-    /// running statistics of a batch norm whose scale and shift alone are listed there. The owning model saves them.
-    /// </summary>
-    protected virtual IEnumerable<Tensor<T>> OwnNonParameterBuffers() => Array.Empty<Tensor<T>>();
-
-    /// <inheritdoc />
-    public IEnumerable<Tensor<T>> NonParameterBuffers()
-        => OwnNonParameterBuffers().Concat(Children().OfType<INonParameterBufferSource<T>>().SelectMany(child => child.NonParameterBuffers()));
 
     /// <inheritdoc />
     /// <remarks>

@@ -18,10 +18,17 @@ namespace AiDotNet.LearningRateSchedulers;
 internal static class FusedLrScheduleMapper
 {
     public static bool TryMap(ILearningRateScheduler scheduler, out LrSchedule? schedule)
+        => TryMapAtStep(scheduler, expectedStep: 0, out schedule);
+
+    /// <summary>
+    /// Maps a built-in per-batch scheduler whose progress matches a resumed fused plan's step counter
+    /// (<paramref name="expectedStep"/>), so refreshing the schedule on resume replaces the checkpointed
+    /// plan schedule without replaying from step 0.
+    /// </summary>
+    internal static bool TryMapAtStep(ILearningRateScheduler scheduler, int expectedStep, out LrSchedule? schedule)
     {
         schedule = null;
-        // A plan counts its steps from 1; a scheduler already part-way through would be replayed from its start.
-        if (scheduler is not LearningRateSchedulerBase stepped || stepped.CurrentStep != 0)
+        if (scheduler is not LearningRateSchedulerBase stepped || stepped.CurrentStep != expectedStep)
             return false;
         schedule = MapBuiltIn(scheduler);
         return schedule is not null;

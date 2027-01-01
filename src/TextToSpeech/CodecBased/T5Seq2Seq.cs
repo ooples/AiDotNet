@@ -127,6 +127,73 @@ internal sealed class T5Attention<T>
         return Output.Forward(merged);
     }
 
+    /// <summary>Precomputes transposed keys <c>[H, dkv, Lk]</c> and values <c>[H, Lk, dkv]</c> for cached cross-attention.</summary>
+    public (Tensor<T> KTransposed, Tensor<T> V) ProjectCrossKV(Tensor<T> memory)
+    {
+        int lk = memory.Shape[0];
+        var k = _engine.TensorPermute(_engine.Reshape(Key.Forward(memory), new[] { lk, _heads, _keyValueDim }), new[] { 1, 2, 0 });   // [H, dkv, Lk]
+        var v = _engine.TensorPermute(_engine.Reshape(Value.Forward(memory), new[] { lk, _heads, _keyValueDim }), new[] { 1, 0, 2 }); // [H, Lk, dkv]
+        return (k, v);
+    }
+
+    /// <summary>Single-step batched cross-attention over <paramref name="queries2D"/> <c>[B, d]</c> using precomputed
+    /// <paramref name="cachedKTransposed"/> <c>[H, dkv, Lk]</c> and <paramref name="cachedV"/> <c>[H, Lk, dkv]</c>.</summary>
+    public Tensor<T> ForwardCrossCached(Tensor<T> queries2D, Tensor<T> cachedKTransposed, Tensor<T> cachedV, Tensor<T>? crossBias)
+    {
+        int batch = queries2D.Shape[0];
+        var q = _engine.TensorPermute(_engine.Reshape(Query.Forward(queries2D), new[] { batch, _heads, _keyValueDim }), new[] { 1, 0, 2 }); // [H, B, dkv]
+        var scores = _engine.BatchMatMul(q, cachedKTransposed);                                                                               // [H, B, Lk]
+        if (crossBias is not null)
+        {
+            var b = batch == 1
+                ? crossBias
+                : _engine.TensorBroadcastTo(crossBias, new[] { _heads, batch, cachedV.Shape[1] });
+            scores = _engine.TensorAdd(scores, b);
+        }
+        var weights = _engine.Softmax(scores, axis: 2);                                                                                       // [H, B, Lk]
+        var context = _engine.BatchMatMul(weights, cachedV);                                                                                  // [H, B, dkv]
+        var merged = _engine.Reshape(_engine.TensorPermute(context, new[] { 1, 0, 2 }), new[] { batch, _heads * _keyValueDim });
+        return Output.Forward(merged);
+    }
+
+    /// <summary>Single-step batched causal self-attention over <paramref name="queries2D"/> <c>[B, d]</c>, appending K/V
+    /// at <paramref name="stepIndex"/> into pre-allocated <paramref name="kCache"/> and <paramref name="vCache"/>
+    /// of shape <c>[B * H, maxLen, dkv]</c>.</summary>
+    public Tensor<T> ForwardSelfCachedStep(Tensor<T> queries2D, Tensor<T> kCache, Tensor<T> vCache, int stepIndex, Tensor<T> stepBias)
+    {
+        int batch = queries2D.Shape[0];
+        int bhTotal = batch * _heads;
+        int maxLen = kCache.Shape[1];
+        int curLen = stepIndex + 1;
+
+        var q = _engine.Reshape(Query.Forward(queries2D), new[] { bhTotal, 1, _keyValueDim });
+        var kNew = Key.Forward(queries2D).Contiguous().Data.Span;
+        var vNew = Value.Forward(queries2D).Contiguous().Data.Span;
+        var kDst = kCache.Data.Span;
+        var vDst = vCache.Data.Span;
+        for (int bh = 0; bh < bhTotal; bh++)
+        {
+            int srcOff = bh * _keyValueDim;
+            int dstOff = (bh * maxLen + stepIndex) * _keyValueDim;
+            kNew.Slice(srcOff, _keyValueDim).CopyTo(kDst.Slice(dstOff, _keyValueDim));
+            vNew.Slice(srcOff, _keyValueDim).CopyTo(vDst.Slice(dstOff, _keyValueDim));
+        }
+
+        var kSlice = _engine.TensorSlice(kCache, new[] { 0, 0, 0 }, new[] { bhTotal, curLen, _keyValueDim });
+        var vSlice = _engine.TensorSlice(vCache, new[] { 0, 0, 0 }, new[] { bhTotal, curLen, _keyValueDim });
+        var scores = _engine.BatchMatMul(q, _engine.TensorPermute(kSlice, new[] { 0, 2, 1 })); // [B*H, 1, curLen]
+        var bias = batch == 1
+            ? stepBias
+            : _engine.Reshape(
+                _engine.TensorBroadcastTo(_engine.Reshape(stepBias, new[] { 1, _heads, 1, curLen }), new[] { batch, _heads, 1, curLen }),
+                new[] { bhTotal, 1, curLen });
+        scores = _engine.TensorAdd(scores, bias);
+        var weights = _engine.Softmax(scores, axis: 2);                                        // [B*H, 1, curLen]
+        var context = _engine.BatchMatMul(weights, vSlice);                                    // [B*H, 1, dkv]
+        var merged = _engine.Reshape(context, new[] { batch, _heads * _keyValueDim });
+        return Output.Forward(merged);
+    }
+
     private Tensor<T> Dropout(Tensor<T> x, Random random) => T5Seq2Seq<T>.Dropout(_engine, x, DropoutRate, random);
 }
 
@@ -209,6 +276,31 @@ internal sealed class T5Block<T>
             : _engine.TensorMultiply(_engine.GELU(Wi.Forward(feedForwardInput)), WiLinear.Forward(feedForwardInput));
         hidden = Drop(hidden, training, random);
         return _engine.TensorAdd(h, Drop(Wo.Forward(hidden), training, random));
+    }
+
+    /// <summary>Single-step batched decoder inference with self-attention KV cache and precomputed cross-attention K/V.</summary>
+    public Tensor<T> ForwardDecoderStepCached(
+        Tensor<T> h2D,
+        Tensor<T> selfKCache,
+        Tensor<T> selfVCache,
+        int stepIndex,
+        Tensor<T> selfStepBias,
+        Tensor<T>? crossKTransposed,
+        Tensor<T>? crossV,
+        Tensor<T>? crossBias)
+    {
+        var normed = SelfNorm.Forward(h2D);
+        h2D = _engine.TensorAdd(h2D, SelfAttention.ForwardSelfCachedStep(normed, selfKCache, selfVCache, stepIndex, selfStepBias));
+        if (CrossAttention is not null && CrossNorm is not null && crossKTransposed is not null && crossV is not null)
+        {
+            var crossNormed = CrossNorm.Forward(h2D);
+            h2D = _engine.TensorAdd(h2D, CrossAttention.ForwardCrossCached(crossNormed, crossKTransposed, crossV, crossBias));
+        }
+        var feedForwardInput = FeedForwardNorm.Forward(h2D);
+        var hidden = WiLinear is null
+            ? _engine.ReLU(Wi.Forward(feedForwardInput))
+            : _engine.TensorMultiply(_engine.GELU(Wi.Forward(feedForwardInput)), WiLinear.Forward(feedForwardInput));
+        return _engine.TensorAdd(h2D, Wo.Forward(hidden));
     }
 
     private Tensor<T> Drop(Tensor<T> x, bool training, Random random) =>
@@ -564,21 +656,161 @@ internal sealed class T5Seq2Seq<T>
     public List<int> Sample(Tensor<T> memory, bool[]? memoryMask, IReadOnlyList<int> decoderPrefix, double temperature,
         int topK, double topP, int maxNewTokens, Random random, Func<int, int, bool>? allowed = null)
     {
-        var sequence = new List<int> { Configuration.DecoderStartTokenId };
-        sequence.AddRange(decoderPrefix);
-        for (int step = 0; step < maxNewTokens; step++)
+        return SampleMany(memory, memoryMask, numSamples: 1, decoderPrefix, temperature, topK, topP, maxNewTokens,
+            random, allowed)[0];
+    }
+
+    /// <summary>
+    /// Samples <paramref name="numSamples"/> continuations in parallel with KV-cached incremental decoding and
+    /// precomputed encoder cross-attention K/V. Produces the exact same token distribution as <see cref="Sample"/>
+    /// in O(L) decoder work instead of O(L²).
+    /// </summary>
+    public List<int>[] SampleMany(Tensor<T> memory, bool[]? memoryMask, int numSamples, IReadOnlyList<int> decoderPrefix,
+        double temperature, int topK, double topP, int maxNewTokens, Random random, Func<int, int, bool>? allowed = null)
+    {
+        if (numSamples < 1) throw new ArgumentOutOfRangeException(nameof(numSamples), "numSamples must be positive.");
+        var decoderBias = DecoderBias ?? throw new InvalidOperationException("This T5 has no decoder.");
+        var decoderNorm = DecoderFinalNorm ?? throw new InvalidOperationException("This T5 has no decoder.");
+
+        using var _ = new NoGradScope<T>();
+
+        int numLayers = Decoder.Count;
+        int heads = Configuration.Heads;
+        int dkv = Configuration.KeyValueDim;
+        int prefixLen = decoderPrefix.Count;
+        int maxLen = 1 + prefixLen + Math.Max(0, maxNewTokens);
+
+        // Precompute cross-attention K^T and V once for all layers, steps, and samples.
+        var crossK = new Tensor<T>[numLayers];
+        var crossV = new Tensor<T>[numLayers];
+        for (int l = 0; l < numLayers; l++)
         {
-            var logits = Decode(TtsIdTensors.From<T>(sequence), memory, training: false, random, memoryMask);
-            int vocabulary = logits.Shape[1], last = sequence.Count - 1;
-            var row = LogitRow(_engine, logits, last);
-            for (int v = 0; v < vocabulary; v++)
-                row[v] = allowed is null || allowed(v, step) ? row[v] / temperature : double.NegativeInfinity;
-            int next = SampleTopK(row, topK, topP, random);
-            if (next == Configuration.EndTokenId) break;
-            sequence.Add(next);
+            var ca = Decoder[l].CrossAttention;
+            if (ca is not null)
+                (crossK[l], crossV[l]) = ca.ProjectCrossKV(memory);
         }
-        sequence.RemoveAt(0);
-        return sequence;
+        Tensor<T>? crossBias = memoryMask is null ? null : MaskBias(1, memoryMask);
+
+        // Precompute the decoder relative-position bias lookup table [buckets, heads] once.
+        var bucketIds = new double[Configuration.RelativeBuckets];
+        for (int i = 0; i < bucketIds.Length; i++) bucketIds[i] = i;
+        var biasTable = decoderBias.Forward(new Tensor<T>(ConversionsHelper.FromDoubles<T>(bucketIds), new[] { bucketIds.Length }))
+            .Contiguous().ToArray();
+
+        // Pre-allocate self-attention KV caches [numSamples * heads, maxLen, dkv] per decoder layer.
+        var selfK = new Tensor<T>[numLayers];
+        var selfV = new Tensor<T>[numLayers];
+        for (int l = 0; l < numLayers; l++)
+        {
+            selfK[l] = new Tensor<T>(new[] { numSamples * heads, maxLen, dkv });
+            selfV[l] = new Tensor<T>(new[] { numSamples * heads, maxLen, dkv });
+        }
+
+        // Pre-draw sample-major uniform variates when EOS cannot terminate early (e.g., Chronos),
+        // or draw on-the-fly for single-sample / variable-length EOS.
+        double[,]? preDrawn = null;
+        if (numSamples > 1 && maxNewTokens > 0 && allowed is { } allowedCheck)
+        {
+            bool eosAlwaysSuppressed = true;
+            for (int step = 0; step < maxNewTokens; step++)
+            {
+                if (allowedCheck(Configuration.EndTokenId, step)) { eosAlwaysSuppressed = false; break; }
+            }
+            if (eosAlwaysSuppressed)
+            {
+                preDrawn = new double[numSamples, maxNewTokens];
+                for (int s = 0; s < numSamples; s++)
+                    for (int step = 0; step < maxNewTokens; step++)
+                        preDrawn[s, step] = random.NextDouble();
+            }
+        }
+
+        var sequences = new List<int>[numSamples];
+        var finished = new bool[numSamples];
+        for (int s = 0; s < numSamples; s++)
+        {
+            sequences[s] = new List<int>(prefixLen + maxNewTokens);
+            sequences[s].AddRange(decoderPrefix);
+        }
+
+        var stepTokens = new int[numSamples];
+        var invSqrtD = NumOps.FromDouble(1.0 / Math.Sqrt(Configuration.ModelDim));
+
+        Tensor<T> StepForward(int[] tokens, int stepIndex, bool computeLogits)
+        {
+            int curLen = stepIndex + 1;
+            var biasValues = new T[heads * curLen];
+            for (int j = 0; j < curLen; j++)
+            {
+                int bucket = T5RelativePosition.Bucket(j - stepIndex, bidirectional: false,
+                    Configuration.RelativeBuckets, Configuration.RelativeMaxDistance);
+                int rowOff = bucket * heads;
+                for (int hIdx = 0; hIdx < heads; hIdx++)
+                    biasValues[hIdx * curLen + j] = biasTable[rowOff + hIdx];
+            }
+            var stepBias = new Tensor<T>(biasValues, new[] { heads, 1, curLen });
+
+            var h = Shared.Forward(TtsIdTensors.From<T>(tokens)); // [numSamples, d]
+            for (int l = 0; l < numLayers; l++)
+            {
+                h = Decoder[l].ForwardDecoderStepCached(
+                    h, selfK[l], selfV[l], stepIndex, stepBias, crossK[l], crossV[l], crossBias);
+            }
+            if (!computeLogits) return h;
+            h = decoderNorm.Forward(h);
+            if (LanguageModelHead is not null) return LanguageModelHead.Forward(h);
+            return Shared.Logits(_engine.TensorMultiplyScalar(h, invSqrtD));
+        }
+
+        // Feed decoder start token and any prefix tokens to populate the KV cache.
+        for (int p = 0; p < prefixLen; p++)
+        {
+            int tok = p == 0 ? Configuration.DecoderStartTokenId : decoderPrefix[p - 1];
+            for (int s = 0; s < numSamples; s++) stepTokens[s] = tok;
+            StepForward(stepTokens, p, computeLogits: false);
+        }
+
+        // Current input token for step 0 is the last prefix token (or DecoderStartTokenId if prefix is empty).
+        int initialToken = prefixLen == 0 ? Configuration.DecoderStartTokenId : decoderPrefix[prefixLen - 1];
+        for (int s = 0; s < numSamples; s++) stepTokens[s] = initialToken;
+
+        int activeCount = numSamples;
+        var rowBuf = new double[Configuration.VocabularySize];
+        for (int step = 0; step < maxNewTokens && activeCount > 0; step++)
+        {
+            double[] logitsDoubles;
+            int vocabulary;
+            using (AiDotNet.Tensors.Helpers.TensorArena.Create())
+            {
+                var logits = StepForward(stepTokens, prefixLen + step, computeLogits: true); // [numSamples, V]
+                vocabulary = logits.Shape[1];
+                logitsDoubles = ConversionsHelper.ToDoubles<T>(logits.Contiguous().ToArray());
+            }
+            for (int s = 0; s < numSamples; s++)
+            {
+                if (finished[s]) continue;
+                int offset = s * vocabulary;
+                for (int v = 0; v < vocabulary; v++)
+                    rowBuf[v] = allowed is null || allowed(v, step)
+                        ? logitsDoubles[offset + v] / temperature
+                        : double.NegativeInfinity;
+                double u = preDrawn is not null ? preDrawn[s, step] : random.NextDouble();
+                int next = SampleTopK(rowBuf, topK, topP, u);
+                if (next == Configuration.EndTokenId)
+                {
+                    finished[s] = true;
+                    activeCount--;
+                    stepTokens[s] = Configuration.PadTokenId;
+                }
+                else
+                {
+                    sequences[s].Add(next);
+                    stepTokens[s] = next;
+                }
+            }
+        }
+
+        return sequences;
     }
 
     /// <summary>
@@ -637,7 +869,7 @@ internal sealed class T5Seq2Seq<T>
     // Hugging Face's TopKLogitsWarper keeps every score at least the k-th largest (ties included); TopPLogitsWarper
     // then removes the tokens whose cumulative probability, accumulated from the least likely, stays at or below
     // 1 - topP (always keeping the most likely); the draw is from the softmax of what is left.
-    private static int SampleTopK(double[] scores, int topK, double topP, Random random)
+    private static int SampleTopK(double[] scores, int topK, double topP, double uniformDraw)
     {
         // Masked tokens score -infinity: never among the k drawn from.
         int finite = 0;
@@ -666,7 +898,7 @@ internal sealed class T5Seq2Seq<T>
             total = 0;
             for (int i = 0; i < k; i++) total += weights[i];
         }
-        double draw = random.NextDouble() * total;
+        double draw = uniformDraw * total;
         for (int i = 0; i < k; i++)
         {
             draw -= weights[i];

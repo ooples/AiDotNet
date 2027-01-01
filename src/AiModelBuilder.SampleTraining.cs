@@ -71,7 +71,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// reshuffles the samples every epoch, holds 10% out and measures the model's objective on them after every
     /// epoch, stops early when that stops improving, reports every epoch to the configured training callbacks and
     /// monitor, and is reproducible unless <c>AllowNondeterminism()</c> was called. Change any of it with
-    /// <see cref="ConfigureSampleObjectiveTraining"/>. The model keeps the optimizer its paper uses.
+    /// <see cref="ConfigureSampleObjectiveTraining"/>. The model keeps the optimizer its paper uses, unless
+    /// <c>ConfigureOptimizer</c> set another gradient-based one.
     /// </para>
     /// <para><b>For Beginners:</b> Fill one sample per recording with what your model needs (the error message names
     /// anything missing), hand the list to <c>Build</c>, and use the trained model.</para>
@@ -151,6 +152,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "before building.");
             }
 
+            // A speech recognizer trains on a recording and the labels of its text.
+            if (_model is AiDotNet.Audio.AudioNeuralNetworkBase<T> { TrainsOnTranscripts: true } recognizer)
+            {
+                object transcripts = new AiDotNet.Audio.TranscriptObjective<T>(recognizer);
+                if (transcripts is Interfaces.ISampleObjectiveModel<T, TSample> objective) return objective;
+            }
+
             if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
             {
                 throw new InvalidOperationException(
@@ -176,6 +184,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    /// <summary>Makes the model step with the configured optimizer; without one it keeps its own.</summary>
+    private void InstallSampleOptimizer(object trained)
+    {
+        if (_optimizer is null) return;
+        if (trained is not NeuralNetworks.NeuralNetworkBase<T> network
+            || _optimizer is not IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+        {
+            throw new NotSupportedException(
+                $"{_optimizer.GetType().Name} cannot update a neural sample objective ({trained.GetType().Name}). " +
+                "Build(samples) takes gradient steps on a neural network. Configure a gradient-based optimizer, or none " +
+                "to use the model's own.");
+        }
+
+        InstallTrainingOptimizer(network, optimizer);
+    }
+
     private static string SampleTypesOf(object model)
     {
         var types = model.GetType().GetInterfaces()
@@ -193,13 +217,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         // The state snapshot, the restore and the result all act on the object that trains, not on whatever _model
         // holds by the time this deferred build runs.
-        if (trainable is not IFullModel<T, TInput, TOutput> model)
+        object trained = trainable;
+        if (trained is AiDotNet.Audio.TranscriptObjective<T> transcripts) trained = transcripts.Recognizer;
+        if (trained is not IFullModel<T, TInput, TOutput> model)
         {
             throw new InvalidOperationException(
-                $"{trainable.GetType().Name} trains on samples but is not a full model of this builder's types, so its " +
+                $"{trained.GetType().Name} trains on samples but is not a full model of this builder's types, so its " +
                 "state cannot be saved or restored.");
         }
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.SampleObjective);
+        InstallSampleOptimizer(trained);
         if (_preprocessingPipeline is not null || _targetPipeline is not null)
         {
             throw new InvalidOperationException(
@@ -253,6 +280,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Null when the build was cancelled before the pass was complete.
         double? MeanObjective(int[] indices, bool update)
         {
+            try
+            {
+                return MeanOfSteps(indices, update);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The token was canceled after the check below, and the model refused to begin its next step.
+                return null;
+            }
+        }
+
+        double? MeanOfSteps(int[] indices, bool update)
+        {
             double sum = 0;
             for (int i = 0; i < indices.Length;)
             {
@@ -260,6 +300,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (batchObjective is null || batchSize == 1)
                 {
                     var sample = samples[indices[i++]];
+                    if (cancellationToken.IsCancellationRequested) return null; // Reading a sample can take a while.
                     sum += numOps.ToDouble(update ? trainable.Train(sample) : trainable.EvaluateTrainingObjective(sample));
                 }
                 else
@@ -269,6 +310,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     int count = remaining - batchSize < minimum ? remaining : batchSize;
                     var batch = new TSample[count];
                     for (int j = 0; j < count; j++) batch[j] = samples[indices[i++]];
+                    if (cancellationToken.IsCancellationRequested) return null;
                     sum += count * numOps.ToDouble(update ? batchObjective.TrainBatch(batch) : batchObjective.EvaluateBatch(batch));
                 }
                 if (update) steps++;

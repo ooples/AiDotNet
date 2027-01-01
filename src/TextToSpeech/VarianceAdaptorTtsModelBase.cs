@@ -249,7 +249,7 @@ public abstract class VarianceAdaptorTtsModelBase<T> : TtsModelBase<T>
 
         var adaptorTargets = new VarianceTargets<T> { Durations = durations, Pitch = continuousF0, Energy = energyTarget };
         var logDurationTarget = Engine.TensorLog(Engine.TensorAddScalar(
-            new Tensor<int>(durations, new[] { durations.Length }).Cast<T>(), NumOps.One));
+            TtsIdTensors.From<T>(durations), NumOps.One));
 
         Tensor<T> Objective(Tensor<T> tokens, Tensor<T> mel)
         {

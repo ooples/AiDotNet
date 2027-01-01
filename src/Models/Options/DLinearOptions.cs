@@ -98,22 +98,9 @@ public class DLinearOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public DLinearOptions(DLinearOptions<T> other)
+        : base(other)
     {
         if (other == null) { throw new ArgumentNullException(nameof(other)); }
-
-        // Inherited properties — TimeSeriesRegressionOptions<T> has no copy constructor, so copy every
-        // inherited setting explicitly; otherwise cloning silently resets them to their defaults.
-        LagOrder = other.LagOrder;
-        IncludeTrend = other.IncludeTrend;
-        SeasonalPeriod = other.SeasonalPeriod;
-        AutocorrelationCorrection = other.AutocorrelationCorrection;
-        ModelType = other.ModelType;
-        LossFunction = other.LossFunction;
-        MaxPredictionAbsValue = other.MaxPredictionAbsValue;
-        MaxTrainingTimeSeconds = other.MaxTrainingTimeSeconds;
-        DecompositionMethod = other.DecompositionMethod;
-        UseIntercept = other.UseIntercept;
-        Seed = other.Seed;
 
         // DLinear-specific properties.
         LookbackWindow = other.LookbackWindow;

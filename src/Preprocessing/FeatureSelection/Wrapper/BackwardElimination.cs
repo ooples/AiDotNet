@@ -65,7 +65,6 @@ public class BackwardElimination<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int p = data.Columns;
         int nToSelect = Math.Min(_nFeaturesToSelect, p);
 
@@ -75,11 +74,13 @@ public class BackwardElimination<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
         while (remaining.Count > nToSelect)
         {
+            BuildCancellation.ThrowIfRequested();
             int worstFeature = -1;
             T bestScoreAfterRemoval = NumOps.MinValue;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = remaining.Where(x => x != candidate).ToArray();
                 T score = EvaluateSubset(data, target, testSet);
 
@@ -101,6 +102,7 @@ public class BackwardElimination<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             }
         }
 
+        _nInputFeatures = p;
         _removalScores = WrapperScoringOps.ScoresVector(p, NumOps.MaxValue, scores);
         _selectedIndices = remaining.OrderBy(x => x).ToArray();
         IsFitted = true;

@@ -34,6 +34,7 @@ internal sealed class ChatterboxVoiceEncoder<T>
         }
         _projection = new DenseLayer<T>(options.T3SpeakerEmbeddingDim,
             new IdentityActivation<T>() as IActivationFunction<T>);
+        _projection.ResolveShapesOnly(new[] { options.VoiceEncoderHiddenDim });
         layers.Add(_projection);
         _similarityWeight = new TiedEmbeddingLayer<T>(1, 1);
         _similarityBias = new TiedEmbeddingLayer<T>(1, 1);

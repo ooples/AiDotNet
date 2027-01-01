@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -149,6 +151,24 @@ public class PolynomialKernel<T> : IKernelFunction<T>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
         var dotProduct = x1.DotProduct(x2);
+        if (typeof(T) == typeof(double))
+        {
+            double dot = Unsafe.As<T, double>(ref dotProduct);
+            double coef0 = Unsafe.As<T, double>(ref Unsafe.AsRef(in _coef0));
+            double degree = Unsafe.As<T, double>(ref Unsafe.AsRef(in _degree));
+            double res = Math.Pow(dot + coef0, degree);
+            return Unsafe.As<double, T>(ref res);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float dot = Unsafe.As<T, float>(ref dotProduct);
+            float coef0 = Unsafe.As<T, float>(ref Unsafe.AsRef(in _coef0));
+            float degree = Unsafe.As<T, float>(ref Unsafe.AsRef(in _degree));
+            float res = (float)Math.Pow(dot + coef0, degree);
+            return Unsafe.As<float, T>(ref res);
+        }
+
         return _numOps.Power(_numOps.Add(dotProduct, _coef0), _degree);
     }
 }

@@ -311,6 +311,7 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
                 { "OutputDim", Architecture.OutputSize },
                 { "EmbeddingDimension", _options.EmbeddingDimension },
                 { "HiddenDimension", _options.HiddenDimension },
+                { "FeedForwardDimension", _options.FeedForwardDimension },
                 { "NumHeads", _options.NumHeads },
                 { "NumLayers", _options.NumLayers },
                 { "UseIntersampleAttention", _options.UseIntersampleAttention },

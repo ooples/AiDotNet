@@ -28,5 +28,5 @@ internal sealed class XavierTorchBiasInitializationStrategy<T> : InitializationS
     }
 
     private void Fill(Tensor<T> tensor, double bound)
-        => ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () => (Random.NextDouble() * 2.0 - 1.0) * bound);
+        => FillUniformSymmetric(tensor.AsWritableSpan(), bound);
 }

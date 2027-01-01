@@ -55,6 +55,10 @@ public partial class NaturalSpeech3<T>
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
         => RequiredSupervision != TtsSupervision.None;
 
+    /// <inheritdoc />
+    // Paper-layer sample training prepares host utterance state and draws per-step RNG seeds outside the objective closure.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
     private void BuildDiscriminators()
     {
         var o = _options;

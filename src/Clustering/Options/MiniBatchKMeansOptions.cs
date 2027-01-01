@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Clustering.Options;
 
 /// <summary>
@@ -23,6 +25,8 @@ namespace AiDotNet.Clustering.Options;
 /// - You're doing online/streaming clustering
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "scikit-learn MiniBatchKMeans default (max_iter=100)")]
+[PaperDefault(nameof(Tolerance), 0.0, Source = "scikit-learn MiniBatchKMeans default (tol=0.0)")]
 public class MiniBatchKMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

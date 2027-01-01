@@ -648,7 +648,8 @@ namespace AiDotNetTests.IntegrationTests.Training
                     Name = "ExponentialSmoothing",
                     Params = new Dictionary<string, object>
                     {
-                        { "seasonalPeriod", 4 }
+                        { "seasonalPeriod", 4 },
+                        { "seasonality", AiDotNet.Enums.SeasonalComponent.Additive }
                     }
                 },
                 Optimizer = new OptimizerConfig

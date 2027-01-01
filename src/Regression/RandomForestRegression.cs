@@ -166,6 +166,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
@@ -175,7 +176,6 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
                 $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
         }
 
-        _trees.Clear();
         var numFeatures = x.Columns;
         var numSamples = x.Rows;
 
@@ -194,6 +194,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         // pool until it was done, and other work of the same process (a web request) waited behind it.
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 
@@ -233,6 +234,27 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         var divisor = NumOps.FromDouble(_trees.Count);
         const int RowsPerBlock = 64;
         int blocks = (input.Rows + RowsPerBlock - 1) / RowsPerBlock;
+
+        // Fast path for hard-split double/float prediction using flat cache-friendly tree arrays.
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
+        {
+            var flatTrees = new DecisionTreeRegression<T>.FlatRegressionTree[_trees.Count];
+            bool allFlat = true;
+            for (int t = 0; t < _trees.Count; t++)
+            {
+                var flat = _trees[t].Flatten();
+                if (flat is null) { allFlat = false; break; }
+                flatTrees[t] = flat;
+            }
+
+            if (allFlat)
+            {
+                return await DecisionTreeRegression<T>.FlatRegressionTree.PredictEnsembleAsync(
+                    input, flatTrees, 0.0, 1.0 / flatTrees.Length, NumOps)
+                    .ConfigureAwait(false);
+            }
+        }
+
         if (blocks > 1 && !ParallelProcessingHelper.RunsOnCallingThread && (long)input.Rows * _trees.Count >= ParallelPredictionWork)
         {
             await Task.Run(() => System.Threading.Tasks.Parallel.For(0, blocks, b =>

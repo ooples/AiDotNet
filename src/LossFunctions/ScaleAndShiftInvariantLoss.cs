@@ -1,5 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -55,6 +62,11 @@ public class ScaleAndShiftInvariantLoss<T> : LossFunctionBase<T>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
         ValidateVectorLengths(predicted, actual);
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return ComputeDirectCpu(predicted.AsSpan(), actual.AsSpan(), 1, 1, predicted.Length);
+        }
+
         var shape = new[] { 1, 1, predicted.Length };
         var loss = ComputeTapeLoss(Engine.Reshape(predicted.AsTensor(), shape), Engine.Reshape(actual.AsTensor(), shape));
         return loss.Length == 0 ? NumOps.Zero : loss.GetFlat(0);
@@ -67,6 +79,22 @@ public class ScaleAndShiftInvariantLoss<T> : LossFunctionBase<T>
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (predicted.Length != target.Length)
             throw new ArgumentException($"Prediction ({predicted.Length}) and target ({target.Length}) sizes differ.");
+
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && TryGetImageDims(predicted._shape, out int b, out int h, out int w))
+        {
+            T val = ComputeDirectCpu(predicted.AsSpan(), target.AsSpan(), b, h, w);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
 
         var images = AsImages(predicted);
         var targets = Engine.Reshape(target, images.Shape.ToArray());
@@ -183,5 +211,247 @@ public class ScaleAndShiftInvariantLoss<T> : LossFunctionBase<T>
         if (rank == 1) return Engine.Reshape(x, new[] { 1, 1, x.Shape[0] });
         throw new ArgumentException(
             $"ScaleAndShiftInvariantLoss expects [H, W], [B, H, W] or [B, 1, H, W]; got [{string.Join(", ", x.Shape.ToArray())}].");
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static bool TryGetImageDims(int[] shape, out int batch, out int height, out int width)
+    {
+        int rank = shape.Length;
+        if (rank == 2) { batch = 1; height = shape[0]; width = shape[1]; return true; }
+        if (rank == 3) { batch = shape[0]; height = shape[1]; width = shape[2]; return true; }
+        if (rank == 4 && shape[1] == 1) { batch = shape[0]; height = shape[2]; width = shape[3]; return true; }
+        if (rank == 1) { batch = 1; height = 1; width = shape[0]; return true; }
+        batch = height = width = 0;
+        return false;
+    }
+
+    private T ComputeDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan, int batch, int height, int width)
+    {
+        int hw = height * width;
+        double invHw = 1.0 / hw;
+        double mseSum = 0.0;
+
+        int maxScales = Math.Min(_scales, 31);
+        Span<double> scaleGradSum = stackalloc double[maxScales];
+        scaleGradSum.Clear();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double pBase = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double tBase = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
+
+            for (int b = 0; b < batch; b++)
+            {
+                int offset = b * hw;
+                ref double pImg = ref Unsafe.Add(ref pBase, offset);
+                ref double tImg = ref Unsafe.Add(ref tBase, offset);
+
+                double sumP = 0.0, sumT = 0.0;
+                double minP = Unsafe.Add(ref pImg, 0);
+                double maxP = minP;
+                for (int i = 0; i < hw; i++)
+                {
+                    double p = Unsafe.Add(ref pImg, i);
+                    sumP += p;
+                    sumT += Unsafe.Add(ref tImg, i);
+                    if (p < minP) minP = p;
+                    if (p > maxP) maxP = p;
+                }
+
+                double scale = 0.0, shift = 0.0;
+                if (minP != maxP)
+                {
+                    double meanP = sumP * invHw;
+                    double meanT = sumT * invHw;
+                    double var = 0.0, cov = 0.0;
+                    for (int i = 0; i < hw; i++)
+                    {
+                        double cp = Unsafe.Add(ref pImg, i) - meanP;
+                        double ct = Unsafe.Add(ref tImg, i) - meanT;
+                        var += cp * cp;
+                        cov += cp * ct;
+                    }
+
+                    scale = cov / var;
+                    shift = meanT - scale * meanP;
+                }
+
+                for (int i = 0; i < hw; i++)
+                {
+                    double r = scale * Unsafe.Add(ref pImg, i) + shift - Unsafe.Add(ref tImg, i);
+                    mseSum += r * r;
+                }
+
+                if (_alpha > 0.0)
+                {
+                    for (int k = 0; k < maxScales; k++)
+                    {
+                        int step = 1 << k;
+                        int sh = (height + step - 1) / step;
+                        int sw = (width + step - 1) / step;
+                        if (sh <= 1 && sw <= 1) break;
+
+                        double gSum = 0.0;
+                        if (sw > 1)
+                        {
+                            for (int y = 0; y < height; y += step)
+                            {
+                                int row = y * width;
+                                double prev = scale * Unsafe.Add(ref pImg, row) + shift - Unsafe.Add(ref tImg, row);
+                                for (int x = step; x < width; x += step)
+                                {
+                                    int idx = row + x;
+                                    double curr = scale * Unsafe.Add(ref pImg, idx) + shift - Unsafe.Add(ref tImg, idx);
+                                    gSum += Math.Abs(curr - prev);
+                                    prev = curr;
+                                }
+                            }
+                        }
+
+                        if (sh > 1)
+                        {
+                            for (int y = step; y < height; y += step)
+                            {
+                                int row = y * width;
+                                int prevRow = (y - step) * width;
+                                for (int x = 0; x < width; x += step)
+                                {
+                                    double curr = scale * Unsafe.Add(ref pImg, row + x) + shift - Unsafe.Add(ref tImg, row + x);
+                                    double prev = scale * Unsafe.Add(ref pImg, prevRow + x) + shift - Unsafe.Add(ref tImg, prevRow + x);
+                                    gSum += Math.Abs(curr - prev);
+                                }
+                            }
+                        }
+
+                        scaleGradSum[k] += gSum;
+                    }
+                }
+            }
+        }
+        else
+        {
+            ref float pBase = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float tBase = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
+
+            for (int b = 0; b < batch; b++)
+            {
+                int offset = b * hw;
+                ref float pImg = ref Unsafe.Add(ref pBase, offset);
+                ref float tImg = ref Unsafe.Add(ref tBase, offset);
+
+                double sumP = 0.0, sumT = 0.0;
+                float minP = Unsafe.Add(ref pImg, 0);
+                float maxP = minP;
+                for (int i = 0; i < hw; i++)
+                {
+                    float p = Unsafe.Add(ref pImg, i);
+                    sumP += p;
+                    sumT += Unsafe.Add(ref tImg, i);
+                    if (p < minP) minP = p;
+                    if (p > maxP) maxP = p;
+                }
+
+                double scale = 0.0, shift = 0.0;
+                if (minP != maxP)
+                {
+                    double meanP = sumP * invHw;
+                    double meanT = sumT * invHw;
+                    double var = 0.0, cov = 0.0;
+                    for (int i = 0; i < hw; i++)
+                    {
+                        double cp = Unsafe.Add(ref pImg, i) - meanP;
+                        double ct = Unsafe.Add(ref tImg, i) - meanT;
+                        var += cp * cp;
+                        cov += cp * ct;
+                    }
+
+                    scale = cov / var;
+                    shift = meanT - scale * meanP;
+                }
+
+                for (int i = 0; i < hw; i++)
+                {
+                    double r = scale * Unsafe.Add(ref pImg, i) + shift - Unsafe.Add(ref tImg, i);
+                    mseSum += r * r;
+                }
+
+                if (_alpha > 0.0)
+                {
+                    for (int k = 0; k < maxScales; k++)
+                    {
+                        int step = 1 << k;
+                        int sh = (height + step - 1) / step;
+                        int sw = (width + step - 1) / step;
+                        if (sh <= 1 && sw <= 1) break;
+
+                        double gSum = 0.0;
+                        if (sw > 1)
+                        {
+                            for (int y = 0; y < height; y += step)
+                            {
+                                int row = y * width;
+                                double prev = scale * Unsafe.Add(ref pImg, row) + shift - Unsafe.Add(ref tImg, row);
+                                for (int x = step; x < width; x += step)
+                                {
+                                    int idx = row + x;
+                                    double curr = scale * Unsafe.Add(ref pImg, idx) + shift - Unsafe.Add(ref tImg, idx);
+                                    gSum += Math.Abs(curr - prev);
+                                    prev = curr;
+                                }
+                            }
+                        }
+
+                        if (sh > 1)
+                        {
+                            for (int y = step; y < height; y += step)
+                            {
+                                int row = y * width;
+                                int prevRow = (y - step) * width;
+                                for (int x = 0; x < width; x += step)
+                                {
+                                    double curr = scale * Unsafe.Add(ref pImg, row + x) + shift - Unsafe.Add(ref tImg, row + x);
+                                    double prev = scale * Unsafe.Add(ref pImg, prevRow + x) + shift - Unsafe.Add(ref tImg, prevRow + x);
+                                    gSum += Math.Abs(curr - prev);
+                                }
+                            }
+                        }
+
+                        scaleGradSum[k] += gSum;
+                    }
+                }
+            }
+        }
+
+        double totalLoss = mseSum / (2.0 * batch * hw);
+        if (_alpha > 0.0)
+        {
+            double gradTotal = 0.0;
+            for (int k = 0; k < maxScales; k++)
+            {
+                int step = 1 << k;
+                int sh = (height + step - 1) / step;
+                int sw = (width + step - 1) / step;
+                if (sh <= 1 && sw <= 1) break;
+                double pixels = (double)batch * sh * sw;
+                gradTotal += scaleGradSum[k] / pixels;
+            }
+
+            totalLoss += _alpha * gradTotal;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            return Unsafe.As<double, T>(ref totalLoss);
+        }
+
+        float fVal = (float)totalLoss;
+        return Unsafe.As<float, T>(ref fVal);
     }
 }

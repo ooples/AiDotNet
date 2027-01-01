@@ -7,6 +7,8 @@ using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
@@ -83,7 +85,10 @@ namespace AiDotNet.Video.Enhancement;
     "https://arxiv.org/abs/2104.13371",
     Year = 2022,
     Authors = "Kelvin C.K. Chan, Shangchen Zhou, Xiangyu Xu, Chen Change Loy")]
-public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.9, Beta2 = 0.99,
+    Schedule = LearningRateSchedulerType.CosineAnnealing, TrainingSteps = 600000, MinLearningRate = 1e-7,
+    Source = "Chan et al., BasicVSR_PlusPlus/configs/basicvsr_plusplus_reds4.py, generator and lr_config.")]
+public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>, AiDotNet.Inference.IResolvesInferenceBranches
 {
     private readonly BasicVSRPlusPlusOptions _options;
 
@@ -167,6 +172,13 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// </summary>
     private ConvolutionalLayer<T>? _outputConv;
 
+    // This object holds canonical indices, never a second copy of any weights.
+    private BasicVsrPlusPlusGrid<T>? _grid;
+
+    // The 2x extension retains its 3C deformable alignment and uses the same
+    // six-level RGB flow estimator as the 4x grid on newly constructed models.
+    private SpyNetFlowBlock<T>? _twoFoldFlow;
+
     /// <summary>
     /// The upscaling factor (2 or 4).
     /// </summary>
@@ -192,17 +204,12 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// </summary>
     private readonly double _learningRate;
 
-    private AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>? _sgd;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _paperOptimizer;
 
-    // Plain SGD at the configured rate, without the clipping the optimizer options enable by default (this step never
-    // clipped).
-    private AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>> PlainSgd()
-        => _sgd ??= new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(null,
-            new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _learningRate,
-                EnableGradientClipping = false,
-            });
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PaperAdam()
+        => _paperOptimizer ??= PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(
+            this, learningRateOverride: _learningRate)
+            ?? throw new InvalidOperationException("BasicVSR++ requires its Adam training recipe.");
 
     /// <summary>
     /// Test-only hook: when true, the first-order (i±1) warped neighbour is zeroed in every propagation
@@ -226,13 +233,20 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
     #region Properties
 
-    private ConvolutionalLayer<T> FeatExtract => _featExtract ?? throw new InvalidOperationException(
+    // These names are part of the saved format. Even an alias with no separately
+    // owned weights has a generated auxiliary-layer group in historical files.
+    // The 4x grid has none of the legacy layers, so enumeration must allow null.
+    private ConvolutionalLayer<T>? FeatExtract => _featExtract;
+    private ConvolutionalLayer<T>? OutputConv => _outputConv;
+    private SpyNetLayer<T>? FlowEstimator => _flowEstimator;
+
+    private ConvolutionalLayer<T> LegacyFeatureExtractor() => FeatExtract ?? throw new InvalidOperationException(
         $"{GetType().Name}: Native BasicVSR++ layers are not initialized. This member is only available in native mode after successful construction.");
 
-    private ConvolutionalLayer<T> OutputConv => _outputConv ?? throw new InvalidOperationException(
+    private ConvolutionalLayer<T> LegacyOutput() => OutputConv ?? throw new InvalidOperationException(
         $"{GetType().Name}: Native BasicVSR++ layers are not initialized. This member is only available in native mode after successful construction.");
 
-    private SpyNetLayer<T> FlowEstimator => _flowEstimator ?? throw new InvalidOperationException(
+    private SpyNetLayer<T> LegacyFlow() => FlowEstimator ?? throw new InvalidOperationException(
         $"{GetType().Name}: Flow estimator is only available in native mode after successful native-layer initialization.");
 
     /// <summary>
@@ -275,31 +289,9 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// Creates a BasicVSR++ model for native training and inference.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="scaleFactor">Upscaling factor (2 or 4). Default: 4.</param>
-    /// <param name="numFeatures">Number of feature channels. Default: 64.</param>
-    /// <param name="numResidualBlocks">Number of residual blocks. Default: 15.</param>
-    /// <param name="numPropagations">Number of propagation iterations. Default: 2.</param>
-    /// <param name="learningRate">Learning rate for training. Default: 0.0001.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Create a BasicVSR++ model with sensible defaults:
-    /// <code>
-    /// var arch = new NeuralNetworkArchitecture&lt;double&gt;(
-    ///     inputType: InputType.ThreeDimensional,
-///     taskType: NeuralNetworkTaskType.Generative,
-    ///     inputHeight: 64, inputWidth: 64, inputDepth: 3);
-    /// var model = new BasicVSRPlusPlus&lt;double&gt;(arch);
-    /// </code>
-    ///
-    /// For faster training (lower quality):
-    /// <code>
-    /// var model = new BasicVSRPlusPlus&lt;double&gt;(arch,
-    ///     scaleFactor: 2,
-    ///     numFeatures: 32,
-    ///     numResidualBlocks: 8);
-    /// </code>
-    /// </para>
-    /// </remarks>
+    /// <param name="options">Model settings supplied through AiModelBuilder. The native 4x RGB
+    /// graph defaults to 64 feature channels, seven residual blocks in each of four propagation
+    /// branches and a peak learning rate of 0.0001. The 2x extension retains its own layout.</param>
     public BasicVSRPlusPlus(
         NeuralNetworkArchitecture<T> architecture,
         BasicVSRPlusPlusOptions? options = null)
@@ -323,6 +315,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         _numResidualBlocks = _options.NumResidualBlocks;
         _numPropagations = _options.NumPropagations;
         _learningRate = _options.LearningRate;
+        SetBaseTrainOptimizer(PaperAdam());
 
         _residualBlocks = [];
         _backwardAlignments = [];
@@ -339,28 +332,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="onnxModelPath">Path to the pretrained ONNX model.</param>
-    /// <param name="scaleFactor">Upscaling factor of the pretrained model. Default: 4.</param>
-    /// <param name="numFeatures">Number of feature channels in the model. Default: 64 (standard BasicVSR++ architecture).</param>
-    /// <param name="numResidualBlocks">Number of residual blocks. Default: 15 (standard BasicVSR++ architecture).</param>
-    /// <param name="numPropagations">Number of propagation iterations. Default: 2 (standard BasicVSR++ architecture).</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Use this when you have a pretrained BasicVSR++ model:
-    /// <code>
-    /// var arch = new NeuralNetworkArchitecture&lt;double&gt;(
-    ///     inputType: InputType.ThreeDimensional,
-///     taskType: NeuralNetworkTaskType.Generative,
-    ///     inputHeight: 64, inputWidth: 64, inputDepth: 3);
-    /// var model = new BasicVSRPlusPlus&lt;double&gt;(arch, "basicvsrpp_x4.onnx");
-    /// var hrFrames = model.EnhanceVideo(lrFrames);
-    /// </code>
-    /// </para>
-    /// <para>
-    /// <b>Note:</b> The architecture parameters (numFeatures, numResidualBlocks, numPropagations)
-    /// default to the standard BasicVSR++ values. If your ONNX model uses a different architecture,
-    /// provide the correct values to ensure accurate metadata reporting.
-    /// </para>
-    /// </remarks>
+    /// <param name="options">Architecture metadata matching the supplied ONNX model.</param>
     public BasicVSRPlusPlus(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -387,6 +359,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         _numResidualBlocks = _options.NumResidualBlocks;
         _numPropagations = _options.NumPropagations;
         _learningRate = _options.LearningRate;
+        SetBaseTrainOptimizer(PaperAdam());
 
         _residualBlocks = [];
         _backwardAlignments = [];
@@ -417,6 +390,11 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         {
             Layers.AddRange(Architecture.Layers);
         }
+        else if (_scaleFactor == 4 && channels == 3)
+        {
+            _grid = new BasicVsrPlusPlusGrid<T>(Layers, _numFeatures, _numResidualBlocks, _numPropagations);
+            return;
+        }
         else
         {
             var layers = LayerHelper<T>.CreateBasicVSRPlusPlusLayers(
@@ -424,14 +402,61 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
                 _numFeatures, _scaleFactor,
                 _numResidualBlocks, _numPropagations,
                 numLevels: 5, deformGroups: 8, growthChannels: 32).ToList();
+            if (_scaleFactor == 2 && channels == 3)
+            {
+                // Keep the legacy helper's feature, alignment and upsampling
+                // layers. The new flow estimator precedes them in Layers.
+                (layers[0] as IDisposable)?.Dispose();
+                layers.RemoveAt(0);
+                _twoFoldFlow = new SpyNetFlowBlock<T>(Layers);
+            }
             Layers.AddRange(layers);
         }
 
-        // Distribute layers to sub-lists for forward pass
+        BindNativeLayout();
+    }
+
+    // Older 2x and 4x files start with one SpyNetLayer. New RGB layouts start
+    // with the first 7x7 convolution of the six-level SPyNet.
+    private void BindNativeLayout()
+    {
+        if (Layers.Count == 0) return;
+        if (Layers[0] is ConvolutionalLayer<T> && _scaleFactor == 4)
+        {
+            if (_grid is null)
+                BuildFromConstructionSequence(() => _grid = new BasicVsrPlusPlusGrid<T>(new List<ILayer<T>>(), _numFeatures, _numResidualBlocks, _numPropagations));
+            if (_grid is null || Layers.Count != _grid.LayerCount)
+                throw new InvalidOperationException($"BasicVSR++ needs {_grid?.LayerCount ?? 0} layers for its grid, found {Layers.Count}.");
+            return;
+        }
+        bool twoFold = _scaleFactor == 2 && Layers[0] is ConvolutionalLayer<T>;
+        if (_grid is null && _outputConv is not null &&
+            (twoFold ? _twoFoldFlow is not null && ReferenceEquals(_featExtract, Layers[_twoFoldFlow.Count])
+                     : ReferenceEquals(_flowEstimator, Layers[0]))
+            && ReferenceEquals(_outputConv, Layers[Layers.Count - 1])
+            && _residualBlocks.Count == _numResidualBlocks) return;
+        _grid = null;
+        _residualBlocks.Clear();
+        _backwardAlignments.Clear();
+        _forwardAlignments.Clear();
+        _backwardConvs.Clear();
+        _forwardConvs.Clear();
+        _upsampleConvs.Clear();
+        _upsampleLayers.Clear();
         int idx = 0;
 
-        // SPyNet flow estimator
-        _flowEstimator = (SpyNetLayer<T>)Layers[idx++];
+        if (twoFold)
+        {
+            _flowEstimator = null;
+            if (_twoFoldFlow is null)
+                BuildFromConstructionSequence(() => _twoFoldFlow = new SpyNetFlowBlock<T>(new List<ILayer<T>>()));
+            idx = _twoFoldFlow is not null ? _twoFoldFlow.Count : 0;
+        }
+        else
+        {
+            _twoFoldFlow = null;
+            _flowEstimator = (SpyNetLayer<T>)Layers[idx++];
+        }
 
         // Feature extraction
         _featExtract = (ConvolutionalLayer<T>)Layers[idx++];
@@ -463,6 +488,42 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         _outputConv = (ConvolutionalLayer<T>)Layers[idx++];
     }
 
+    /// <inheritdoc/>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (LayerShapesResolved || !_useNativeMode || Layers.Count == 0) return;
+        BindNativeLayout();
+
+        // The flat parameter order is not the forward graph. Alignment receives the current
+        // feature and two temporal neighbours (3C), and propagation receives the current and
+        // aligned features (2C). A sequential shape walk sizes both kernels for C channels.
+        // Two frames exercise both directions, including the zero-filled second-order slots.
+        using var noGrad = new NoGradScope<T>();
+        int side = _grid is null && _twoFoldFlow is null ? 1 << (LegacyFlow().NumLevels - 1) : 16;
+        int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
+        using var clip = new Tensor<T>([2, channels, side, side]);
+        using var output = EnhanceNormalized(clip);
+        MarkLayerShapesResolved();
+    }
+
+    // Older singleton-batch models were laid out as a sequential chain. The alignment
+    // and fusion kernels all took C inputs. These saved kernels cannot process 3C
+    // temporal features, and the released forward only applied the spatial head.
+    // Use the actual widths so a clone and a re-saved file retain the same behavior.
+    private bool HasFrameOnlyLayout()
+    {
+        if (_numPropagations == 0 || _backwardConvs[0].InputDepth != _numFeatures) return false;
+        for (int i = 0; i < _numPropagations; i++)
+        {
+            if (_backwardConvs[i].InputDepth != _numFeatures ||
+                _forwardConvs[i].InputDepth != _numFeatures ||
+                _backwardAlignments[i].GetInputShape()[0] != _numFeatures ||
+                _forwardAlignments[i].GetInputShape()[0] != _numFeatures)
+                return false;
+        }
+        return true;
+    }
+
     #endregion
 
     #region Public Methods
@@ -470,10 +531,8 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// <summary>
     /// Enhances a sequence of video frames using temporal super-resolution.
     /// </summary>
-    /// <param name="frames">Input frames tensor with shape [numFrames, channels, height, width], or a single
-    /// frame [channels, height, width].</param>
-    /// <returns>Enhanced frames tensor with shape [numFrames, channels, height*scale, width*scale], or
-    /// [channels, height*scale, width*scale] for a single frame.</returns>
+    /// <param name="frames">A single frame [C,H,W], a clip [T,C,H,W], or a batch [B,T,C,H,W].</param>
+    /// <returns>Enhanced frames with the same leading dimensions and both spatial dimensions multiplied by the scale.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Pass your low-resolution video frames as a 4D tensor:
@@ -505,6 +564,41 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     {
         if (_useNativeMode)
         {
+            BindNativeLayout();
+            if (_grid is null && _twoFoldFlow is null && (frames.Rank is 4 or 5) && HasFrameOnlyLayout())
+            {
+                // Restore the old [1, T, C, H, W] execution: time was the image batch
+                // and there was one spatial step. Keep separate clips independent.
+                var shape = frames.Shape.ToArray();
+                int images = shape.Length == 5 ? checked(shape[0] * shape[1]) : shape[0];
+                if (images == 0)
+                    throw new ArgumentException("BasicVSR++ requires at least one frame.", nameof(frames));
+                var batch = Engine.Reshape(frames, [1, images, shape[^3], shape[^2], shape[^1]]);
+                var enhanced = EnhanceVideoNative(batch, activations);
+                shape[^2] = enhanced.Shape[3];
+                shape[^1] = enhanced.Shape[4];
+                return Engine.Reshape(enhanced, shape);
+            }
+
+            if (frames.Rank == 5)
+            {
+                // Streaming loaders add a batch axis to each clip. Keep propagation inside
+                // each example, including singleton batches where interpreting B as time
+                // would skip every alignment layer. Slicing and stacking stay on the tape.
+                if (frames.Shape[0] == 0)
+                    throw new ArgumentException("BasicVSR++ requires at least one clip.", nameof(frames));
+                var enhancedClips = new Tensor<T>[frames.Shape[0]];
+                for (int i = 0; i < enhancedClips.Length; i++)
+                {
+                    var captured = activations is null ? null : new Dictionary<string, Tensor<T>>();
+                    enhancedClips[i] = EnhanceVideoNative(Engine.TensorSliceAxis(frames, 0, i), captured);
+                    if (activations is not null && captured is not null)
+                        foreach (var entry in captured)
+                            activations[$"Clip{i}_{entry.Key}"] = entry.Value;
+                }
+                return Engine.TensorStack(enhancedClips, axis: 0);
+            }
+
             if (frames.Rank == 3)
             {
                 // Recorded reshapes, so training through a single frame keeps its gradient path.
@@ -528,10 +622,9 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     }
 
     /// <inheritdoc/>
-    /// <inheritdoc/>
     /// <remarks>
-    /// The configured loss (Charbonnier by default) of the enhanced clip against the target, with the paper's plain
-    /// SGD.
+    /// The configured loss (Charbonnier by default) over all frames. The REDS recipe uses Adam with
+    /// cosine decay unless the caller has configured an optimizer through the builder.
     /// </remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {
@@ -544,7 +637,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
                 new[] { input, expectedOutput },
                 data => loss.ComputeTapeLoss(EnhanceNormalized(PreprocessFrames(data[0])), NormalizeFrames(data[1])))
             {
-                Optimizer = PlainSgd(),
+                Optimizer = TrainingOptimizer ?? PaperAdam(),
                 Parameters = () => TapeTrainingStep<T>.CollectParameters(Layers),
             },
         };
@@ -580,7 +673,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         for (int i = 0; i < _upsampleLayers.Count; i++)
             hr = _upsampleLayers[i].Forward(_upsampleConvs[i].Forward(hr));
         var convHr = _convHr ?? throw new InvalidOperationException("conv_hr has not been initialized.");
-        hr = OutputConv.Forward(convHr.Forward(hr));
+        hr = LegacyOutput().Forward(convHr.Forward(hr));
 
         bool unbatched = lowResFrame.Rank == 3;
         var lq = unbatched
@@ -595,6 +688,10 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
     private Tensor<T> EnhanceVideoNative(Tensor<T> frames, Dictionary<string, Tensor<T>>? activations = null)
     {
+        if (_grid is not null)
+            return _grid.Forward(Engine, Layers, frames, DisableFirstOrderPropagationForTesting,
+                BackwardAlignInputRecorder, activations);
+
         int numFrames = frames.Shape[0];
 
         // --- 1. Shallow feature extraction per frame (tape-differentiable) ---
@@ -603,18 +700,15 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         var frameFeatures = new List<Tensor<T>>(numFrames);
         for (int i = 0; i < numFrames; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var frame = ExtractFrameTape(frames, i);
-            frameFeatures.Add(FeatExtract.Forward(frame));
+            frameFeatures.Add(LegacyFeatureExtractor().Forward(frame));
             if (activations is not null) activations[$"FeatExtract_Frame{i}"] = frameFeatures[i].Clone();
         }
 
         // --- 2. Optical flow between adjacent frames (motion guidance) ---
-        // SPyNet estimates the flow between each adjacent pair; the flow is used
-        // only to warp features toward their neighbours. As in Chan et al. 2022,
-        // where the flow network is pre-trained and the reconstruction network is
-        // what the training objective optimizes, the flow acts as a fixed sampling
-        // guide — but the warped FEATURES stay on the autodiff tape (via
-        // Engine.GridSample), so their gradients reach the layers that produced them.
+        // Preserve the original fixed sampling guides for older checkpoints.
+        // The six-level RGB estimator learns from the reconstruction gradient.
         var flows = ComputeFlows(frames, numFrames);
         if (activations is not null && flows.Count > 0) activations["Flow_Forward_0"] = flows[0].forward.Clone();
 
@@ -628,6 +722,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         var outputFrames = new List<Tensor<T>>(numFrames);
         for (int i = 0; i < numFrames; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var feat = propagated[i];
 
             foreach (var block in _residualBlocks)
@@ -678,9 +773,9 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// al. 2022): the flow from frame i to frame i±2 is <paramref name="baseFlow"/> (i→i±1) followed by
     /// <paramref name="nextFlow"/> (i±1→i±2). At pixel p the composed displacement is
     /// baseFlow(p) + nextFlow(p + baseFlow(p)) — sample the second hop at the location the first hop lands
-    /// on, then add the two hops. Flows are FIXED sampling guides (their values are not differentiated,
-    /// exactly like the single-hop flows; <see cref="BuildFlowGrid"/> stops their gradient), and the composition is
-    /// a recorded add, so a compiled plan composes each clip's own flows.
+    /// on, then add the two hops. The composition is a recorded add, so a compiled
+    /// plan composes each clip's own flows. <see cref="BuildFlowGrid"/> keeps
+    /// sampling guides fixed only on the original compact-flow layout.
     /// </summary>
     private Tensor<T> ComposeFlow(Tensor<T> baseFlow, Tensor<T> nextFlow)
     {
@@ -701,14 +796,28 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     {
         var flows = new List<(Tensor<T> forward, Tensor<T> backward)>();
 
+        if (_twoFoldFlow is not null && numFrames > 1)
+        {
+            int pairs = numFrames - 1;
+            var first = Engine.TensorNarrow(frames, 0, 0, pairs);
+            var last = Engine.TensorNarrow(frames, 0, 1, pairs);
+            var both = _twoFoldFlow.Flow(Engine, Layers,
+                Engine.TensorConcatenate(new[] { first, last }, 0),
+                Engine.TensorConcatenate(new[] { last, first }, 0));
+            for (int i = 0; i < pairs; i++)
+                flows.Add((Engine.TensorSliceAxis(both, 0, i), Engine.TensorSliceAxis(both, 0, pairs + i)));
+            return flows;
+        }
+
         for (int i = 0; i < numFrames - 1; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var frame1 = ExtractFrameTape(frames, i);
             var frame2 = ExtractFrameTape(frames, i + 1);
 
             // Forward flow: frame i -> frame i+1; backward flow: frame i+1 -> frame i.
-            var forwardFlow = FlowEstimator.EstimateFlowOfUnitFrames(frame1, frame2);
-            var backwardFlow = FlowEstimator.EstimateFlowOfUnitFrames(frame2, frame1);
+            var forwardFlow = LegacyFlow().EstimateFlowOfUnitFrames(frame1, frame2);
+            var backwardFlow = LegacyFlow().EstimateFlowOfUnitFrames(frame2, frame1);
 
             flows.Add((forwardFlow, backwardFlow));
         }
@@ -734,6 +843,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
         for (int iter = 0; iter < _numPropagations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Backward propagation (last -> first): SECOND-ORDER grid propagation (Chan et al. 2022,
             // Sec. 3.1). Each frame aggregates BOTH its immediate successor (i+1) and its second successor
             // (i+2). GridSample maps a target pixel p to source p + flow[p], so aligning frame i+1 onto
@@ -745,6 +855,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var backwardFeats = new List<Tensor<T>>(propagatedFeatures);
             for (int i = numFrames - 2; i >= 0; i--)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var warp1 = WarpFeatureTape(backwardFeats[i + 1], flows[i].forward);
                 var warp2 = (i + 2 < numFrames)
                     ? WarpFeatureTape(backwardFeats[i + 2], ComposeFlow(flows[i].forward, flows[i + 1].forward))
@@ -766,6 +877,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var forwardFeats = new List<Tensor<T>>(backwardFeats);
             for (int i = 1; i < numFrames; i++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var warp1 = WarpFeatureTape(forwardFeats[i - 1], flows[i - 1].backward);
                 var warp2 = (i - 2 >= 0)
                     ? WarpFeatureTape(forwardFeats[i - 2], ComposeFlow(flows[i - 1].backward, flows[i - 2].backward))
@@ -817,7 +929,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// </summary>
     private Tensor<T> BuildFlowGrid(Tensor<T> flow, int height, int width)
     {
-        // The flow is a fixed sampling guide: StopGradient keeps it out of the gradient, and building the grid from
+        // Older layouts use a fixed sampling guide. For both layouts, building the grid from
         // recorded ops (the pixel grid is a constant, the displacement is not) rather than reading the flow's values
         // on the host keeps a compiled training plan sampling along each clip's own flow. Reading them baked the
         // first clip's flow into the plan.
@@ -832,7 +944,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             new[] { NumOps.FromDouble(widthNorm), NumOps.FromDouble(heightNorm) }, new[] { 1, 1, 1, 2 });
 
         // Flow channel 0 = dx, channel 1 = dy (channels-first [2, H, W], or [1, 2, H, W]).
-        var guide = Engine.Reshape(Engine.StopGradient(flow), new[] { 1, 2, height, width });
+        var guide = Engine.Reshape(_twoFoldFlow is null ? Engine.StopGradient(flow) : flow, new[] { 1, 2, height, width });
         var displacement = Engine.TensorPermute(guide, new[] { 0, 2, 3, 1 });
         return Engine.TensorAdd(pixels, Engine.TensorMultiply(displacement, normalization));
     }
@@ -900,6 +1012,8 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
+        if (_grid is not null && Layers.Count == _grid.LayerCount) return;
+        if (_twoFoldFlow is not null && Layers.Count > _twoFoldFlow.Count && Layers[0] is ConvolutionalLayer<T>) return;
         ClearLayers();
 
         // Mirror InitializeNativeLayers' construction order exactly so the flat

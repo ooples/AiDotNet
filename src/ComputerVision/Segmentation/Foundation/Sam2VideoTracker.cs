@@ -81,6 +81,8 @@ internal sealed class Sam2VideoTracker<T>
     /// alike.</summary>
     public static bool UseMultimask(Tensor<T>? labels) => (labels?.Shape[1] ?? 0) <= 1;
 
+    internal bool AutomaticForeground { get; init; }
+
     /// <summary>
     /// SAM 2's heads on (memory-conditioned) features <c>[1, Dim, g, g]</c>: the prompt encoder and mask decoder, masks
     /// set to −1024 when the object score says the object is absent, upsampled to the image, the best by predicted IoU
@@ -96,29 +98,56 @@ internal sealed class Sam2VideoTracker<T>
             lowMask = maskInput.Shape[2] == side && maskInput.Shape[3] == side ? maskInput : SpatialResampling.ResizeAntialias(_engine, maskInput, side, side);
         var (sparse, dense) = _net.EncodePrompts(points, labels, null, lowMask);
         var (masks, iou, tokens, objectScore) = _net.DecodeAll(features, highRes0, highRes1, _net.DensePositional(), sparse, dense);
-        var (multi, ious, firstToken) = _net.SelectOutputs(masks, iou, multimask);
+        var (multi, ious, firstToken) = AutomaticForeground
+            ? _net.PrimaryMask(masks, iou) : _net.SelectOutputs(masks, iou, multimask);
         int count = multi.Shape[1];
-        bool present = NumOps.ToDouble(objectScore[0, 0]) > 0;
-        if (!present)
+        var presentMask = _engine.TensorGreaterThan(_engine.Reshape(objectScore, new[] { 1 }), NumOps.Zero);
+        // Foreground training must receive differentiable mask logits even when the
+        // object-presence prediction is wrong. Tracking keeps the occlusion gate.
+        if (!AutomaticForeground)
         {
-            multi = new Tensor<T>(multi.Shape.ToArray());
-            multi.AsWritableSpan().Fill(NumOps.FromDouble(NoObjectScore));
+            var absent = new Tensor<T>(multi.Shape.ToArray());
+            absent.AsWritableSpan().Fill(NumOps.FromDouble(NoObjectScore));
+            multi = _engine.TensorWhere(
+                _engine.TensorBroadcastTo(_engine.Reshape(presentMask, new[] { 1, 1, 1, 1 }), multi.Shape.ToArray()),
+                multi, absent);
         }
         var multiHigh = SpatialResampling.Resize(_engine, multi, size, size);
-        int best = 0;
-        if (multimask)
+        Tensor<T> low;
+        Tensor<T> high;
+        Tensor<T> token;
+        if (count == 1 || !multimask)
         {
-            double top = double.NegativeInfinity;
-            for (int k = 0; k < count; k++)
+            low = count == 1 ? multi : _engine.TensorSlice(multi, new[] { 0, 0, 0, 0 }, new[] { 1, 1, side, side });
+            high = count == 1 ? multiHigh : _engine.TensorSlice(multiHigh, new[] { 0, 0, 0, 0 }, new[] { 1, 1, size, size });
+            token = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, firstToken, 0 }, new[] { 1, 1, c.Dim }), new[] { 1, c.Dim });
+        }
+        else
+        {
+            var bestScore = _engine.TensorSlice(ious, new[] { 0, 0 }, new[] { 1, 1 });
+            low = _engine.TensorSlice(multi, new[] { 0, 0, 0, 0 }, new[] { 1, 1, side, side });
+            high = _engine.TensorSlice(multiHigh, new[] { 0, 0, 0, 0 }, new[] { 1, 1, size, size });
+            token = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, firstToken, 0 }, new[] { 1, 1, c.Dim }), new[] { 1, c.Dim });
+            for (int k = 1; k < count; k++)
             {
-                double v = NumOps.ToDouble(ious[0, k]);
-                if (v > top) { top = v; best = k; }
+                var candScore = _engine.TensorSlice(ious, new[] { 0, k }, new[] { 1, 1 });
+                var better = _engine.TensorGreaterThan(candScore, bestScore);
+                var better4d = _engine.Reshape(better, new[] { 1, 1, 1, 1 });
+                bestScore = _engine.TensorWhere(better, candScore, bestScore);
+                low = _engine.TensorWhere(_engine.TensorBroadcastTo(better4d, new[] { 1, 1, side, side }),
+                    _engine.TensorSlice(multi, new[] { 0, k, 0, 0 }, new[] { 1, 1, side, side }), low);
+                high = _engine.TensorWhere(_engine.TensorBroadcastTo(better4d, new[] { 1, 1, size, size }),
+                    _engine.TensorSlice(multiHigh, new[] { 0, k, 0, 0 }, new[] { 1, 1, size, size }), high);
+                token = _engine.TensorWhere(_engine.TensorBroadcastTo(better, new[] { 1, c.Dim }),
+                    _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, firstToken + k, 0 }, new[] { 1, 1, c.Dim }), new[] { 1, c.Dim }),
+                    token);
             }
         }
-        var low = count == 1 ? multi : _engine.TensorSlice(multi, new[] { 0, best, 0, 0 }, new[] { 1, 1, side, side });
-        var high = count == 1 ? multiHigh : _engine.TensorSlice(multiHigh, new[] { 0, best, 0, 0 }, new[] { 1, 1, size, size });
-        var token = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, firstToken + best, 0 }, new[] { 1, 1, c.Dim }), new[] { 1, c.Dim });
-        var pointer = present ? _net.ObjectPointer(token) : _net.NoObjectPointerValue();
+        var objPtr = _net.ObjectPointer(token);
+        var noObjPtr = _net.NoObjectPointerValue();
+        var pointer = _engine.TensorWhere(
+            _engine.TensorBroadcastTo(_engine.Reshape(presentMask, new[] { 1, 1 }), objPtr.Shape.ToArray()),
+            objPtr, noObjPtr);
         return new Sam2Heads<T>(multi, multiHigh, ious, low, high, pointer, objectScore);
     }
 

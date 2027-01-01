@@ -276,6 +276,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             session = new InferenceSession(onnxModelPath);
             OnnxSession = session;
             _optimizer = optimizer ?? CreatePaperOptimizer();
+            if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+            else SetBaseTrainOptimizer(optimizer);
             _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
@@ -362,6 +364,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         _dropout = options.Dropout;
 
         _optimizer = optimizer ?? CreatePaperOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
@@ -616,7 +620,9 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         while (stepsRemaining > 0)
         {
             var forecast = Forecast(currentInput);
+            // Custom layers or an ONNX model can forecast more or fewer steps than the horizon.
             int stepsToUse = Math.Min(stepsRemaining, _predictionHorizon);
+            forecast = ForecastWindowOps.LeadingSteps(forecast, currentInput, ref stepsToUse, _numFeatures);
             allPredictions.Add(forecast);
             stepsRemaining -= stepsToUse;
 
@@ -825,170 +831,25 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ApplyRevIN(Tensor<T> input, bool normalize)
     {
-        var result = new Tensor<T>(input._shape);
-
         if (normalize)
         {
-            _instanceMean = CalculateInstanceMean(input);
-            _instanceStd = CalculateInstanceStd(input, _instanceMean);
-
-            // (x - mean[i % F]) / stdev[i % F] over the full feature rows and the partial tail row, where
-            // stdev = sqrt(var + eps) as in the RevIN reference, so denormalizing by stdev is its exact inverse.
+            // Per (instance, feature) over the time axis only, as in the RevIN reference, so that no row's forecast
+            // depends on the rest of its batch. The statistics are constants for the reverse step.
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var (rows, tail) = FeatureRows(input);
-            var denominator = _instanceStd;
-            var rowShape = rows._shape;
-            var normalizedRows = Engine.TensorDivide(
-                Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.Reshape(_instanceMean, new[] { 1, _numFeatures }), rowShape)),
-                Engine.TensorBroadcastTo(Engine.Reshape(denominator, new[] { 1, _numFeatures }), rowShape));
-            var flatResult = Engine.Reshape(normalizedRows, new[] { normalizedRows.Length });
-            if (tail is not null)
-            {
-                int tailLength = tail.Length;
-                var normalizedTail = Engine.TensorDivide(
-                    Engine.TensorSubtract(tail, Engine.TensorNarrow(_instanceMean, 0, 0, tailLength).Contiguous()),
-                    Engine.TensorNarrow(denominator, 0, 0, tailLength).Contiguous());
-                flatResult = Engine.TensorConcatenate(new[] { flatResult, normalizedTail }, 0);
-            }
-
-            result = Engine.Reshape(flatResult, input._shape);
-        }
-        else
-        {
-            if (_instanceMean is null || _instanceStd is null)
-                return input;
-
-            // Tape-connected denormalization (output * std + mean, per-feature
-            // stats broadcast over the trailing feature axis). The manual copy
-            // detached the graph before the loss, zeroing gradients. Stats are
-            // constants (paper-faithful reversible affine).
-            var scaled = Engine.TensorMultiply(input, _instanceStd);
-            return Engine.TensorAdd(scaled, _instanceMean);
+            var normalized = NormalizePerInstanceFeatureOnTape(input, _numFeatures, RevINEpsilon, out var mean, out var std);
+            _instanceMean = mean;
+            _instanceStd = std;
+            return normalized;
         }
 
-        return result;
-    }
+        if (_instanceMean is null || _instanceStd is null)
+            return input;
 
-    /// <summary>
-    /// Calculates the mean for each feature.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, CalculateInstanceMean performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateInstanceMean(Tensor<T> input)
-    {
-        // Element i belongs to feature i % F: sum the full rows and the partial tail row, then divide by
-        // the number of values each feature actually has (one more for the features the tail reaches).
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var counts = FeatureSampleCounts(input.Length);
-        var (rows, tail) = FeatureRows(input);
-        var sum = AddFeatureTail(Engine.ReduceSum(rows, new[] { 0 }, false), tail);
-        var mean = Engine.TensorDivide(sum, counts);
-        if (TensorReductionHelper.AllFinite(Engine, mean) || !TensorReductionHelper.AllFinite(Engine, input))
-            return mean;
-
-        // In Half a feature's sum passes 65504 long before its mean does: sum in units of c = max |x| + 1 instead,
-        // where a sum of n values is at most n.
-        T scale = InstanceScale(input);
-        var (unitRows, unitTail) = FeatureRows(Engine.TensorDivideScalar(input, scale));
-        var unitSum = AddFeatureTail(Engine.ReduceSum(unitRows, new[] { 0 }, false), unitTail);
-        return Engine.TensorMultiplyScalar(Engine.TensorDivide(unitSum, counts), scale);
-    }
-
-    /// <summary>The unit, max |x| + 1, the instance statistics fall back to when their direct sums overflow.</summary>
-    private T InstanceScale(Tensor<T> input)
-        => NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(input)), NumOps.One);
-
-    /// <summary>
-    /// Calculates the standard deviation for each feature.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, CalculateInstanceStd performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateInstanceStd(Tensor<T> input, Tensor<T> mean)
-    {
-        // RevIN (Kim et al. 2022): stdev = sqrt(population variance + eps) per feature, where element i
-        // belongs to feature i % F and each feature divides by its own count.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var counts = FeatureSampleCounts(input.Length);
-        var (rows, tail) = FeatureRows(input);
-        var centered = Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.Reshape(mean, new[] { 1, _numFeatures }), rows._shape));
-        Tensor<T>? centeredTail = tail is null
-            ? null
-            : Engine.TensorSubtract(tail, Engine.TensorNarrow(mean, 0, 0, tail.Length).Contiguous());
-        var sumSq = AddFeatureTail(
-            Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 0 }, false),
-            centeredTail is null ? null : Engine.TensorMultiply(centeredTail, centeredTail));
-        var std = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorDivide(sumSq, counts), NumOps.FromDouble(RevINEpsilon)));
-        if (TensorReductionHelper.AllFinite(Engine, std)
-            || !TensorReductionHelper.AllFinite(Engine, input) || !TensorReductionHelper.AllFinite(Engine, mean))
-            return std;
-
-        // In Half the sum of squared deviations passes 65504 long before the std does (40 values near 200 give 9e5),
-        // so the std was infinite and every normalized value 0. In units of c = max |x| + 1 every squared deviation
-        // is at most 4, and std = c * sqrt(sum (u - mean(u))^2 / n + eps / c^2).
-        T scale = InstanceScale(input);
-        var unitMean = Engine.TensorDivideScalar(mean, scale);
-        var (unitRows, unitTail) = FeatureRows(Engine.TensorDivideScalar(input, scale));
-        var unitCentered = Engine.TensorSubtract(
-            unitRows, Engine.TensorBroadcastTo(Engine.Reshape(unitMean, new[] { 1, _numFeatures }), unitRows._shape));
-        Tensor<T>? unitCenteredTail = unitTail is null
-            ? null
-            : Engine.TensorSubtract(unitTail, Engine.TensorNarrow(unitMean, 0, 0, unitTail.Length).Contiguous());
-        var unitSumSq = AddFeatureTail(
-            Engine.ReduceSum(Engine.TensorMultiply(unitCentered, unitCentered), new[] { 0 }, false),
-            unitCenteredTail is null ? null : Engine.TensorMultiply(unitCenteredTail, unitCenteredTail));
-        T unitEpsilon = NumOps.Divide(NumOps.FromDouble(RevINEpsilon), NumOps.Multiply(scale, scale));
-        return Engine.TensorMultiplyScalar(
-            Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorDivide(unitSumSq, counts), unitEpsilon)), scale);
+        return DenormalizePerInstanceFeature(input, _instanceMean, _instanceStd);
     }
 
     /// <summary>Added to each feature's variance before the square root (the RevIN reference's eps).</summary>
     private const double RevINEpsilon = 1e-5;
-
-    /// <summary>
-    /// How many values each feature has in a flat input of the given length: the full rows, plus one for
-    /// the features 0..tail-1 that the trailing partial row reaches.
-    /// </summary>
-    private Tensor<T> FeatureSampleCounts(int length)
-    {
-        int rowCount = length / _numFeatures;
-        if (rowCount == 0)
-            throw new ArgumentException(
-                $"RevIN needs at least one time step for every feature: the input has {length} values for {_numFeatures} features.");
-        var counts = Engine.TensorFullLike(new Tensor<T>(new[] { _numFeatures }), NumOps.FromDouble(rowCount));
-        int tailLength = length - rowCount * _numFeatures;
-        if (tailLength == 0)
-            return counts;
-        var ones = Engine.TensorFullLike(new Tensor<T>(new[] { tailLength }), NumOps.One);
-        return AddFeatureTail(counts, ones);
-    }
-
-    /// <summary>The flat input as full [rows, F] feature rows plus the trailing partial row, if any.</summary>
-    private (Tensor<T> Rows, Tensor<T>? Tail) FeatureRows(Tensor<T> input)
-    {
-        int rowCount = input.Length / _numFeatures;
-        int tailLength = input.Length - rowCount * _numFeatures;
-        var flat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
-        var rows = rowCount > 0
-            ? Engine.Reshape(Engine.TensorNarrow(flat, 0, 0, rowCount * _numFeatures), new[] { rowCount, _numFeatures })
-            : new Tensor<T>(new[] { 0, _numFeatures });
-        return (rows, tailLength > 0 ? Engine.TensorNarrow(flat, 0, rowCount * _numFeatures, tailLength).Contiguous() : null);
-    }
-
-    /// <summary>Adds a partial tail row (features 0..tail-1) to per-feature totals.</summary>
-    private Tensor<T> AddFeatureTail(Tensor<T> totals, Tensor<T>? tail)
-    {
-        if (tail is null) return totals;
-        var padded = tail.Length == _numFeatures
-            ? tail
-            : Engine.TensorConcatenate(new[] { tail, new Tensor<T>(new[] { _numFeatures - tail.Length }) }, 0);
-        return Engine.TensorAdd(totals, padded);
-    }
 
     /// <summary>
     /// Shifts input with predictions for autoregressive forecasting.
@@ -1000,13 +861,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
     {
-        var newData = new T[input.Length];
-        int shiftAmount = stepsToShift * _numFeatures;
-
-        Array.Copy(input.Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
-        Array.Copy(predictions.Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
-
-        return new Tensor<T>(input._shape, new Vector<T>(newData));
+        // Each batch row moves on by its own predictions; [steps, features] is one row.
+        return ForecastWindowOps.MoveWindow(input, predictions, _sequenceLength, stepsToShift, _numFeatures);
     }
 
     /// <summary>
@@ -1019,15 +875,18 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
     {
+        if (predictions[0].Rank == 3 && predictions[0].Shape[0] > 1)
+            return ForecastWindowOps.ConcatenateLeadingSteps(predictions, totalSteps, _numFeatures);
+
         var outputData = new T[totalSteps * _numFeatures];
         int currentIdx = 0;
 
         foreach (var pred in predictions)
         {
             int stepsToCopy = Math.Min(_predictionHorizon, totalSteps - currentIdx / _numFeatures);
-            int elementsToCopy = stepsToCopy * _numFeatures;
+            int elementsToCopy = Math.Min(stepsToCopy * _numFeatures, pred.Length);
 
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
+            Array.Copy(pred.Contiguous().Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;
 
             if (currentIdx >= totalSteps * _numFeatures)

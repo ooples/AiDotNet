@@ -53,6 +53,8 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     private readonly TransformerNEROptions _options;
     private bool _useNativeMode;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly bool _optimizerExplicitlyConfigured;
+    private double _optimizerLearningRate;
     private bool _disposed;
     private readonly string _modelName;
     private readonly string _paperCitation;
@@ -109,6 +111,8 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         ValidateOptions();
         ApplyOptionsToBase();
 
+        _optimizerExplicitlyConfigured = optimizer is not null;
+        _optimizerLearningRate = _options.LearningRate;
         _optimizer = optimizer ?? CreateDefaultOptimizer();
 
         InitializeLayers();
@@ -166,7 +170,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     #region INERModel Methods
 
     /// <inheritdoc />
-    Task INERModel<T>.TrainAsync(
+    async Task INERModel<T>.TrainAsync(
         Tensor<T> tokenEmbeddings,
         Tensor<T> labels,
         int epochs,
@@ -174,13 +178,15 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         CancellationToken cancellationToken)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
+        EnsureDefaultOptimizerMatchesLearningRate();
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
 
-        return Task.Run(() =>
+        await Task.Run(() =>
         {
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BuildCancellation.ThrowIfRequested();
 
                 // One real training step per epoch, through the same Train the synchronous API uses:
                 // it preprocesses tokens and labels, records the forward on the tape and steps the
@@ -199,7 +205,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
                     Loss = loss
                 });
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -319,6 +325,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         // A model of this family that declares its own objective or learning rule takes its step through it.
         if (TryTrainDeclaredObjectives(input, expected)) return;
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
+        EnsureDefaultOptimizerMatchesLearningRate();
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
         SetTrainingMode(true);
         try
@@ -460,6 +467,19 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         if (_options.WarmupInitialLearningRate > _options.LearningRate)
             throw new ArgumentException(
                 $"WarmupInitialLearningRate ({_options.WarmupInitialLearningRate}) cannot exceed LearningRate ({_options.LearningRate}).");
+    }
+
+    private void EnsureDefaultOptimizerMatchesLearningRate()
+    {
+        if (_optimizerExplicitlyConfigured || !_useNativeMode)
+            return;
+
+        if (_optimizer is not null && _optimizerLearningRate == _options.LearningRate)
+            return;
+
+        var created = CreateDefaultOptimizer();
+        _optimizer = created;
+        _optimizerLearningRate = _options.LearningRate;
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()

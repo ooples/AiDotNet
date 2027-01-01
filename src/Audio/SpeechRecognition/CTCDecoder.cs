@@ -116,6 +116,7 @@ public partial class CTCDecoder<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
+        // TrainingContractGenerator exposes this as the fallback. A step may supply its own optimizer.
         base.SampleRate = _options.SampleRate;
         SupportedLanguages = new[] { _options.Language };
         InitializeLayers();

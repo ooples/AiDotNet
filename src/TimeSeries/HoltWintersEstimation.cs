@@ -579,6 +579,7 @@ internal static class HoltWintersEstimation
 
         for (int restart = 0; restart < 4; restart++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var (candidate, value) = Simplex(objective, best, steps, maxIterations, tolerance);
             bool improved = value < bestValue - 1e-10 * (Math.Abs(bestValue) + 1e-300);
             if (value < bestValue)
@@ -612,6 +613,7 @@ internal static class HoltWintersEstimation
         double bestValue = double.PositiveInfinity;
         foreach (var start in starts)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (double.IsInfinity(objective(start)))
             {
                 continue;
@@ -652,6 +654,7 @@ internal static class HoltWintersEstimation
         var centroid = new double[n];
         for (int iteration = 0; iteration < moves; iteration++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int k = 0; k <= n; k++) order[k] = k;
             Array.Sort(order, (a, b) => values[a].CompareTo(values[b]));
             int low = order[0], high = order[n], second = order[n - 1];

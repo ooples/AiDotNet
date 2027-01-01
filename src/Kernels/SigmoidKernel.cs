@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -163,6 +165,24 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
         var dotProduct = x1.DotProduct(x2);
+        if (typeof(T) == typeof(double))
+        {
+            double dot = Unsafe.As<T, double>(ref dotProduct);
+            double alpha = Unsafe.As<T, double>(ref Unsafe.AsRef(in _alpha));
+            double c = Unsafe.As<T, double>(ref Unsafe.AsRef(in _c));
+            double res = Math.Tanh(alpha * dot + c);
+            return Unsafe.As<double, T>(ref res);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float dot = Unsafe.As<T, float>(ref dotProduct);
+            float alpha = Unsafe.As<T, float>(ref Unsafe.AsRef(in _alpha));
+            float c = Unsafe.As<T, float>(ref Unsafe.AsRef(in _c));
+            float res = (float)Math.Tanh(alpha * dot + c);
+            return Unsafe.As<float, T>(ref res);
+        }
+
         return MathHelper.Tanh(_numOps.Add(_numOps.Multiply(_alpha, dotProduct), _c));
     }
 }

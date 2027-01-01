@@ -190,6 +190,7 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     /// </summary>
     public override Vector<T> PredictHazardRatio(Matrix<T> x)
     {
+        EnsureFitted();
         return Vector<T>.CreateDefault(x.Rows, NumOps.One);
     }
 

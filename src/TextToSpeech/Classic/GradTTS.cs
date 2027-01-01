@@ -338,12 +338,19 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         => HasPaperLayers;
 
     /// <inheritdoc />
+    // Paper-layer training draws host diffusion time/noise and runs host-side monotonic alignment search per step.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override int TargetFftSize => _options.FftSize;
 
     /// <inheritdoc />
     /// <remarks>HiFi-GAN's mel spectrogram, as Grad-TTS's <c>data.py</c> computes it.</remarks>
     private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
         => HiFiGanMel(audio, _options.MelMinFrequency, _options.MelMaxFrequency);
+
+    /// <inheritdoc />
+    internal override int TargetFrames(int samples) => HiFiGanFrames(samples);
 
     /// <inheritdoc />
     /// <remarks>Grad-TTS finds its own alignment with monotonic alignment search, so a token/mel pair is its whole supervision.</remarks>

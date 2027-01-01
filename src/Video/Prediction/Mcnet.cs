@@ -88,9 +88,11 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
 {
     #region Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly McnetOptions _options;
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -129,12 +131,14 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
         _decomposition = new McnetDecomposition<T>(_options.NumScales);
 
         // Adam at the paper's 1e-4.
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        var trainingOptimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }
@@ -234,9 +238,18 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
         int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
         int height = Architecture.InputHeight > 0 ? Architecture.InputHeight : 64;
         int width = Architecture.InputWidth > 0 ? Architecture.InputWidth : 64;
-        Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-            inputChannels: channels, inputHeight: height, inputWidth: width,
-            numFeatures: _options.NumFeatures));
+        int bottleneckChannels = MathHelper.Clamp(
+            Math.Max(8, _options.NumFeatures) + Math.Max(1, _options.NumScales) * 4 + Math.Max(1, _options.NumInputFrames) * 2,
+            8, 256);
+        int extraLayers = Math.Max(1, _options.NumContentBlocks)
+            + Math.Max(1, _options.NumMotionBlocks)
+            + Math.Max(1, _options.NumDecoderBlocks);
+        Layers.AddRange(CreateConfigurableVideoLayers(
+            LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                inputChannels: channels, inputHeight: height, inputWidth: width,
+                numFeatures: _options.NumFeatures),
+            bottleneckChannels: bottleneckChannels,
+            extraBottleneckLayers: extraLayers));
     }
 
     /// <inheritdoc/>

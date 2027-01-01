@@ -123,38 +123,77 @@ internal static class MaskSetPredictionLoss
     /// <param name="segments">The image's ground-truth segments.</param>
     internal static Tensor<T> Mask2FormerCost<T>(Tensor<T> classLogits, Tensor<T> maskLogits, Segments<T> segments)
     {
+        return Mask2FormerCostFromDouble(classLogits, maskLogits.Contiguous().Cast<double>().ToArray(),
+            segments.Masks.Contiguous().Cast<double>().ToArray(), maskLogits.Shape[0], maskLogits.Shape[1], segments.Classes);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Fused single-pass Mask2Former matching cost without intermediate [N, P] tensors.")]
+    private static Tensor<T> Mask2FormerCostFromDouble<T>(
+        Tensor<T> classLogits, double[] logits, double[] truth, int n, int hw, int[] segmentClasses)
+    {
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        int n = maskLogits.Shape[0], hw = maskLogits.Shape[1], m = segments.Classes.Length, c = classLogits.Shape[1];
-        var y = segments.Masks;                                                                           // [M, HW]
-        var classOneHot = engine.TensorOneHot<T>(new Tensor<int>(segments.Classes, new[] { m }), c);       // [M, C]
+        int m = segmentClasses.Length, c = classLogits.Shape[1];
+        var classOneHot = engine.TensorOneHot<T>(new Tensor<int>(segmentClasses, new[] { m }), c);          // [M, C]
         var probability = engine.TensorMatMul(classOneHot, engine.TensorTranspose(engine.TensorSoftmax(classLogits, 1))); // [M, N]
+        var probData = probability.Contiguous().Cast<double>().ToArray();
 
-        // The matching cost carries no gradient, so both mask terms run in double and are rounded to T once: summed
-        // in Half, 0.5-valued sigmoids stop adding at 1024 and the BCE sums of a few thousand pixels overflow.
-        var logits = maskLogits.Cast<double>();
-        var truth = y.Cast<double>();
-        var softplusSum = engine.ReduceSum(engine.Softplus(logits), new[] { 1 }, false);                  // [N]
-        var crossEntropy = engine.TensorMultiplyScalar(
-            engine.TensorSubtract(
-                engine.TensorBroadcastTo(engine.Reshape(softplusSum, new[] { 1, n }), new[] { m, n }),
-                engine.TensorMatMul(truth, engine.TensorTranspose(logits))),
-            1.0 / hw).Cast<T>();
+        // Precompute truthSum[mi]
+        var truthSum = new double[m];
+        for (int mi = 0; mi < m; mi++)
+        {
+            int tBase = mi * hw;
+            double s = 0.0;
+            for (int p = 0; p < hw; p++) s += truth[tBase + p];
+            truthSum[mi] = s;
+        }
 
-        var sigmoid = engine.TensorSigmoid(logits);
-        var overlap = engine.TensorMatMul(truth, engine.TensorTranspose(sigmoid));                         // [M, N]
-        var denominator = engine.TensorAdd(
-            engine.TensorBroadcastTo(engine.Reshape(engine.ReduceSum(truth, new[] { 1 }, false), new[] { m, 1 }), new[] { m, n }),
-            engine.TensorBroadcastTo(engine.Reshape(engine.ReduceSum(sigmoid, new[] { 1 }, false), new[] { 1, n }), new[] { m, n }));
-        var dice = engine.ScalarMinusTensor(1.0, engine.TensorDivide(
-            engine.TensorAddScalar(engine.TensorMultiplyScalar(overlap, 2.0), 1.0),
-            engine.TensorAddScalar(denominator, 1.0))).Cast<T>();
+        double invHw = 1.0 / hw;
+        var costData = new T[m * n];
+        var dotLogit = new double[m];
+        var dotSig = new double[m];
 
-        return engine.TensorAdd(
-            engine.TensorMultiplyScalar(probability, ops.FromDouble(-Mask2FormerClassWeight)),
-            engine.TensorAdd(
-                engine.TensorMultiplyScalar(crossEntropy, ops.FromDouble(Mask2FormerMaskWeight)),
-                engine.TensorMultiplyScalar(dice, ops.FromDouble(Mask2FormerDiceWeight))));
+        for (int ni = 0; ni < n; ni++)
+        {
+            int lBase = ni * hw;
+            double softplusSum = 0.0;
+            double sigmoidSum = 0.0;
+            Array.Clear(dotLogit, 0, m);
+            Array.Clear(dotSig, 0, m);
+
+            for (int p = 0; p < hw; p++)
+            {
+                double x = logits[lBase + p];
+                double ax = Math.Abs(x);
+                double expNegAx = Math.Exp(-ax);
+                double sp = (x > 0.0 ? x : 0.0) + Math.Log(1.0 + expNegAx);
+                double sig = x >= 0.0 ? 1.0 / (1.0 + expNegAx) : expNegAx / (1.0 + expNegAx);
+                softplusSum += sp;
+                sigmoidSum += sig;
+
+                for (int mi = 0; mi < m; mi++)
+                {
+                    double t = truth[mi * hw + p];
+                    if (t != 0.0)
+                    {
+                        dotLogit[mi] += t * x;
+                        dotSig[mi] += t * sig;
+                    }
+                }
+            }
+
+            for (int mi = 0; mi < m; mi++)
+            {
+                double ce = (softplusSum - dotLogit[mi]) * invHw;
+                double dice = 1.0 - (2.0 * dotSig[mi] + 1.0) / (truthSum[mi] + sigmoidSum + 1.0);
+                double total = -Mask2FormerClassWeight * probData[mi * n + ni]
+                    + Mask2FormerMaskWeight * ce
+                    + Mask2FormerDiceWeight * dice;
+                costData[mi * n + ni] = ops.FromDouble(total);
+            }
+        }
+
+        return new Tensor<T>(costData, new[] { m, n });
     }
 
     /// <summary>
@@ -210,8 +249,11 @@ internal static class MaskSetPredictionLoss
                 ? (Array.Empty<int>(), Array.Empty<int>())
                 : MatchWithoutGradient(() => shared is null || points is null
                     ? Mask2FormerCost(cls, masks, image)
-                    : Mask2FormerCost(cls, SampledAt(masks, height, width, shared, points.Points),
-                        new Segments<T>(SampledAt(image.Masks, segmentHeight, segmentWidth, shared, points.Points), image.Classes)));
+                    : Mask2FormerCostFromDouble(
+                        cls,
+                        MaskPointSampling.Sample(masks.Contiguous().Cast<double>().ToArray(), n, height, width, shared, points.Points, true),
+                        MaskPointSampling.Sample(image.Masks.Contiguous().Cast<double>().ToArray(), image.Classes.Length, segmentHeight, segmentWidth, shared, points.Points, true),
+                        n, points.Points, image.Classes));
 
             var targetClass = new int[n];
             var matched = new int[n];
@@ -495,17 +537,17 @@ internal static class MaskSetPredictionLoss
     /// </para>
     /// <para>Half and BFloat16 keep the dense form, whose column sums accumulate in float.</para>
     /// </remarks>
-    internal static Tensor<T> InstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature)
+    internal static Tensor<T> InstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature, bool alreadySelected = false)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (sampled is null) throw new ArgumentNullException(nameof(sampled));
         if (!(temperature > 0)) throw new ArgumentOutOfRangeException(nameof(temperature), "The temperature must be positive.");
-        if (IsNarrowFloat<T>()) return DenseInstanceDiscrimination(features, segments, sampled, temperature);
+        if (IsNarrowFloat<T>()) return DenseInstanceDiscrimination(features, segments, sampled, temperature, alreadySelected);
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         if (sampled.Length == 0) return Tensor<T>.CreateDefault(new[] { 1 }, ops.Zero);
         var index = new Tensor<int>(sampled, new[] { sampled.Length });
-        var f = engine.TensorIndexSelect(features, index, 1);                                                  // [D, S]
+        var f = alreadySelected ? features : engine.TensorIndexSelect(features, index, 1);                     // [D, S]
         // The loss's constants, in double: c_j = sum_m y[m, j] * (sum_k y[m, k]) and its clamp at 1.
         var yd = engine.TensorIndexSelect(segments.Masks, index, 1).Cast<double>();                           // [M, S]
         var segmentTotals = engine.ReduceSum(yd, new[] { 1 }, true);                                           // [M, 1]
@@ -645,7 +687,7 @@ internal static class MaskSetPredictionLoss
     /// <see cref="InstanceDiscrimination"/> with the target matrix materialized: the direct transcription of the
     /// paper's cross-entropy, used for Half and BFloat16 and as the reference the factored form is tested against.
     /// </summary>
-    internal static Tensor<T> DenseInstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature)
+    internal static Tensor<T> DenseInstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature, bool alreadySelected = false)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (sampled is null) throw new ArgumentNullException(nameof(sampled));
@@ -654,7 +696,7 @@ internal static class MaskSetPredictionLoss
         var ops = MathHelper.GetNumericOperations<T>();
         if (sampled.Length == 0) return Tensor<T>.CreateDefault(new[] { 1 }, ops.Zero);
         var index = new Tensor<int>(sampled, new[] { sampled.Length });
-        var f = engine.TensorIndexSelect(features, index, 1);                                                  // [D, S]
+        var f = alreadySelected ? features : engine.TensorIndexSelect(features, index, 1);                     // [D, S]
         // The target is a constant of the loss, built in double and rounded once: column totals count up to S.
         var y = engine.TensorIndexSelect(segments.Masks, index, 1).Cast<double>();                            // [M, S]
         var same = engine.TensorMatMul(engine.TensorTranspose(y), y);                                          // [S, S]
@@ -807,14 +849,6 @@ internal static class MaskSetPredictionLoss
 
     /// <summary>A count as a one-element tensor <c>[1]</c> of T, the divisor of a summed loss term.</summary>
     private static Tensor<T> Count<T>(int count) => new Tensor<int>(new[] { count }, new[] { 1 }).Cast<T>();
-
-    /// <summary>Masks <c>[R, height * width]</c> sampled at one shared set of points: <c>[R, points]</c> (no gradient).</summary>
-    private static Tensor<T> SampledAt<T>(Tensor<T> masks, int height, int width, double[] shared, int points)
-    {
-        int rows = masks.Shape[0];
-        return new Tensor<double>(MaskPointSampling.Sample(masks.Cast<double>().ToArray(), rows, height, width, shared, points, true),
-            new[] { rows, points }).Cast<T>();
-    }
 
     private static (int[] Segment, int[] Prediction) MatchWithoutGradient<T>(Func<Tensor<T>> cost)
     {

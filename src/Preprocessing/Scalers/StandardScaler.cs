@@ -224,41 +224,134 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
 
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
-            for (int r = 0; r < rows; r++)
-            {
-                int rowOff = r * cols;
-                for (int c = 0; c < cols; c++)
-                {
-                    if (!selected[c]) continue;
-                    double v = Unsafe.Add(ref src, rowOff + c);
-                    if (!double.IsNaN(v))
-                    {
-                        sums[c] += v;
-                        counts[c]++;
-                    }
-                }
-            }
-
+            bool allSelected = true;
             for (int c = 0; c < cols; c++)
             {
-                if (!selected[c]) continue;
-                int n = counts[c];
-                Unsafe.Add(ref mDst, c) = n > 0 ? sums[c] / n : double.NaN;
+                if (!selected[c])
+                {
+                    allSelected = false;
+                    break;
+                }
             }
+            if (allSelected)
+            {
+                double[] countsD = ArrayPool<double>.Shared.Rent(cols);
+                try
+                {
+                    Array.Clear(countsD, 0, cols);
+                    ref double sumRef = ref MemoryMarshal.GetReference(sums.AsSpan());
+                    ref double cntRef = ref MemoryMarshal.GetReference(countsD.AsSpan());
+                    int vecSize = System.Numerics.Vector<double>.Count;
+                    int simdEnd = cols - (cols % vecSize);
+                    var zeroVec = System.Numerics.Vector<double>.Zero;
+                    var oneVec = System.Numerics.Vector<double>.One;
 
-            if (_withStd)
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        int c = 0;
+                        for (; c < simdEnd; c += vecSize)
+                        {
+                            var vVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var validMask = System.Numerics.Vector.Equals(vVec, vVec);
+                            var curSum = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)));
+                            var curCnt = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)), curSum + System.Numerics.Vector.ConditionalSelect(validMask, vVec, zeroVec));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)), curCnt + System.Numerics.Vector.ConditionalSelect(validMask, oneVec, zeroVec));
+                        }
+                        for (; c < cols; c++)
+                        {
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!double.IsNaN(v))
+                            {
+                                Unsafe.Add(ref sumRef, c) += v;
+                                Unsafe.Add(ref cntRef, c) += 1.0;
+                            }
+                        }
+                    }
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        counts[c] = (int)Unsafe.Add(ref cntRef, c);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(countsD);
+                }
+            }
+            else
             {
                 for (int r = 0; r < rows; r++)
                 {
                     int rowOff = r * cols;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (!selected[c] || counts[c] == 0) continue;
+                        if (!selected[c]) continue;
                         double v = Unsafe.Add(ref src, rowOff + c);
                         if (!double.IsNaN(v))
                         {
-                            double diff = v - Unsafe.Add(ref mDst, c);
-                            sqSums[c] += diff * diff;
+                            sums[c] += v;
+                            counts[c]++;
+                        }
+                    }
+                }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!allSelected && !selected[c]) continue;
+                int n = counts[c];
+                Unsafe.Add(ref mDst, c) = n > 0 ? sums[c] / n : double.NaN;
+            }
+
+            if (_withStd)
+            {
+                if (allSelected)
+                {
+                    ref double sqRef = ref MemoryMarshal.GetReference(sqSums.AsSpan());
+                    int vecSize = System.Numerics.Vector<double>.Count;
+                    int simdEnd = cols - (cols % vecSize);
+                    var zeroVec = System.Numerics.Vector<double>.Zero;
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        int c = 0;
+                        for (; c < simdEnd; c += vecSize)
+                        {
+                            var vVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var mVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mDst, c)));
+                            var validMask = System.Numerics.Vector.Equals(vVec, vVec);
+                            var diff = vVec - mVec;
+                            var curSq = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sqRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sqRef, c)), curSq + System.Numerics.Vector.ConditionalSelect(validMask, diff * diff, zeroVec));
+                        }
+                        for (; c < cols; c++)
+                        {
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!double.IsNaN(v))
+                            {
+                                double diff = v - Unsafe.Add(ref mDst, c);
+                                Unsafe.Add(ref sqRef, c) += diff * diff;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            if (!selected[c] || counts[c] == 0) continue;
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!double.IsNaN(v))
+                            {
+                                double diff = v - Unsafe.Add(ref mDst, c);
+                                sqSums[c] += diff * diff;
+                            }
                         }
                     }
                 }
@@ -422,16 +515,65 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsSpan()));
         ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsSpan()));
 
-        for (int r = 0; r < rows; r++)
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        if (withMean && withStd)
         {
-            int rowOff = r * cols;
-            for (int c = 0; c < cols; c++)
+            for (int r = 0; r < rows; r++)
             {
-                double v = Unsafe.Add(ref src, rowOff + c);
-                if (withMean) v -= Unsafe.Add(ref mRef, c);
-                if (withStd) v /= Unsafe.Add(ref sRef, c);
-                Unsafe.Add(ref dst, rowOff + c) = v;
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c <= cols - simdWidth; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                    var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), (v - m) / s);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref sRef, c);
+                }
             }
+        }
+        else if (withMean)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c <= cols - simdWidth; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v - m);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c);
+                }
+            }
+        }
+        else if (withStd)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c <= cols - simdWidth; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v / s);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / Unsafe.Add(ref sRef, c);
+                }
+            }
+        }
+        else
+        {
+            data.AsSpan().CopyTo(result.AsWritableSpan());
         }
 
         return result;
@@ -480,16 +622,65 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(meanVec.AsSpan()));
         ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stdVec.AsSpan()));
 
-        for (int r = 0; r < rows; r++)
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        if (withStd && withMean)
         {
-            int rowOff = r * cols;
-            for (int c = 0; c < cols; c++)
+            for (int r = 0; r < rows; r++)
             {
-                double v = Unsafe.Add(ref src, rowOff + c);
-                if (withStd) v *= Unsafe.Add(ref sRef, c);
-                if (withMean) v += Unsafe.Add(ref mRef, c);
-                Unsafe.Add(ref dst, rowOff + c) = v;
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c <= cols - simdWidth; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v * s + m);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c) + Unsafe.Add(ref mRef, c);
+                }
             }
+        }
+        else if (withStd)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c <= cols - simdWidth; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v * s);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c);
+                }
+            }
+        }
+        else if (withMean)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c <= cols - simdWidth; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v + m);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) + Unsafe.Add(ref mRef, c);
+                }
+            }
+        }
+        else
+        {
+            data.AsSpan().CopyTo(result.AsWritableSpan());
         }
 
         return result;

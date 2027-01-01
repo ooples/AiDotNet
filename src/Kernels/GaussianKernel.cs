@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -115,6 +120,68 @@ public class GaussianKernel<T> : IKernelFunction<T>
             throw new ArgumentException("Vectors must have the same length.");
 
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            int n = x1.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                double sq = 0.0;
+                int i = 0;
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= simdWidth)
+                {
+                    var vSum = System.Numerics.Vector<double>.Zero;
+                    int limit = n - simdWidth;
+                    for (; i <= limit; i += simdWidth)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref a, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref b, i)));
+                        var vd = va - vb;
+                        vSum += vd * vd;
+                    }
+                    sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                }
+                for (; i < n; i++)
+                {
+                    double d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                    sq += d * d;
+                }
+                double res = Math.Exp(-sq / (2.0 * _sigma * _sigma));
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref float b = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                float sq = 0.0f;
+                int i = 0;
+                int simdWidth = System.Numerics.Vector<float>.Count;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= simdWidth)
+                {
+                    var vSum = System.Numerics.Vector<float>.Zero;
+                    int limit = n - simdWidth;
+                    for (; i <= limit; i += simdWidth)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref a, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref b, i)));
+                        var vd = va - vb;
+                        vSum += vd * vd;
+                    }
+                    sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<float>.One);
+                }
+                for (; i < n; i++)
+                {
+                    float d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                    sq += d * d;
+                }
+                float res = (float)Math.Exp(-sq / (2.0 * _sigma * _sigma));
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var diff = engine.Subtract(x1, x2);
         T squaredDistance = engine.DotProduct(diff, diff);
 

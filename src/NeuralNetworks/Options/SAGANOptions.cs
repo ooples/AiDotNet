@@ -5,6 +5,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the SAGAN neural network.
 /// </summary>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Zhang et al. 2019 (SAGAN): authors' recipe uses spectral norm without global gradient norm clipping")]
 public class SAGANOptions : GanOptions
 {
     /// <summary>

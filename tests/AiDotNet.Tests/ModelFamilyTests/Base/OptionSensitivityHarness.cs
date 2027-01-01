@@ -586,6 +586,22 @@ public static class OptionSensitivityHarness
         return unchecked((hash ^ count) * (long)0x100000001b3UL);
     }
 
+    /// <summary>Hashes every value in flat parameter order. Only the total length enters the final mix.</summary>
+    internal static long FingerprintFlatParameters<T>(IEnumerable<Tensor<T>> chunks)
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        long hash = unchecked((long)0xcbf29ce484222325UL);
+        long count = 0;
+        foreach (var chunk in chunks)
+        {
+            for (int i = 0; i < chunk.Length; i++)
+                hash = unchecked((hash ^ BitConverter.DoubleToInt64Bits(ops.ToDouble(chunk[i]))) * (long)0x100000001b3UL);
+            count += chunk.Length;
+        }
+        s_fingerprintCount += count;
+        return unchecked((hash ^ count) * (long)0x100000001b3UL);
+    }
+
     /// <summary>Combines fingerprints in order.</summary>
     public static long Combine(params long[] parts)
     {

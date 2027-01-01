@@ -39,7 +39,11 @@ public static class DeserializationHelper
             && message.Contains("constructor", StringComparison.Ordinal);
     }
 
+    // Fast O(1) cache populated by direct Assembly.GetType lookups without scanning every type in AiDotNet.dll.
+    private static readonly ConcurrentDictionary<string, Type> FastLayerTypes = new(StringComparer.Ordinal);
+
     // Reading the lightweight construction flags during normal inference must not discover every layer type.
+    // Full assembly discovery is reserved as a fallback for legacy short names (no namespace).
     private static readonly Lazy<ConcurrentDictionary<string, Type>> LayerTypeRegistry = new(DiscoverLayerTypes);
     private static ConcurrentDictionary<string, Type> LayerTypes => LayerTypeRegistry.Value;
 
@@ -156,7 +160,7 @@ public static class DeserializationHelper
                     || !string.Equals(assembly.GetName().Name, assemblyName, StringComparison.Ordinal)) continue;
                 var candidate = TryGetLayerType(assembly, fullName);
                 if (candidate is null) continue;
-                type = LayerTypes.GetOrAdd(layerType, candidate);
+                type = FastLayerTypes.GetOrAdd(layerType, candidate);
                 return true;
             }
 
@@ -175,7 +179,7 @@ public static class DeserializationHelper
                     + (named is null ? "cannot be found" : "does not define it")
                     + ". Load that assembly before deserializing; a same-named type from another assembly is not substituted.");
             }
-            type = LayerTypes.GetOrAdd(layerType, fromNamed);
+            type = FastLayerTypes.GetOrAdd(layerType, fromNamed);
             return true;
         }
 
@@ -199,11 +203,36 @@ public static class DeserializationHelper
         }
 
         if (found is null) return false;
-        type = LayerTypes.GetOrAdd(layerType, found);
+        type = FastLayerTypes.GetOrAdd(layerType, found);
         return true;
     }
 
     /// <summary>The concrete <see cref="ILayer{T}"/> type <paramref name="fullName"/> names in <paramref name="assembly"/>, or null.</summary>
+    private static bool TryResolveLayerTypeFast(string layerType, out Type? type)
+    {
+        if (FastLayerTypes.TryGetValue(layerType, out type))
+            return true;
+
+        if (!string.IsNullOrEmpty(layerType) && layerType.IndexOf('.') >= 0)
+        {
+            if (layerType.IndexOf(',') < 0)
+            {
+                var candidate = TryGetLayerType(typeof(DeserializationHelper).Assembly, layerType);
+                if (candidate is not null)
+                {
+                    type = FastLayerTypes.GetOrAdd(layerType, candidate);
+                    return true;
+                }
+            }
+
+            if (TryResolveLayerTypeFromLoadedAssemblies(layerType, out type))
+                return true;
+        }
+
+        type = null;
+        return false;
+    }
+
     private static Type? TryGetLayerType(System.Reflection.Assembly assembly, string fullName)
     {
         Type? candidate;
@@ -257,7 +286,8 @@ public static class DeserializationHelper
             additionalParams = MergeParams(additionalParams, parsedParams);
         }
 
-        if (!LayerTypes.TryGetValue(layerType, out Type? openGenericType)
+        if (!TryResolveLayerTypeFast(layerType, out Type? openGenericType)
+            && !LayerTypes.TryGetValue(layerType, out openGenericType)
             && !TryResolveLayerTypeFromLoadedAssemblies(layerType, out openGenericType))
         {
             throw new NotSupportedException($"Layer type {layerType} is not supported for deserialization.");
@@ -2934,6 +2964,7 @@ public static class DeserializationHelper
             if (blockTeb.AttentionLayer is MultiHeadAttentionLayer<T> attentionTeb)
                 RestoreNestedMultiHeadAttentionConfiguration(attentionTeb, additionalParams,
                     NeuralNetworks.Layers.TransformerEncoderBlock<T>.AttentionMetadataPrefix);
+            blockTeb.DropsHiddenUnits = TryGetBool(additionalParams, "DropsHiddenUnits") ?? false;
             instance = blockTeb;
         }
         else if (genericDef.Name == "TimeSformerBlockLayer`1")
@@ -4966,6 +4997,11 @@ public static class DeserializationHelper
         ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
 
+        // Before its first forward, which builds the sublayers by it.
+        if (layer is InvertedResidualBlock<T> residual
+            && TryGetEnum<InvertedResidualReference>(additionalParams, "Reference") is { } reference)
+            residual.Reference = reference;
+
         if (layer is NeuralNetworks.Layers.SSM.HybridBlockScheduler<T> scheduler)
             RestoreSharedAttention(scheduler, additionalParams);
 
@@ -5012,6 +5048,10 @@ public static class DeserializationHelper
             }
             return;
         }
+
+        if (layer is NeuralNetworks.Layers.TransformerEncoderBlock<T> droppingBlock
+            && TryGetBool(additionalParams, "DropsHiddenUnits") == true)
+            droppingBlock.DropsHiddenUnits = true;
 
         if (layer is NeuralNetworks.Layers.TransformerEncoderBlock<T> encoderBlock
             && encoderBlock.AttentionLayer is MultiHeadAttentionLayer<T> encoderAttention)
@@ -5781,7 +5821,24 @@ public static class DeserializationHelper
                 continue;
             }
 
-            // Prefer the constructor's compiler-supplied default when one
+            // Honor persisted LoRAAdapterBase.GetMetadata() scalars (Rank, Alpha, FreezeBaseLayer)
+            // before falling back to constructor defaults or constraint-safe guesses so non-default
+            // LoRA configurations round-trip with matching parameter counts.
+            if (pt == typeof(int) && n == "rank" && TryGetInt(additionalParams, "Rank") is int savedRank)
+            {
+                args[i] = savedRank;
+                continue;
+            }
+            if (pt == typeof(double) && n == "alpha" && TryGetDouble(additionalParams, "Alpha") is double savedAlpha)
+            {
+                args[i] = savedAlpha;
+                continue;
+            }
+            if (pt == typeof(bool) && n.Contains("freeze") && TryGetBool(additionalParams, "FreezeBaseLayer") is bool savedFreeze)
+            {
+                args[i] = savedFreeze;
+                continue;
+            }
             // exists — those are the layer author's chosen safe values and
             // already satisfy all internal validation. Only hand-pick values
             // for parameters with no default.

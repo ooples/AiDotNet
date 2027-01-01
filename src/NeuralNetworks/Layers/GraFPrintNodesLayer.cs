@@ -27,20 +27,40 @@ internal sealed partial class GraFPrintNodesLayer<T> : LayerBase<T>, IShapeContr
 
     /// <inheritdoc />
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => inputRank != 4 ? null :
-        [
-            new(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
-            new(TensorAxis.Channels, AxisRelation.Same(TensorAxis.Channels)),
-            new(TensorAxis.Height, AxisRelation.Product(TensorAxis.Height, TensorAxis.Width)),
-            new(TensorAxis.Width, AxisRelation.Fixed(1)),
-        ];
+    {
+        var channels = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Same(TensorAxis.Channels));
+        var nodes = new OutputAxisContract(TensorAxis.Height, AxisRelation.Product(TensorAxis.Height, TensorAxis.Width));
+        var width = new OutputAxisContract(TensorAxis.Width, AxisRelation.Fixed(1));
+        return inputRank switch
+        {
+            3 => [channels, nodes, width],
+            4 => [new(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), channels, nodes, width],
+            _ => null
+        };
+    }
+
+    /// <inheritdoc />
+    protected override void OnFirstForward(Tensor<T> input)
+    {
+        // The encoder downsamples a line of nodes, not the original time-frequency grid.
+        // Shape-only resolution must see that line before it materializes the graph blocks.
+        var (channels, bands, steps) = Dimensions(input);
+        ResolveShapes([channels, bands, steps], [channels, checked(bands * steps), 1]);
+    }
+
+    private static (int Channels, int Bands, int Steps) Dimensions(Tensor<T> input)
+    {
+        if (input.Rank is not (3 or 4)) throw new ArgumentException($"Expected [batch, channels, bands, steps], got [{string.Join(",", input.Shape.ToArray())}].", nameof(input));
+        int first = input.Rank - 3;
+        return (input.Shape[first], input.Shape[first + 1], input.Shape[first + 2]);
+    }
 
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (input.Rank is not (3 or 4)) throw new ArgumentException($"Expected [batch, channels, bands, steps], got [{string.Join(",", input.Shape.ToArray())}].", nameof(input));
-        int first = input.Rank - 3, nodes = input.Shape[first + 1] * input.Shape[first + 2];
-        return Engine.Reshape(input, first == 0 ? new[] { input.Shape[0], nodes, 1 } : new[] { input.Shape[0], input.Shape[1], nodes, 1 });
+        var (channels, bands, steps) = Dimensions(input);
+        int nodes = checked(bands * steps);
+        return Engine.Reshape(input, input.Rank == 3 ? new[] { channels, nodes, 1 } : new[] { input.Shape[0], channels, nodes, 1 });
     }
 
     /// <inheritdoc />

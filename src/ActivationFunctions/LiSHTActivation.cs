@@ -105,12 +105,53 @@ public class LiSHTActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
         return Engine.TensorMultiply(input, tanh);
     }
 
+    private bool CanUseDirectCpu() =>
+        GetType() == typeof(LiSHTActivation<T>)
+        && Engine.GetType() == typeof(CpuEngine)
+        && !GraphMode.IsActive
+        && GradientTape<T>.Current is null
+        && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Vector<T>(n);
+            ComputeActivateSpan(input.AsSpan(), result.AsWritableSpan(), n);
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
+    internal override bool TryDerivativeTensorDirectCpu(Tensor<T> input, out Tensor<T>? result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            result = TensorAllocator.RentUninitialized<T>(input._shape);
+            ComputeDerivativeSpan(input.AsSpan(), result.AsWritableSpan(), input.Length);
+            return true;
+        }
+
+        result = null;
+        return false;
+    }
+
     private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
-        var inSpan = input.AsSpan();
-        var outSpan = output.AsWritableSpan();
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
+        ComputeActivateSpan(input.AsSpan(), output.AsWritableSpan(), n);
+        return output;
+    }
+
+    private static void ComputeActivateSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n)
+    {
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
@@ -118,7 +159,7 @@ public class LiSHTActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
             for (int i = 0; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = x * Math.Tanh(x);
+                Unsafe.Add(ref outRef, i) = x > 20.0 ? x : (x < -20.0 ? -x : x * Math.Tanh(x));
             }
         }
         else
@@ -127,12 +168,73 @@ public class LiSHTActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             for (int i = 0; i < n; i++)
             {
-                double x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = (float)(x * Math.Tanh(x));
+                float x = Unsafe.Add(ref inRef, i);
+#if NET5_0_OR_GREATER
+                Unsafe.Add(ref outRef, i) = x > 20.0f ? x : (x < -20.0f ? -x : x * MathF.Tanh(x));
+#else
+                Unsafe.Add(ref outRef, i) = x > 20.0f ? x : (x < -20.0f ? -x : (float)(x * Math.Tanh(x)));
+#endif
             }
         }
+    }
 
-        return output;
+    private static void ComputeDerivativeSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                double y;
+                if (x > 20.0)
+                {
+                    y = 1.0;
+                }
+                else if (x < -20.0)
+                {
+                    y = -1.0;
+                }
+                else
+                {
+                    double t = Math.Tanh(x);
+                    y = t + x * (1.0 - t * t);
+                }
+
+                Unsafe.Add(ref outRef, i) = y;
+            }
+        }
+        else
+        {
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                float y;
+                if (x > 20.0f)
+                {
+                    y = 1.0f;
+                }
+                else if (x < -20.0f)
+                {
+                    y = -1.0f;
+                }
+                else
+                {
+#if NET5_0_OR_GREATER
+                    float t = MathF.Tanh(x);
+                    y = t + x * (1.0f - t * t);
+#else
+                    double t = Math.Tanh(x);
+                    y = (float)(t + x * (1.0 - t * t));
+#endif
+                }
+
+                Unsafe.Add(ref outRef, i) = y;
+            }
+        }
     }
 
     /// <summary>

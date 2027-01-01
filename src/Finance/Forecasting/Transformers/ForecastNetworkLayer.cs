@@ -20,6 +20,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 internal abstract partial class ForecastNetworkLayer<T> : LayerBase<T>
 {
     private readonly List<(string Name, Tensor<T> Tensor)> _named = new();
+    private readonly Dictionary<string, Tensor<T>> _weightByName = new(StringComparer.Ordinal);
 
     // How each weight was drawn: above 0 uniform within that bound, below 0 normal with that deviation, 0 a constant.
     private readonly List<double> _draws = new();
@@ -82,6 +83,7 @@ internal abstract partial class ForecastNetworkLayer<T> : LayerBase<T>
                 if (ReferenceEquals(previous[j], _named[i].Tensor))
                 {
                     _named[i] = (_named[i].Name, parameters[j]);
+                    _weightByName[_named[i].Name] = parameters[j];
                     break;
                 }
     }
@@ -103,9 +105,8 @@ internal abstract partial class ForecastNetworkLayer<T> : LayerBase<T>
     /// <summary>The weight registered under <paramref name="name"/>.</summary>
     protected Tensor<T> Weight(string name)
     {
-        for (int i = 0; i < _named.Count; i++)
-            if (string.Equals(_named[i].Name, name, StringComparison.Ordinal))
-                return _named[i].Tensor;
+        if (_weightByName.TryGetValue(name, out var tensor))
+            return tensor;
         throw new InvalidOperationException($"{GetType().Name} has no weight named '{name}'.");
     }
 
@@ -142,6 +143,7 @@ internal abstract partial class ForecastNetworkLayer<T> : LayerBase<T>
     {
         RegisterTrainableParameter(tensor, PersistentTensorRole.Weights);
         _named.Add((name, tensor));
+        _weightByName[name] = tensor;
         _draws.Add(draw);
     }
 
@@ -183,8 +185,7 @@ internal abstract partial class ForecastNetworkLayer<T> : LayerBase<T>
         int rows = x.Length / inFeatures;
         var y = Engine.TensorMatMul(Engine.Reshape(x, new[] { rows, inFeatures }), Engine.TensorPermute(weight, new[] { 1, 0 }));
         if (bias)
-            y = Engine.TensorAdd(y, Engine.TensorBroadcastTo(
-                Engine.Reshape(Weight(name + ".bias"), new[] { 1, outFeatures }), new[] { rows, outFeatures }));
+            y = Engine.TensorAdd(y, Engine.Reshape(Weight(name + ".bias"), new[] { 1, outFeatures }));
         var shape = x.Shape.ToArray();
         shape[shape.Length - 1] = outFeatures;
         return Engine.Reshape(y, shape);

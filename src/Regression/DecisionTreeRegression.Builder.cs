@@ -63,8 +63,12 @@ public partial class DecisionTreeRegression<T>
         }
 
         // Both public fits and ensemble members enter here. Keep one seeded stream for this build only.
-        var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        // TreeFit is strictly single-threaded per tree, so a plain System.Random avoids LockedRandom lock overhead.
+        int usedSeed = AiDotNet.Helpers.FitSeed.Choose(_options.Seed);
         UsedSeed = usedSeed;
+#pragma warning disable AIDN072
+        var random = new Random(usedSeed);
+#pragma warning restore AIDN072
 
         // Rows of weight zero take no part in the fit: they fill no leaf and place no threshold.
         int[] used = weights is null ? (int[])rows.Clone() : Array.FindAll(rows, row => weights[row] > 0.0);
@@ -380,6 +384,39 @@ public partial class DecisionTreeRegression<T>
         int count = observed + missing;
         var keys = fit.Keys;
         var order = fit.Order;
+
+        // Fast path for unweighted MSE/Friedman without missing values (the common case).
+        // Uses VarianceReduction directly so floating-point tie-breaking matches the general path and ReferenceTree.
+        if (fit.Weights is null && fit.Absolute is null && missing == 0)
+        {
+            double origin = totals.Origin;
+            var target = fit.Target;
+            double fastLeftSum = 0.0;
+            double fastLeftSquares = 0.0;
+            int maxP = count - minLeaf;
+            for (int p = 0; p < maxP; p++)
+            {
+                double y = target[order[p]] - origin;
+                fastLeftSum += y;
+                fastLeftSquares += y * y;
+                int nextP = p + 1;
+                if (nextP >= minLeaf && keys[nextP] != keys[p])
+                {
+                    double reduction = VarianceReduction(totals, nextP, fastLeftSum, fastLeftSquares);
+                    if (reduction > best.Reduction)
+                    {
+                        best.Reduction = reduction;
+                        best.Feature = feature;
+                        best.Threshold = SplitBetween(keys[p], keys[nextP]);
+                        best.MissingLeft = false;
+                        best.SawMissing = false;
+                    }
+                }
+            }
+
+            return;
+        }
+
         fit.Absolute?.Scan(fit, count);
 
         double leftWeight = 0.0, leftSum = 0.0, leftSquares = 0.0;
@@ -492,8 +529,14 @@ public partial class DecisionTreeRegression<T>
         double rightMean = (totals.Sum - leftSum) / rightWeight;
         double leftVariance = (leftSquares / leftWeight) - (leftMean * leftMean);
         double rightVariance = ((totals.SumSquares - leftSquares) / rightWeight) - (rightMean * rightMean);
-        return totals.Impurity
+        double reduction = totals.Impurity
             - ((leftWeight / totals.Weight * leftVariance) + (rightWeight / totals.Weight * rightVariance));
+        if (double.IsNaN(reduction))
+        {
+            double diff = leftMean - rightMean;
+            return (leftWeight / totals.Weight) * (rightWeight / totals.Weight) * diff * diff;
+        }
+        return reduction;
     }
 
     // scikit-learn sends x <= t left, for t halfway between the two values the split separates. The rows are routed by

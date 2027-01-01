@@ -142,12 +142,24 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
 
         // The mask is not copied out to a vector: nothing reads it back (the tape holds the multiply's operands for
         // the backward pass), and a Monte Carlo prediction draws NumSamples masks per call (#1622).
-        //
-        // One sample is one draw of the network's weights (Gal and Ghahramani 2016, eq. 8), so every row of a batch goes
-        // through the same mask. With a mask per row, an answer depended on the row's place in the batch.
-        var shape = (int[])input._shape.Clone();
-        if (shape.Length > 1) shape[0] = 1;
-        var mask = Engine.TensorDropoutMask<T>(shape, NumOps.FromDouble(_dropoutRate), _scale, NextSampleSeed());
+        // Draw one per-pass realization across the feature dimensions and broadcast across batch axis 0 so each
+        // sample in a batch sees the exact same sampled network realization as when predicted alone.
+        int sampleSeed = NextSampleSeed();
+        Tensor<T> mask;
+        if (input.Rank >= 2 && input._shape[0] > 1)
+        {
+            var singleShape = (int[])input._shape.Clone();
+            singleShape[0] = 1;
+            var singleMask = Engine.TensorDropoutMask<T>(singleShape, NumOps.FromDouble(_dropoutRate), _scale, sampleSeed);
+            var tileFactors = new int[input.Rank];
+            tileFactors[0] = input._shape[0];
+            for (int d = 1; d < tileFactors.Length; d++) tileFactors[d] = 1;
+            mask = Engine.TensorTile(singleMask, tileFactors);
+        }
+        else
+        {
+            mask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale, sampleSeed);
+        }
         return Engine.TensorMultiply(input, mask);
     }
 

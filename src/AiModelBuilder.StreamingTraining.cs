@@ -926,6 +926,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "(ICheckpointableModel) in a sidecar that can be restored into the configured model.");
         }
 
+        // Capture the caller's configured scheduler BEFORE RestoreModelState: when the model holds a reference
+        // to the same optimizer instance, model.LoadState restores the checkpoint's scheduler onto it.
+        ILearningRateScheduler? configuredScheduler =
+            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
+
         if (!typedManager.RestoreModelState(latest.CheckpointId, model))
         {
             throw new InvalidOperationException(
@@ -947,9 +952,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // A checkpoint restored as a parameter vector carries no buffers; rank 0's are the restored ones.
             distCoordinator?.BroadcastBuffers(restoredNn.CollectRegisteredBuffers(), restoredNn.InvalidateLayerWeightCaches);
         }
-
-        ILearningRateScheduler? configuredScheduler =
-            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
 
         if (distCoordinator is not null)
             RejectOutOfBandFusedStateForDistributedResume(latest);
@@ -991,6 +993,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IFullModel<T, TInput, TOutput> model,
         IOptimizer<T, TInput, TOutput> optimizer)
     {
+        // Capture the caller's configured scheduler BEFORE rank 0 or follower LoadState restores the checkpoint's
+        // scheduler onto a shared optimizer instance.
+        ILearningRateScheduler? configuredScheduler =
+            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
+
         int status = 0;
         long globalStep = 0L;
         int epoch = 0;
@@ -1179,9 +1186,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // A checkpoint restored as a parameter vector carries no buffers; rank 0's are the restored ones.
             distCoordinator?.BroadcastBuffers(restoredNn.CollectRegisteredBuffers(), restoredNn.InvalidateLayerWeightCaches);
         }
-
-        ILearningRateScheduler? configuredScheduler =
-            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
 
         if (distCoordinator is not null
             && model is NeuralNetworks.NeuralNetworkBase<T> nnForOpt
@@ -1570,7 +1574,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Adds a step's loss, still on the device, to a running device sum without reading either: one small kernel. Takes
     /// ownership of <paramref name="loss"/> and of the previous sum.
     /// </summary>
-    private static Tensor<T> AddDeferredLoss(Tensor<T>? sum, Tensor<T> loss)
+    internal static Tensor<T> AddDeferredLoss(Tensor<T>? sum, Tensor<T> loss)
     {
         if (sum is null) return loss;
         using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
@@ -1597,7 +1601,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// releases the sum. <paramref name="total"/> unchanged when nothing is deferred.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("one read of a one-element device loss sum, once per epoch")]
-    private static T SettleDeferredLoss(T total, ref Tensor<T>? deferredSum)
+    internal static T SettleDeferredLoss(T total, ref Tensor<T>? deferredSum)
     {
         if (deferredSum is null) return total;
         var sum = deferredSum;
@@ -1880,10 +1884,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// mode (<c>WorldSize &gt; 1</c>), shards validation batches across ranks and reduces the sample-weighted global
     /// loss via <c>AllReduce(Sum)</c>. The model's training mode is restored afterwards.
     /// </summary>
+    /// <param name="options">The streaming options with the validation loader.</param>
+    /// <param name="globalStep">The optimizer step to log the loss at.</param>
+    /// <param name="monitorSessionId">The monitor session, or null to log nothing.</param>
+    /// <param name="scored">Gets the targets and predictions of the same batches, for a fitness calculator, or null.</param>
     private async Task<T> EvaluateStreamingValidationAsync(
         StreamingTrainingOptions<T, TInput, TOutput> options,
         long globalStep,
-        string? monitorSessionId)
+        string? monitorSessionId,
+        HeldOutRows? scored = null)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         var model = _model ?? throw new InvalidOperationException("Validation requires a configured model.");
@@ -1948,13 +1957,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && TryStackTensorBatch(processedOutputs.Cast<Tensor<T>>().ToArray(), out var stackedY)
                     && stackedX is TInput batchX && stackedY is TOutput batchY)
                 {
-                    batchLoss = SampleLoss(model, lossFunction, batchX, batchY);
+                    batchLoss = SampleLoss(model, lossFunction, batchX, batchY,
+                        scored is null ? null : predictions => scored.Add(batchX, batchY, predictions));
                 }
                 else
                 {
                     // Mean of the per-sample losses (each sample is scored in order).
                     var sampleLosses = processedInputs
-                        .Select((input, i) => SampleLoss(model, lossFunction, input, processedOutputs[i]))
+                        .Select((input, i) => SampleLoss(model, lossFunction, input, processedOutputs[i],
+                            scored is null ? null : prediction => scored.Add(input, processedOutputs[i], prediction, oneSample: true)))
                         .ToArray();
                     batchLoss = AiDotNetEngine.Current.TensorMean(Vector<T>.FromArray(sampleLosses).AsTensor());
                 }
@@ -1996,12 +2007,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// class-index targets are shorter than the logits (the vector loss refused them), and a batch of rows
     /// read as one vector is one distribution, not a mean of per-row losses.
     /// </summary>
-    internal static T SampleLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y)
+    /// <param name="model">The model that predicts.</param>
+    /// <param name="lossFunction">The loss it is trained on.</param>
+    /// <param name="x">The input batch.</param>
+    /// <param name="y">Its targets.</param>
+    /// <param name="onPrediction">Reads the predictions the loss is computed from, before their buffers are freed: it must
+    /// copy what it keeps.</param>
+    internal static T SampleLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y,
+        Action<TOutput>? onPrediction = null)
     {
         // Decoded labels are not what the loss is defined on.
         if (model is NeuralNetworks.NeuralNetworkBase<T> { PredictsDecodedLabels: true } decoding
             && x is Tensor<T> labelledInput && y is Tensor<T> labels)
+        {
+            if (onPrediction is not null)
+            {
+                using var noGrad = new Tensors.Engines.Autodiff.NoGradScope<T>();
+                using var labelScope = decoding.ReleasesPredictResults ? Tensors.Engines.TensorScope.Begin() : null;
+                onPrediction(model.Predict(x));
+            }
+
             return decoding.EvaluateHeldOutLoss(labelledInput, labels, lossFunction);
+        }
 
         // Only the host scalar leaves this method. On a GPU engine Predict keeps its output on the device and the loss
         // adds more device results ([rows, vocabulary] for an LM head: 805 MB at 4096 x 49152). Without a scope they
@@ -2030,13 +2057,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // It runs inside the arena too: when the readout declines the loss it forms its output after all
         // ([rows, outputs]), and outside the arena that buffer was a fresh array every batch (4 MiB per batch at
         // 256 x 4096; 34 MB for 8 batches instead of under one batch's prediction).
-        if (model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> xt && y is Tensor<T> yt
+        if (onPrediction is null && model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> xt && y is Tensor<T> yt
             && network.TryFusedReadoutInferenceLoss(xt, yt, lossFunction, out var fusedLoss))
             return fusedLoss;
         using var predictScope = releasing is not null ? Tensors.Engines.TensorScope.Begin() : null;
         var prediction = arena is not null
             ? (TOutput)(object)releasing!.PredictIntoCallerArena((Tensor<T>)(object)x!, arena)
             : model.Predict(x);
+        onPrediction?.Invoke(prediction);
         if (prediction is Tensor<T> predicted && y is Tensor<T> target)
         {
             if (lossKeepsNothing)
@@ -2279,14 +2307,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Applies the configured quantizer to the stream-trained (or stream-distilled) model, mirroring the
     /// in-memory <see cref="BuildSupervisedInternalAsync"/> pipeline.
     /// </summary>
-    private (QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyStreamingPostTrainingQuantization(
+    private (QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport, IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? RooflineReport) ApplyStreamingPostTrainingQuantization(
         OptimizationResult<T, TInput, TOutput> optimizationResult,
         List<TInput>? calibrationSamples,
         bool skipPostTrainingQatSimulation)
     {
         if (_quantizer is null || optimizationResult.BestSolution is null)
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
@@ -2294,7 +2322,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? calibrationSamples
             : null;
 
-        var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
+        var (quantizedModel, quantizationInfo, retentionReport, rooflineReport) = ApplyQuantizationIfConfigured(
             optimizationResult.BestSolution,
             _quantizer,
             calibrationData,
@@ -2303,10 +2331,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (quantizedModel is not null && quantizationInfo is not null)
         {
             optimizationResult.BestSolution = quantizedModel;
-            return (quantizationInfo, retentionReport);
+            return (quantizationInfo, retentionReport, rooflineReport);
         }
 
-        return (null, null);
+        return (null, null, null);
     }
 
     /// <summary>

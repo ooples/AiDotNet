@@ -116,36 +116,31 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
     private Tensor<T> Convolve(Tensor<T> input, Tensor<T> weight, int batch, int length, int perGroup)
     {
         int pad = _kernel / 2;
+        var channelsFirst = Engine.TensorPermute(input, new[] { 0, 2, 1 });
         if (perGroup == 1)
         {
             // The normalized [C, 1, K] weight already has the depthwise kernel layout.
-            var channelsFirst = Engine.TensorPermute(input, new[] { 0, 2, 1 });
             var output = Engine.DepthwiseConv1D(channelsFirst, weight, stride: 1, padding: pad);
             if (_kernel % 2 == 0)
                 output = Engine.TensorSlice(output, new[] { 0, 0, 0 }, new[] { batch, _channels, length });
             return Engine.TensorPermute(output, new[] { 0, 2, 1 });
         }
 
-        // Zero padding of K/2 on both sides; output length L + 2·pad − K + 1, then the last frame dropped for even K.
-        var zeros = new Tensor<T>(new[] { batch, pad, _channels });
-        var padded = Engine.TensorConcatenate(new[] { zeros, input, zeros }, 1);
-        int frames = length + 2 * pad - _kernel + 1;
-        int kept = _kernel % 2 == 0 ? frames - 1 : frames;
-        var indices = new int[kept * _kernel];
-        for (int t = 0; t < kept; t++)
-            for (int k = 0; k < _kernel; k++) indices[t * _kernel + k] = t + k;
-        var index = new Tensor<int>(new[] { indices.Length }, new Vector<int>(indices));
+        // Grouped 1D convolution via per-group Conv1D so inference graph capture avoids
+        // TensorGather(Tensor<T>, Tensor<int>). Zero padding of K/2 on both sides, dropping
+        // the trailing frame when K is even.
         var outputs = new Tensor<T>[_groups];
         for (int g = 0; g < _groups; g++)
         {
-            var slice = Engine.TensorSlice(padded, new[] { 0, 0, g * perGroup }, new[] { batch, padded.Shape[1], perGroup });
-            var windows = Engine.Reshape(Engine.TensorGather(slice, index, axis: 1), new[] { batch * kept, _kernel * perGroup });
-            // Columns k·(C/G) + i ↔ weight [o, i, k] of this group's outputs.
+            var slice = Engine.TensorSlice(channelsFirst, new[] { 0, g * perGroup, 0 }, new[] { batch, perGroup, length });
             var w = Engine.TensorSlice(weight, new[] { g * perGroup, 0, 0 }, new[] { perGroup, perGroup, _kernel });
-            var matrix = Engine.Reshape(Engine.TensorPermute(w, new[] { 2, 1, 0 }), new[] { _kernel * perGroup, perGroup });
-            outputs[g] = Engine.Reshape(Engine.TensorMatMul(windows, matrix), new[] { batch, kept, perGroup });
+            var groupOut = Engine.Conv1D(slice, w, stride: 1, padding: pad);
+            if (_kernel % 2 == 0)
+                groupOut = Engine.TensorSlice(groupOut, new[] { 0, 0, 0 }, new[] { batch, perGroup, length });
+            outputs[g] = groupOut;
         }
-        return _groups == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, 2);
+        var joined = _groups == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, axis: 1);
+        return Engine.TensorPermute(joined, new[] { 0, 2, 1 });
     }
 
     public override void UpdateParameters(T learningRate)

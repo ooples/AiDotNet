@@ -6,28 +6,14 @@ using AiDotNet.Tensors;
 namespace AiDotNet;
 
 /// <summary>
-/// Segmentation-specific fields and configuration for AiModelBuilder.
+/// Segmentation-specific helpers for AiModelBuilder.
 /// </summary>
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
-    private SegmentationVisualizationConfig? _segmentationVisualizationConfig;
-
-    /// <summary>
-    /// Configures visualization settings for segmentation overlays.
-    /// </summary>
-    /// <param name="config">Visualization configuration. If null, uses defaults (alpha=0.5, contours on).</param>
-    /// <returns>The builder for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> After segmenting an image, you often want to see the results overlaid
-    /// on the original image with colored regions. This configures how that overlay looks — colors,
-    /// transparency, labels, and contours.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureSegmentationVisualization(
-        SegmentationVisualizationConfig? config = null)
-    {
-        _segmentationVisualizationConfig = config ?? new SegmentationVisualizationConfig();
-        return this;
-    }
+    // ConfigureSegmentationVisualization removed: set SegmentationModelOptions.Visualization on the
+    // segmentation model's options or pass SegmentationVisualizationConfig directly to RenderSegmentationOverlay.
+    private SegmentationVisualizationConfig? ResolveSegmentationVisualizationConfig()
+        => ((_model as IConfigurableModel<T>)?.GetOptions() as SegmentationModelOptions)?.Visualization;
 }
 
 /// <summary>

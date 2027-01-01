@@ -345,7 +345,7 @@ public partial class ResidualLayer<T> : LayerBase<T>, IShapeContract
         // any rank-normalizing inner layer) composes instead of throwing "shapes must match".
         if (innerOutput is not null
             && innerOutput.Length == input.Length
-            && !System.Linq.Enumerable.SequenceEqual(innerOutput._shape, input._shape))
+            && !innerOutput._shape.AsSpan().SequenceEqual(input._shape))
         {
             innerOutput = Engine.Reshape(innerOutput, input._shape);
         }

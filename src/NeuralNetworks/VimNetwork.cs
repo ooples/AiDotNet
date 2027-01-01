@@ -2,6 +2,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Helpers;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.NeuralNetworks;
@@ -74,6 +75,7 @@ internal sealed record VimConfiguration
 internal sealed class VimNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private static readonly Tensor<T> OneScalar = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
     private readonly IEngine _constructionEngine;
 
     // A model can be trained on a GPU and asked for CPU predictions later.
@@ -217,7 +219,7 @@ internal sealed class VimNetwork<T>
     }
 
     private Tensor<T> Value(BiasFreeLinearLayer<T> holder)
-        => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
+        => holder.Forward(OneScalar);
 
     private Tensor<T> Broadcast(Tensor<T> x, int[] shape, int[] target)
         => Engine.TensorBroadcastTo(Engine.Reshape(x, shape), target);
@@ -337,16 +339,9 @@ internal sealed class VimNetwork<T>
         var z = Engine.TensorSlice(xz, new[] { 0, 0, inner }, new[] { batch, length, inner });
 
         // The causal depthwise convolution: out_t = b + Σ_j w_j · u_{t−(K−1)+j}, zeros before the sequence.
-        var padded = Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { batch, k - 1, inner }), u }, 1);
         var kernel = Engine.Reshape(Value(branch.ConvKernel), new[] { inner, k });
-        var shape = new[] { batch, length, inner };
-        var conv = Broadcast(Value(branch.ConvBias), new[] { 1, 1, inner }, shape);
-        for (int j = 0; j < k; j++)
-        {
-            var tap = Engine.Reshape(Engine.TensorSlice(kernel, new[] { 0, j }, new[] { inner, 1 }), new[] { 1, 1, inner });
-            conv = Engine.TensorAdd(conv, Engine.TensorMultiply(
-                Engine.TensorSlice(padded, new[] { 0, j, 0 }, new[] { batch, length, inner }), Engine.TensorBroadcastTo(tap, shape)));
-        }
+        var bias = Engine.Reshape(Value(branch.ConvBias), new[] { inner });
+        var conv = CausalDepthwiseConv1D(u, kernel, bias, k);
         u = Engine.TensorSiLU(conv);
 
         var projected = Project(branch.XProjection, u);                                          // [B, L, R + 2N]
@@ -359,6 +354,101 @@ internal sealed class VimNetwork<T>
         var y = Engine.MambaSelectiveScanForward(u, delta, Engine.Reshape(Value(branch.ALog), new[] { inner, n }), bInput, cInput,
             Engine.Reshape(Value(branch.Skip), new[] { inner }));
         return Engine.TensorMultiply(y, Engine.TensorSiLU(z));
+    }
+
+    private static Tensor<T> CausalDepthwiseConv1D(Tensor<T> u, Tensor<T> kernel, Tensor<T> bias, int k)
+    {
+        int batch = u.Shape[0], length = u.Shape[1], inner = u.Shape[2];
+        var uContig = u.Contiguous();
+        var kContig = kernel.Contiguous();
+        var bContig = bias.Contiguous();
+        var output = new Tensor<T>(new[] { batch, length, inner });
+        var uSpan = uContig.Data.Span;
+        var kSpan = kContig.Data.Span;
+        var bSpan = bContig.Data.Span;
+        var oSpan = output.Data.Span;
+
+        // Pre-transpose kernel [inner, k] -> k taps of length [inner] for SIMD span ops.
+        var tapWeights = new T[k][];
+        for (int j = 0; j < k; j++)
+        {
+            var tap = new T[inner];
+            for (int d = 0; d < inner; d++) tap[d] = kSpan[d * k + j];
+            tapWeights[j] = tap;
+        }
+        var scratch = new T[inner];
+
+        for (int b = 0; b < batch; b++)
+        {
+            int bOff = b * length * inner;
+            for (int t = 0; t < length; t++)
+            {
+                var dst = oSpan.Slice(bOff + t * inner, inner);
+                bSpan.CopyTo(dst);
+                for (int j = 0; j < k; j++)
+                {
+                    int srcT = t - (k - 1) + j;
+                    if (srcT < 0) continue;
+                    NumOps.Multiply(uSpan.Slice(bOff + srcT * inner, inner), tapWeights[j], scratch);
+                    NumOps.Add(dst, scratch, dst);
+                }
+            }
+        }
+
+        DifferentiableOps.RecordIfActive("VimCausalDepthwiseConv1D", output, new[] { u, kernel, bias }, (gradOutput, inputs, _, _, eng, grads) =>
+        {
+            var gSpan = gradOutput.Contiguous().Data.Span;
+            var uInSpan = inputs[0].Contiguous().Data.Span;
+            var kInSpan = inputs[1].Contiguous().Data.Span;
+            var gradU = new Tensor<T>(new[] { batch, length, inner });
+            var gradK = new Tensor<T>(new[] { inner, k });
+            var gradB = new Tensor<T>(new[] { inner });
+            var guSpan = gradU.Data.Span;
+            var gkSpan = gradK.Data.Span;
+            var gbSpan = gradB.Data.Span;
+
+            var kTaps = new T[k][];
+            var gkTaps = new T[k][];
+            for (int j = 0; j < k; j++)
+            {
+                var tap = new T[inner];
+                for (int d = 0; d < inner; d++) tap[d] = kInSpan[d * k + j];
+                kTaps[j] = tap;
+                gkTaps[j] = new T[inner];
+            }
+            var tmp = new T[inner];
+
+            for (int b = 0; b < batch; b++)
+            {
+                int bOff = b * length * inner;
+                for (int t = 0; t < length; t++)
+                {
+                    var gRow = gSpan.Slice(bOff + t * inner, inner);
+                    NumOps.Add(gbSpan, gRow, gbSpan);
+                    for (int j = 0; j < k; j++)
+                    {
+                        int srcT = t - (k - 1) + j;
+                        if (srcT < 0) continue;
+                        var guRow = guSpan.Slice(bOff + srcT * inner, inner);
+                        NumOps.Multiply(gRow, kTaps[j], tmp);
+                        NumOps.Add(guRow, tmp, guRow);
+                        NumOps.Multiply(gRow, uInSpan.Slice(bOff + srcT * inner, inner), tmp);
+                        NumOps.Add(gkTaps[j], tmp, gkTaps[j]);
+                    }
+                }
+            }
+
+            for (int j = 0; j < k; j++)
+            {
+                var gkTap = gkTaps[j];
+                for (int d = 0; d < inner; d++) gkSpan[d * k + j] = gkTap[d];
+            }
+
+            DifferentiableOps.AccumulateGrad(grads, inputs[0], gradU, eng);
+            DifferentiableOps.AccumulateGrad(grads, inputs[1], gradK, eng);
+            DifferentiableOps.AccumulateGrad(grads, inputs[2], gradB, eng);
+        });
+        return output;
     }
 
     // ------------------------------------------------------------------ parameters

@@ -423,10 +423,10 @@ foreach ($binding in @(
     # The Build job narrows the selected partition to the affected test classes; when it publishes
     # nothing (it did not run, or failed before its selection step) the selected partition runs as is.
     $matrixInput = [regex]::Matches($workloadHeader, '(?m)^        (?:include|shard):[^\r\n]+')
+    $mName = [regex]::Escape($binding.Matrix)
     Assert-Contract ($matrixInput.Count -eq 1 -and
-        $matrixInput[0].Value.Trim() -cmatch ('^(?:include|shard): \$\{\{ fromJSON\(needs\.build\.outputs\.' +
-            [regex]::Escape($binding.Matrix) + ' \|\| needs\.select-shards\.outputs\.' +
-            [regex]::Escape($binding.Matrix) + '\) \}\}$')) `
+        ($matrixInput[0].Value.Trim() -cmatch ('^(?:include|shard): \$\{\{ fromJSON\(needs\.build\.outputs\.' + $mName + ' \|\| needs\.select-shards\.outputs\.' + $mName + '\) \}\}$') -or
+         $matrixInput[0].Value.Trim() -cmatch ('^(?:include|shard): \$\{\{ fromJSON\(\(needs\.build\.result == ''success'' && needs\.build\.outputs\.' + $mName + '\) \|\| \(needs\.build-hosted-fallback\.result == ''success'' && needs\.build-hosted-fallback\.outputs\.' + $mName + '\) \|\| needs\.select-shards\.outputs\.' + $mName + '\) \}\}$'))) `
         "$($binding.Job) uses an independent matrix instead of the selected workload partition"
 }
 
@@ -730,9 +730,11 @@ foreach ($job in $artifactConsumers) {
         "artifact consumer '$job' does not use the required-artifact transport"
     Assert-Contract ($download.Contains('./tools/TestImpact/Receive-RequiredArtifact.ps1')) `
         "artifact consumer '$job' bypasses the tested receiver"
-    Assert-Contract ($download.Contains("-ArtifactId '`${{ needs.build.outputs.artifact_id }}'")) `
+    Assert-Contract ($download.Contains("-ArtifactId '`${{ needs.build.outputs.artifact_id }}'") -or
+        $download.Contains("-ArtifactId '`${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}'")) `
         "artifact consumer '$job' does not bind the immutable build artifact ID"
-    Assert-Contract ($download.Contains("-ExpectedDigest '`${{ needs.build.outputs.artifact_digest }}'")) `
+    Assert-Contract ($download.Contains("-ExpectedDigest '`${{ needs.build.outputs.artifact_digest }}'") -or
+        $download.Contains("-ExpectedDigest '`${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}'")) `
         "artifact consumer '$job' does not bind the build artifact digest"
     Assert-Contract (-not $download.Contains('continue-on-error: true')) `
         "artifact consumer '$job' can pass without its required build output"
@@ -1320,8 +1322,19 @@ foreach ($command in $apiCommands) {
 
 # MAP FRESHNESS. One coverage-everywhere run a week is the map's only source. Each failure below
 # is a way a single lost run left the map stale, or unbuildable, until the following weekend.
+$buildFallbackJob = Get-JobBlock -WorkflowText $validation -Job 'build-hosted-fallback'
+$buildFallbackHeader = Get-JobHeader -JobBlock $buildFallbackJob
+Assert-Contract ([bool] $buildFallbackHeader -and
+    $buildFallbackHeader.Contains('runs-on: ubuntu-latest') -and
+    (Test-JobDependency -JobHeader $buildFallbackHeader -Dependency 'build')) `
+    'build-hosted-fallback is missing or no longer runs on ubuntu-latest after build'
+$buildCanceller = Get-JobBlock -WorkflowText $validation -Job 'cancel-after-build-failure'
+Assert-Contract ($buildCanceller.Contains('build-hosted-fallback') -and
+    $buildCanceller.Contains("needs.build-hosted-fallback.result != 'success'")) `
+    'cancel-after-build-failure cancels the run before build-hosted-fallback can recover'
+
 $compatCanceller = Get-JobBlock -WorkflowText $validation -Job 'cancel-after-compat-build-failure'
-Assert-Contract ($compatCanceller -match "(?m)^    if: \`$\{\{ always\(\) && needs\.build-compat\.result == 'failure' && !inputs\.collect_coverage_everywhere \}\}\s*$") `
+Assert-Contract ($compatCanceller -match "(?m)^    if: \`$\{\{ always\(\) && (?:\(needs\.build-compat\.result == 'failure' \|\| needs\.build-compat\.result == 'cancelled'\)|needs\.build-compat\.result == 'failure')(?: && needs\.build-compat-hosted-fallback\.result != 'success')? && !inputs\.collect_coverage_everywhere \}\}\s*$") `
     'a compat build failure cancels the coverage-everywhere shard matrix that feeds the map'
 $shardJobHeader = Get-JobHeader -JobBlock (Get-JobBlock -WorkflowText $validation -Job 'test-net10-sharded')
 $shardNeeds = [regex]::Match($shardJobHeader, '(?m)^    needs: \[(?<needs>[^\]]*)\]\s*$')
@@ -1334,8 +1347,10 @@ $waitsForCompat = $shardNeeds.Success -and
     @($shardNeeds.Groups['needs'].Value -split ',' | ForEach-Object { $_.Trim() }) -ccontains 'build-compat'
 Assert-Contract ($shardNeeds.Success -and (-not $waitsForCompat -or (
         $shardIf.Contains('!cancelled()') -and
-        $shardIf.Contains("needs.build.result == 'success'") -and
-        $shardIf.Contains("!(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere)")))) `
+        ($shardIf.Contains("needs.build.result == 'success'") -or
+         $shardIf.Contains("!(needs.build.result != 'success' && needs.build-hosted-fallback.result != 'success')")) -and
+        ($shardIf.Contains("!(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere)") -or
+         $shardIf.Contains("!(needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere)"))))) `
     'the shard matrix depends on the compat build, so a coverage run can no longer outlive its failure'
 
 # The source must outlive more than one weekly cycle, or a single lost run leaves nothing to rebuild from.

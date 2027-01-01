@@ -126,6 +126,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
                 Epsilon = DefaultHopeAdamEpsilon,
                 InitialLearningRate = DefaultHopeAdamInitialLearningRate,
             });
+        SetBaseTrainOptimizer(_optimizer);
         _options = options;
         Options = _options;
         _hiddenDim = options.HiddenDim;
@@ -162,6 +163,11 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
                 _hiddenDim, _numCMSLevels, _numRecurrentLayers, _inContextLearningLevels,
                 // An architecture without a declared input width (CalculatedInputSize 0) keeps the hidden width.
                 Architecture.CalculatedInputSize > 0 ? Architecture.CalculatedInputSize : _hiddenDim));
+            if (Architecture.OutputSize > 0 && Architecture.OutputSize != _hiddenDim)
+            {
+                _outputLayer = new DenseLayer<T>(Architecture.OutputSize, (IActivationFunction<T>)new IdentityActivation<T>());
+                Layers.Add(_outputLayer);
+            }
         }
 
         // Distribute layers to internal arrays

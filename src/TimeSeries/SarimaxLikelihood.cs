@@ -28,6 +28,21 @@ internal sealed class SarimaxLikelihood
     // For each regressor, the intercept of the state equation it stands for (column = its response), or -1.
     private readonly int[] _interceptPower;
 
+    // Reusable scratch buffers for Evaluate() and StationaryColumn() to avoid per-evaluation allocations.
+    private readonly double[] _impulseScratch;
+    private readonly double[] _changeScratch;
+    private readonly double[] _stateScratch;
+    private readonly double[] _standardScratch;
+    private readonly double[,] _upperScratch;
+    private readonly double[] _pureScratch;
+    private readonly double[] _covScratch;
+    private readonly double[] _psiScratch;
+    private readonly double[] _colScratch;
+    private readonly int[] _maIdxScratch;
+    private readonly int[] _lagIdxScratch;
+    private readonly double[] _stagesFlatScratch;
+    private double[]? _dataScratch;
+
     /// <param name="form">The orders.</param>
     /// <param name="series">The series; NaN where a value is missing.</param>
     /// <param name="regressors">Columns on the scale of the series, as long as it.</param>
@@ -41,16 +56,37 @@ internal sealed class SarimaxLikelihood
         _inputs = regressors;
         _regressors = regressors.Length + interceptPowers.Length;
         _columns = _regressors + 1;
-        _interceptPower = Enumerable.Repeat(-1, regressors.Length).Concat(interceptPowers).ToArray();
+        _interceptPower = new int[_regressors];
+        for (int i = 0; i < regressors.Length; i++) _interceptPower[i] = -1;
+        for (int i = 0; i < interceptPowers.Length; i++) _interceptPower[regressors.Length + i] = interceptPowers[i];
+
+        int r = form.States;
+        _impulseScratch = new double[r];
+        _changeScratch = new double[r];
+        _stateScratch = new double[r * _columns];
+        _upperScratch = new double[_columns, _columns];
+        _pureScratch = new double[2 * r + 2];
+        _covScratch = new double[r + 1];
+        _psiScratch = new double[r];
+        _colScratch = new double[r];
+        _maIdxScratch = new int[r];
+        _lagIdxScratch = new int[r];
+        int maxArOrder = form.P + form.SeasonalP * form.Period;
+        _stagesFlatScratch = maxArOrder > 0 ? new double[maxArOrder * (maxArOrder + 1) / 2] : Array.Empty<double>();
+
         if (Array.Exists(series, double.IsNaN))
         {
             _levels = SarimaxFilter.InitialLevels(form, series);
-            _rows = series.Count(value => !double.IsNaN(value)) - _levels.Count;
+            int nonNaN = 0;
+            for (int i = 0; i < series.Length; i++) if (!double.IsNaN(series[i])) nonNaN++;
+            _rows = nonNaN - _levels.Count;
             _data = Array.Empty<double>();
+            _standardScratch = new double[_rows * _columns];
             return;
         }
         _rows = Math.Max(series.Length - form.Degree, 0);
         _data = new double[_rows * _columns];
+        _standardScratch = new double[_rows * _columns];
 
         void Put(int column, double[] values)
         {
@@ -116,63 +152,122 @@ internal sealed class SarimaxLikelihood
     internal static double[]? StationaryColumn(double[] ar, double[] impulse)
     {
         int r = ar.Length;
+        var pure = new double[2 * r + 2];
+        var cov = new double[r + 1];
+        var psi = new double[r];
+        var col = new double[r];
+        var maIdx = new int[r];
+        var lagIdx = new int[r];
+        int p = r;
+        while (p > 0 && ar[p - 1] == 0.0) p--;
+        var stagesFlat = p > 0 ? new double[p * (p + 1) / 2] : Array.Empty<double>();
+        return StationaryColumnCore(ar, impulse, pure, cov, psi, col, maIdx, lagIdx, stagesFlat) ? col : null;
+    }
+
+    private static bool StationaryColumnCore(
+        double[] ar, double[] impulse,
+        double[] pure, double[] covariance, double[] psi, double[] column,
+        int[] maIdx, int[] lagIdx, double[] stagesFlat)
+    {
+        int r = ar.Length;
         int p = r;
         while (p > 0 && ar[p - 1] == 0.0) p--;
 
         // Autocovariances of the pure autoregression, by the step-down recursion through its partial autocorrelations.
         int span = 2 * r + 1;
-        var pure = new double[span + 1];
         pure[0] = 1.0;
         if (p > 0)
         {
-            var stages = new double[p][];
-            var current = new double[p];
-            Array.Copy(ar, current, p);
+            // Store stage k (length k + 1) at offset k * (k + 1) / 2 in stagesFlat.
+            int topOffset = (p - 1) * p / 2;
+            Array.Copy(ar, 0, stagesFlat, topOffset, p);
             double variance = 1.0;
             for (int k = p - 1; k >= 0; k--)
             {
-                stages[k] = current;
-                double partial = current[k], rest = 1.0 - partial * partial;
-                if (!(rest > 0.0)) return null;
+                int curOffset = k * (k + 1) / 2;
+                double partial = stagesFlat[curOffset + k], rest = 1.0 - partial * partial;
+                if (!(rest > 0.0)) return false;
                 variance /= rest;
-                var lower = new double[k];
-                for (int i = 0; i < k; i++) lower[i] = (current[i] + partial * current[k - 1 - i]) / rest;
-                current = lower;
+                if (k > 0)
+                {
+                    int lowerOffset = (k - 1) * k / 2;
+                    double invRest = 1.0 / rest;
+                    for (int i = 0; i < k; i++)
+                    {
+                        stagesFlat[lowerOffset + i] = (stagesFlat[curOffset + i] + partial * stagesFlat[curOffset + k - 1 - i]) * invRest;
+                    }
+                }
             }
 
             pure[0] = variance;
             for (int k = 1; k <= span; k++)
             {
-                double[] weights = stages[Math.Min(k, p) - 1];
+                int len = Math.Min(k, p);
+                int wOffset = (len - 1) * len / 2;
                 double sum = 0.0;
-                for (int i = 0; i < weights.Length; i++) if (weights[i] != 0.0) sum += weights[i] * pure[k - 1 - i];
+                for (int i = 0; i < len; i++)
+                {
+                    double w = stagesFlat[wOffset + i];
+                    if (w != 0.0) sum += w * pure[k - 1 - i];
+                }
                 pure[k] = sum;
             }
         }
+        else
+        {
+            Array.Clear(pure, 1, span);
+        }
 
-        int[] ma = Enumerable.Range(0, r).Where(i => impulse[i] != 0.0).ToArray();
-        var covariance = new double[r + 1];
+        int maCount = 0;
+        for (int i = 0; i < r; i++) if (impulse[i] != 0.0) maIdx[maCount++] = i;
+        Array.Clear(covariance, 0, r + 1);
         for (int h = 0; h <= r; h++)
-            foreach (int i in ma)
-                foreach (int j in ma)
-                    covariance[h] += impulse[i] * impulse[j] * pure[Math.Abs(h + j - i)];
+        {
+            double cSum = 0.0;
+            for (int a = 0; a < maCount; a++)
+            {
+                int i = maIdx[a];
+                double impI = impulse[i];
+                for (int b = 0; b < maCount; b++)
+                {
+                    int j = maIdx[b];
+                    cSum += impI * impulse[j] * pure[Math.Abs(h + j - i)];
+                }
+            }
+            covariance[h] = cSum;
+        }
 
-        int[] lags = Enumerable.Range(0, r).Where(i => ar[i] != 0.0).ToArray();
-        var psi = new double[r];
+        int lagCount = 0;
+        for (int i = 0; i < r; i++) if (ar[i] != 0.0) lagIdx[lagCount++] = i;
         for (int h = 0; h < r; h++)
         {
-            psi[h] = impulse[h];
-            foreach (int lag in lags) if (lag < h) psi[h] += ar[lag] * psi[h - 1 - lag];
+            double val = impulse[h];
+            for (int a = 0; a < lagCount; a++)
+            {
+                int lag = lagIdx[a];
+                if (lag < h) val += ar[lag] * psi[h - 1 - lag];
+                else break;
+            }
+            psi[h] = val;
         }
 
-        var column = new double[r];
         for (int i = 0; i < r; i++)
         {
-            foreach (int j in lags) if (j >= i) column[i] += ar[j] * covariance[j - i + 1];
-            foreach (int j in ma) if (j >= i) column[i] += impulse[j] * psi[j - i];
+            double val = 0.0;
+            for (int a = 0; a < lagCount; a++)
+            {
+                int j = lagIdx[a];
+                if (j >= i) val += ar[j] * covariance[j - i + 1];
+            }
+            for (int a = 0; a < maCount; a++)
+            {
+                int j = maIdx[a];
+                if (j >= i) val += impulse[j] * psi[j - i];
+            }
+            column[i] = val;
         }
 
-        return column;
+        return true;
     }
 
     /// <summary>The likelihood at a stationary set of lag weights (as <see cref="SarimaxForm.Product"/> gives them).</summary>
@@ -181,23 +276,29 @@ internal sealed class SarimaxLikelihood
         var failed = new Point { LogLikelihood = double.NegativeInfinity, Regression = Array.Empty<double>() };
         int r = ar.Length, columns = _columns;
         if (Observed <= _regressors) return failed;
-        var impulse = new double[r];
+        double[] impulse = _impulseScratch;
         impulse[0] = 1.0;
         for (int i = 1; i < r; i++) impulse[i] = ma[i - 1];
-        double[]? gain = StationaryColumn(ar, impulse);
-        if (gain is null) return failed;
+        if (!StationaryColumnCore(ar, impulse, _pureScratch, _covScratch, _psiScratch, _colScratch, _maIdxScratch, _lagIdxScratch, _stagesFlatScratch))
+            return failed;
+        double[] gain = _colScratch;
         if (_levels is not null)
         {
-            var observed = new double[_rows * columns];
-            double determinant = SarimaxFilter.WhitenObserved(_form, ar, ma, _series, _inputs, _interceptPower, _levels, observed);
-            return double.IsNaN(determinant) ? failed : Regress(observed, determinant);
+            Array.Clear(_standardScratch, 0, _standardScratch.Length);
+            double determinant = SarimaxFilter.WhitenObserved(_form, ar, ma, _series, _inputs, _interceptPower, _levels, _standardScratch);
+            return double.IsNaN(determinant) ? failed : Regress(_standardScratch, determinant);
         }
 
         double[] data = _data;
         for (int k = 0; k < _regressors; k++)
         {
             if (_interceptPower[k] < 0) continue;
-            if (ReferenceEquals(data, _data)) data = (double[])_data.Clone();
+            if (ReferenceEquals(data, _data))
+            {
+                _dataScratch ??= new double[_data.Length];
+                Array.Copy(_data, _dataScratch, _data.Length);
+                data = _dataScratch;
+            }
             double[] response = InterceptResponse(ar, _interceptPower[k]);
             for (int t = 0; t < _rows; t++) data[t * columns + k] = response[t];
         }
@@ -206,21 +307,25 @@ internal sealed class SarimaxLikelihood
         double variance = gain[0];
         if (!(variance > 0.0)) return failed;
         Advance(ar, gain);
-        var change = (double[])gain.Clone();
+        double[] change = _changeScratch;
+        Array.Copy(gain, change, r);
         double weight = -1.0 / variance, logs = 0.0, start = variance;
         bool settled = false;
-        var state = new double[r * columns];
-        var standard = new double[_rows * columns];
+        double[] state = _stateScratch;
+        Array.Clear(state, 0, state.Length);
+        double[] standard = _standardScratch;
         for (int t = 0; t < _rows; t++)
         {
-            double scale = 1.0 / Math.Sqrt(variance);
+            double invVar = 1.0 / variance;
+            double scale = Math.Sqrt(invVar);
             logs += Math.Log(variance);
+            int rowBase = t * columns;
             for (int c = 0; c < columns; c++)
             {
                 int offset = c * r;
-                double head = state[offset], error = data[t * columns + c] - head;
-                standard[t * columns + c] = error * scale;
-                double step = error / variance;
+                double head = state[offset], error = data[rowBase + c] - head;
+                standard[rowBase + c] = error * scale;
+                double step = error * invVar;
                 for (int i = 0; i < r - 1; i++) state[offset + i] = ar[i] * head + state[offset + i + 1] + gain[i] * step;
                 state[offset + r - 1] = ar[r - 1] * head + gain[r - 1] * step;
             }
@@ -236,10 +341,11 @@ internal sealed class SarimaxLikelihood
             for (int i = 0; i < r; i++)
             {
                 change[i] -= gain[i] * back;
-                size = Math.Max(size, Math.Abs(change[i]));
+                double absChange = Math.Abs(change[i]);
+                if (absChange > size) size = absChange;
             }
 
-            weight += weight * weight * lead * lead / variance;
+            weight += weight * weight * lead * lead * invVar;
             variance = next;
             settled = size * size * Math.Abs(weight) < 1e-17 * start;
         }
@@ -251,7 +357,8 @@ internal sealed class SarimaxLikelihood
     private Point Regress(double[] z, double logs)
     {
         int columns = _columns, k = columns - 1;
-        var upper = new double[columns, columns];
+        double[,] upper = _upperScratch;
+        Array.Clear(upper, 0, upper.Length);
         for (int c = 0; c < columns; c++)
         {
             double before = 0.0;

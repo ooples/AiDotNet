@@ -153,6 +153,8 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -178,6 +180,8 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -294,6 +298,12 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <inheritdoc />
+    // TimeMoE extracts per-instance RevIN statistics via ComputeInstanceStats (.ToArray() on the host)
+    // and builds per-batch leaf tensors in NormalizeWithStats/DenormalizeForecast; a compile-once fused
+    // plan would freeze step 1's statistics and perturb MoE/dropout state during failed trace fallback.
+    private protected override bool HostPreprocessesTrainingInput => _useNativeMode;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)

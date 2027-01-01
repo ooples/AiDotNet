@@ -19,6 +19,22 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
+    /// <summary>Initializes the shared segmentation settings with their defaults.</summary>
+    protected PanopticSegmentationOptions()
+    {
+    }
+
+    /// <summary>Copies the shared segmentation settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected PanopticSegmentationOptions(PanopticSegmentationOptions other) : base(other)
+    {
+        NumClasses = other.NumClasses;
+        NumQueries = other.NumQueries;
+        DropRate = other.DropRate;
+        IgnoreIndex = other.IgnoreIndex;
+    }
+
     /// <summary>
     /// Gets or sets the number of semantic classes the model predicts. Default: per model,
     /// typically 150 for ADE20K.

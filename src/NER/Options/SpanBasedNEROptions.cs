@@ -137,6 +137,7 @@ public class SpanBasedNEROptions : ModelOptions
     /// ~99% of entities in most NER datasets. Default: 10.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown if the value is not positive.</exception>
+    [AiDotNet.Attributes.OptionBehaviourExempt("W2NER predicts word-pair relations on a 2D token grid (NNW/THW) rather than enumerating bounded-width spans.", ModelType = typeof(AiDotNet.NER.SpanBased.W2NER<>))]
     public int MaxSpanLength
     {
         get => _maxSpanLength;
@@ -150,6 +151,7 @@ public class SpanBasedNEROptions : ModelOptions
     /// <summary>
     /// Gets or sets the span embedding dimension used for span classification.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("W2NER classifies word-pair grids via WordPairGridLayer rather than span-width embeddings.", ModelType = typeof(AiDotNet.NER.SpanBased.W2NER<>))]
     public int SpanEmbeddingDimension
     {
         get => _spanEmbeddingDimension;
@@ -163,6 +165,7 @@ public class SpanBasedNEROptions : ModelOptions
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
+    [PaperDefault(0.1, Source = "Eberts and Ulges, ECAI 2020 (SpERT), Sec. 4: BERT-base dropout 0.1")]
     public double DropoutRate
     {
         get => _dropoutRate;
@@ -176,6 +179,7 @@ public class SpanBasedNEROptions : ModelOptions
     /// <summary>
     /// Gets or sets the learning rate for the optimizer.
     /// </summary>
+    [PaperDefault(5e-5, Source = "Eberts and Ulges, ECAI 2020 (SpERT), Sec. 4: peak learning rate 5e-5")]
     public double LearningRate
     {
         get => _learningRate;

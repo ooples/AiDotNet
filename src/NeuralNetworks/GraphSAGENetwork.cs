@@ -349,7 +349,10 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         var rows = GraphModelGraph<T>.LabelledRows(trainMask, labels);
         SetAdjacencyMatrix(adjacencyMatrix);
         for (int epoch = 0; epoch < epochs; epoch++)
+        {
+            BuildCancellation.ThrowIfRequested();
             TrainRows(nodeFeatures, labels, rows);
+        }
     }
 
     // The rows of the target that the current step scores; null for all.
@@ -435,6 +438,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int i = order.Length - 1; i > 0; i--)
                 {
                     int swap = random.Next(i + 1);
@@ -443,6 +447,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
 
                 for (int start = 0; start < order.Length; start += batchSize)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     var targets = order.Skip(start).Take(batchSize).ToArray();
                     var (nodes, sampledGraph) = sampler.Sample(targets, neighborsPerHop, random);
                     var rows = new Tensor<int>(nodes, [nodes.Length]);

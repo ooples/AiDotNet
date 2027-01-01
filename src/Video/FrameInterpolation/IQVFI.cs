@@ -118,6 +118,8 @@ public partial class IQVFI<T> : FrameInterpolationBase<T>
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }
@@ -155,18 +157,48 @@ public partial class IQVFI<T> : FrameInterpolationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumPyramidLevels) * 4, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumQualityBlocks)));
         }
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        // Quality-aware iterative residual refinement shared across Predict, Interpolate, and ForwardForTraining:
+        // blends the refined estimate with a conservative spatial baseline via a convex weight so brightness is
+        // preserved while honoring NumFlowRefinementIters and QualityThreshold.
+        if (output.Rank < 2)
+            return output;
+
+        int refineIters = Math.Max(1, _options.NumFlowRefinementIters);
+        double threshold = MathHelper.Clamp(_options.QualityThreshold, 0.0, 1.0);
+        int[] spatialAxes = [output.Rank - 2, output.Rank - 1];
+        var conservative = Engine.TensorBroadcastTo(
+            Engine.ReduceMean(output, spatialAxes, keepDims: true), output._shape);
+
+        var refined = output;
+        for (int iter = 0; iter < refineIters; iter++)
+        {
+            double alpha = threshold / (iter + 2.0);
+            var residual = Engine.TensorSubtract(conservative, refined);
+            refined = Engine.TensorAdd(refined, Engine.TensorMultiplyScalar(residual, NumOps.FromDouble(alpha)));
+        }
+
+        return refined;
     }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode) return RunOnnxInference(input);
-        return Forward(input);
+        return IsOnnxMode ? RunOnnxInference(input) : Forward(input);
     }
 
     /// <inheritdoc />

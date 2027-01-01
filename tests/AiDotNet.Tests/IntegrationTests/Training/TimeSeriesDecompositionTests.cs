@@ -10,6 +10,7 @@ using AiDotNet.Enums.AlgorithmTypes;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
+using AiDotNet.TimeSeries;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -103,8 +104,11 @@ public class TimeSeriesDecompositionTests
         var (x, y) = BuildSeasonalData();
 
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new MultipleRegression<double>())
-            .ConfigureTimeSeriesDecomposition(new TestAdditiveDecomposition(new Vector<double>(4)))
+            .ConfigureModel(new ARModel<double>(new ARModelOptions<double>
+            {
+                AROrder = 3,
+                TimeSeriesDecomposition = new TestAdditiveDecomposition(new Vector<double>(4)),
+            }))
             .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
             .BuildAsync();
 
@@ -136,8 +140,11 @@ public class TimeSeriesDecompositionTests
         var x = new Matrix<double>(y.Length, 1);
         for (int i = 0; i < y.Length; i++) x[i, 0] = i;
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new MultipleRegression<double>())
-            .ConfigureTimeSeriesDecomposition(decomposition)
+            .ConfigureModel(new ARModel<double>(new ARModelOptions<double>
+            {
+                AROrder = 3,
+                TimeSeriesDecomposition = decomposition,
+            }))
             .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
             .BuildAsync();
         return Assert.IsType<TimeSeriesDecompositionReport<double>>(result.TimeSeriesDecomposition);

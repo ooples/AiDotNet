@@ -8,6 +8,7 @@ namespace AiDotNet.Models.Options;
 /// </summary>
 [DimensionDivisibility(nameof(HiddenDim), nameof(NumHeads))]
 [DimensionDivisibility(nameof(HiddenDim), nameof(PositionalConvGroups))]
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Baevski et al. 2020 (wav2vec 2.0): authors' recipe does not apply global gradient norm clipping")]
 public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
 {
     /// <summary>

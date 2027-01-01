@@ -348,11 +348,14 @@ public partial class MegaTTS2<T>
             return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(options, o.WeightDecay)), component);
         }
+        double defaultLr = new MegaTTS2Options().LearningRate;
+        double lrScale = o.LearningRate > 0 && defaultLr > 0 ? o.LearningRate / defaultLr : 1.0;
+        double scheduleFactor = o.ScheduleFactor * lrScale;
         return turn switch
         {
-            Turn.Acoustic => _acousticOptimizer ??= Build("acoustic", new NoamSchedule(o.HiddenDim, o.WarmupSteps, o.ScheduleFactor), o.Beta2, o.Epsilon),
-            Turn.Prosody => _prosodyOptimizer ??= Build("prosody", new NoamSchedule(o.LmHidden, o.WarmupSteps, o.ScheduleFactor), o.Beta2, o.Epsilon),
-            Turn.Duration => _durationOptimizer ??= Build("duration", new NoamSchedule(o.DurationHidden, o.WarmupSteps, o.ScheduleFactor), o.Beta2, o.Epsilon),
+            Turn.Acoustic => _acousticOptimizer ??= Build("acoustic", new NoamSchedule(o.HiddenDim, o.WarmupSteps, scheduleFactor), o.Beta2, o.Epsilon),
+            Turn.Prosody => _prosodyOptimizer ??= Build("prosody", new NoamSchedule(o.LmHidden, o.WarmupSteps, scheduleFactor), o.Beta2, o.Epsilon),
+            Turn.Duration => _durationOptimizer ??= Build("duration", new NoamSchedule(o.DurationHidden, o.WarmupSteps, scheduleFactor), o.Beta2, o.Epsilon),
             // SyntaSpeech's discriminator AdamW: betas (0.9, 0.98).
             _ => _discriminatorOptimizer ??= Build("discriminator",
                 new StepLRScheduler(o.DiscriminatorLearningRate, o.DiscriminatorDecaySteps, o.DiscriminatorDecay), 0.98, o.DiscriminatorEpsilon),

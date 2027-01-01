@@ -1,5 +1,12 @@
 using System.Runtime.CompilerServices;
+using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.AnomalyDetection.NeuralNetwork;
+using AiDotNet.Clustering.Density;
+using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Hierarchical;
+using AiDotNet.Clustering.Options;
+using AiDotNet.Clustering.Subspace;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -114,6 +121,53 @@ public class BuildCancellationTests
 
         Assert.True(started.Value);
         Assert.False(BuildCancellation.Token.CanBeCanceled);
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData("CLIQUE")]
+    [InlineData("Denclue")]
+    public async Task CliqueAndDenclueStopInTheMiddleOfTraining(string name)
+    {
+        AiDotNet.Clustering.Base.ClusteringBase<double> model = name == "CLIQUE"
+            ? new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 3, DensityThreshold = 0.01 })
+            : new Denclue<double>(new DenclueOptions<double> { MaxIterations = int.MaxValue, ConvergenceThreshold = 0 });
+        var x = name == "CLIQUE" ? Rows(200, 14) : Rows(400, 4);
+        using var source = new CancellationTokenSource();
+        source.CancelAfter(300);
+
+        var fit = Task.Run(() =>
+        {
+            using var scope = BuildCancellation.Enter(source.Token);
+            model.Train(x);
+        });
+
+        Assert.Same(fit, await Task.WhenAny(fit, Task.Delay(TimeSpan.FromSeconds(5))));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fit);
+        Assert.False(model.IsTrained);
+    }
+
+    [Fact]
+    public void CancelledCliqueAndDenclueRefitsLeaveModelUntrained()
+    {
+        var x = Rows(30, 3);
+        var clique = new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 3, DensityThreshold = 0.05 });
+        clique.Train(x);
+        Assert.True(clique.IsTrained);
+
+        var denclue = new Denclue<double>(new DenclueOptions<double> { Bandwidth = 0.8, AttractorMergeThreshold = 1.0 });
+        denclue.Train(x);
+        Assert.True(denclue.IsTrained);
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using (BuildCancellation.Enter(source.Token))
+        {
+            AssertCancelled(() => clique.Train(x), source.Token);
+            AssertCancelled(() => denclue.Train(x), source.Token);
+        }
+
+        Assert.False(clique.IsTrained);
+        Assert.False(denclue.IsTrained);
     }
 
     [Fact]

@@ -73,6 +73,7 @@ public partial class GatedFeatureLearningUnitLayer<T> : LayerBase<T>, IShapeCont
     // The last forward's gate values. Not a backward cache: GetGateValues / GetFeatureImportance
     // read it after an inference forward for interpretability, so it is kept in every mode.
     [Scratch]
+    [KeepsActivation("Exposed via public GetGateValues() API and read by ComputeAuxiliaryLoss()")]
     private Tensor<T>? _gateCache;
 
     /// <inheritdoc/>

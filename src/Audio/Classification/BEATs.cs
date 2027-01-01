@@ -395,6 +395,8 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;

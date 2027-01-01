@@ -107,6 +107,8 @@ public partial class SAINT<T> : RiskModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         // 0 means no clipping, as in the authors' training loop.
         MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
 
@@ -145,6 +147,8 @@ public partial class SAINT<T> : RiskModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         // 0 means no clipping, as in the authors' training loop.
         MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
 

@@ -113,7 +113,7 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
     /// Overrides the scalar element-by-element default which bypasses the tape.
     /// </summary>
     public override Tensor<T> Activate(Tensor<T> input) =>
-        Engine.ELU(input, Convert.ToDouble(_alpha));
+        Engine.ELU(input, NumOps.ToDouble(_alpha));
 
     /// <summary>
     /// Applies the ELU activation function to each element of an input vector.
@@ -133,7 +133,32 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
             {
                 ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
                 ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                {
+                    int vecCount = System.Numerics.Vector<double>.Count;
+                    int lastVec = n - vecCount;
+                    var vZero = System.Numerics.Vector<double>.Zero;
+                    for (; i <= lastVec; i += vecCount)
+                    {
+                        var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                        if (System.Numerics.Vector.GreaterThanAll(vx, vZero))
+                        {
+                            Unsafe.WriteUnaligned(
+                                ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                        }
+                        else
+                        {
+                            for (int j = 0; j < vecCount; j++)
+                            {
+                                double x = Unsafe.Add(ref inRef, i + j);
+                                Unsafe.Add(ref outRef, i + j) = x > 0.0 ? x : alpha * (Math.Exp(x) - 1.0);
+                            }
+                        }
+                    }
+                }
+                for (; i < n; i++)
                 {
                     double x = Unsafe.Add(ref inRef, i);
                     Unsafe.Add(ref outRef, i) = x > 0.0 ? x : alpha * (Math.Exp(x) - 1.0);
@@ -143,7 +168,32 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
             {
                 ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
                 ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+                {
+                    int vecCount = System.Numerics.Vector<float>.Count;
+                    int lastVec = n - vecCount;
+                    var vZero = System.Numerics.Vector<float>.Zero;
+                    for (; i <= lastVec; i += vecCount)
+                    {
+                        var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                        if (System.Numerics.Vector.GreaterThanAll(vx, vZero))
+                        {
+                            Unsafe.WriteUnaligned(
+                                ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                        }
+                        else
+                        {
+                            for (int j = 0; j < vecCount; j++)
+                            {
+                                float x = Unsafe.Add(ref inRef, i + j);
+                                Unsafe.Add(ref outRef, i + j) = x > 0.0f ? x : (float)(alpha * (Math.Exp(x) - 1.0));
+                            }
+                        }
+                    }
+                }
+                for (; i < n; i++)
                 {
                     float x = Unsafe.Add(ref inRef, i);
                     Unsafe.Add(ref outRef, i) = x > 0.0f ? x : (float)(alpha * (Math.Exp(x) - 1.0));
@@ -153,7 +203,7 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
             return result;
         }
 
-        return input.Transform(x => Activate(x));
+        return base.Activate(input);
     }
 
     /// <summary>
@@ -237,14 +287,40 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input, double alpha)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanAll(vx, vZero))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vOne);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            double x = Unsafe.Add(ref inRef, i + j);
+                            Unsafe.Add(ref outRef, i + j) = x > 0.0 ? 1.0 : alpha * Math.Exp(x);
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x > 0.0 ? 1.0 : alpha * Math.Exp(x);
@@ -254,7 +330,33 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanAll(vx, vZero))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vOne);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            float x = Unsafe.Add(ref inRef, i + j);
+                            Unsafe.Add(ref outRef, i + j) = x > 0.0f ? 1.0f : (float)(alpha * Math.Exp(x));
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x > 0.0f ? 1.0f : (float)(alpha * Math.Exp(x));

@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -105,6 +110,54 @@ public class MaternKernel<T> : IKernelFunction<T>
         _numOps = MathHelper.GetNumericOperations<T>();
     }
 
+    internal const double NuMatchTolerance = 0.01;
+    internal const double NearZeroDistanceThreshold = 1e-10;
+    private static readonly double Sqrt3 = Math.Sqrt(3.0);
+    private static readonly double Sqrt5 = Math.Sqrt(5.0);
+
+    internal enum MaternClosedFormKind
+    {
+        None = 0,
+        OneHalf = 1,
+        ThreeHalves = 2,
+        FiveHalves = 3
+    }
+
+    internal static MaternClosedFormKind ClassifyClosedFormNu(double nu)
+    {
+        if (Math.Abs(nu - 0.5) < NuMatchTolerance) return MaternClosedFormKind.OneHalf;
+        if (Math.Abs(nu - 1.5) < NuMatchTolerance) return MaternClosedFormKind.ThreeHalves;
+        if (Math.Abs(nu - 2.5) < NuMatchTolerance) return MaternClosedFormKind.FiveHalves;
+        return MaternClosedFormKind.None;
+    }
+
+    internal MaternClosedFormKind ClosedFormKind => ClassifyClosedFormNu(_nu);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static double EvaluateClosedFormDouble(
+        double distance, MaternClosedFormKind kind, double invLengthScale, double variance)
+    {
+        if (distance < NearZeroDistanceThreshold)
+        {
+            return variance;
+        }
+
+        double scaled = distance * invLengthScale;
+        if (kind == MaternClosedFormKind.OneHalf)
+        {
+            return variance * Math.Exp(-scaled);
+        }
+
+        if (kind == MaternClosedFormKind.ThreeHalves)
+        {
+            double s3 = Sqrt3 * scaled;
+            return variance * (1.0 + s3) * Math.Exp(-s3);
+        }
+
+        double s5 = Sqrt5 * scaled;
+        return variance * (1.0 + s5 + (s5 * s5) / 3.0) * Math.Exp(-s5);
+    }
+
     /// <summary>
     /// Gets the smoothness parameter (ν).
     /// </summary>
@@ -144,11 +197,27 @@ public class MaternKernel<T> : IKernelFunction<T>
             throw new ArgumentException("Vectors must have the same length.");
 
         // Closed forms for nu = 1/2, 3/2, 5/2 run generically in T with engine ops.
-        if (Math.Abs(_nu - 0.5) < 0.01 || Math.Abs(_nu - 1.5) < 0.01 || Math.Abs(_nu - 2.5) < 0.01)
+        var closedFormKind = ClosedFormKind;
+        if (closedFormKind != MaternClosedFormKind.None)
         {
             var engine = AiDotNetEngine.Current;
+            if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && typeof(T) == typeof(double))
+            {
+                int n = x1.Length;
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                double sq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                    sq += d * d;
+                }
+                double res = EvaluateClosedFormDouble(Math.Sqrt(sq), closedFormKind, 1.0 / _lengthScale, _variance);
+                return Unsafe.As<double, T>(ref res);
+            }
+
             var diffVector = engine.Subtract(x1, x2);
-            return ComputeClosedFormMatern(_numOps.Sqrt(engine.DotProduct(diffVector, diffVector)));
+            return ComputeClosedFormMatern(_numOps.Sqrt(engine.DotProduct(diffVector, diffVector)), closedFormKind);
         }
 
         // General nu needs the modified Bessel function K_nu, which has no engine op yet.
@@ -168,30 +237,30 @@ public class MaternKernel<T> : IKernelFunction<T>
     /// <summary>
     /// Matérn closed forms for nu = 1/2, 3/2 and 5/2 (Rasmussen &amp; Williams 2006, eq. 4.16-4.17).
     /// </summary>
-    private T ComputeClosedFormMatern(T r)
+    private T ComputeClosedFormMatern(T r, MaternClosedFormKind kind)
     {
         T variance = _numOps.FromDouble(_variance);
-        if (_numOps.LessThan(r, _numOps.FromDouble(1e-10)))
+        if (_numOps.LessThan(r, _numOps.FromDouble(NearZeroDistanceThreshold)))
         {
             return variance;
         }
 
         T scaledR = _numOps.Divide(r, _numOps.FromDouble(_lengthScale));
-        if (Math.Abs(_nu - 0.5) < 0.01)
+        if (kind == MaternClosedFormKind.OneHalf)
         {
             // Matérn 1/2 (exponential)
             return _numOps.Multiply(variance, _numOps.Exp(_numOps.Negate(scaledR)));
         }
 
-        if (Math.Abs(_nu - 1.5) < 0.01)
+        if (kind == MaternClosedFormKind.ThreeHalves)
         {
             // Matérn 3/2
-            T sqrt3R = _numOps.Multiply(_numOps.FromDouble(Math.Sqrt(3.0)), scaledR);
+            T sqrt3R = _numOps.Multiply(_numOps.FromDouble(Sqrt3), scaledR);
             return _numOps.Multiply(_numOps.Multiply(variance, _numOps.Add(_numOps.One, sqrt3R)), _numOps.Exp(_numOps.Negate(sqrt3R)));
         }
 
         // Matérn 5/2
-        T sqrt5R = _numOps.Multiply(_numOps.FromDouble(Math.Sqrt(5.0)), scaledR);
+        T sqrt5R = _numOps.Multiply(_numOps.FromDouble(Sqrt5), scaledR);
         T polynomial = _numOps.Add(_numOps.Add(_numOps.One, sqrt5R), _numOps.Divide(_numOps.Multiply(sqrt5R, sqrt5R), _numOps.FromDouble(3.0)));
         return _numOps.Multiply(_numOps.Multiply(variance, polynomial), _numOps.Exp(_numOps.Negate(sqrt5R)));
     }

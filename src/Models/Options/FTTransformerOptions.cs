@@ -25,6 +25,7 @@ namespace AiDotNet.Models.Options;
 /// </list>
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Gorishniy et al. 2021 (FT-Transformer): authors' recipe does not apply global gradient norm clipping")]
 public class FTTransformerOptions<T> : TabularNetworkOptions
 {
     /// <summary>Initializes the settings with the authors' defaults.</summary>

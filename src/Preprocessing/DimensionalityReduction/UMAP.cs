@@ -188,40 +188,49 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
-        _nFeatures = data.Columns;
-
-        if (_nNeighbors >= _nSamples)
+        var previous = (_nSamples, _nFeatures, _trainingData, _knnIndices, _knnDistances, _embedding);
+        try
         {
-            throw new ArgumentException(
-                $"Number of neighbors ({_nNeighbors}) must be less than number of samples ({_nSamples}).");
-        }
+            _nSamples = data.Rows;
+            _nFeatures = data.Columns;
 
-        var random = _randomState.HasValue
-            ? RandomHelper.CreateSeededRandom(_randomState.Value)
-            : RandomHelper.CreateSeededRandom(42);
-
-        // Convert to double array and store for transform
-        _trainingData = new double[_nSamples, _nFeatures];
-        for (int i = 0; i < _nSamples; i++)
-        {
-            for (int j = 0; j < _nFeatures; j++)
+            if (_nNeighbors >= _nSamples)
             {
-                _trainingData[i, j] = NumOps.ToDouble(data[i, j]);
+                throw new ArgumentException(
+                    $"Number of neighbors ({_nNeighbors}) must be less than number of samples ({_nSamples}).");
             }
+
+            var random = _randomState.HasValue
+                ? RandomHelper.CreateSeededRandom(_randomState.Value)
+                : RandomHelper.CreateSeededRandom(42);
+
+            // Convert to double array and store for transform
+            _trainingData = new double[_nSamples, _nFeatures];
+            for (int i = 0; i < _nSamples; i++)
+            {
+                for (int j = 0; j < _nFeatures; j++)
+                {
+                    _trainingData[i, j] = NumOps.ToDouble(data[i, j]);
+                }
+            }
+
+            // Step 1: Compute k-nearest neighbors
+            ComputeKNN(_trainingData);
+
+            // Step 2: Compute fuzzy simplicial set (graph weights)
+            var graph = ComputeFuzzySimplicialSet();
+
+            // Step 3: Initialize embedding
+            _embedding = InitializeEmbedding(_nSamples, random);
+
+            // Step 4: Optimize embedding
+            OptimizeLayout(graph, random);
         }
-
-        // Step 1: Compute k-nearest neighbors
-        ComputeKNN(_trainingData);
-
-        // Step 2: Compute fuzzy simplicial set (graph weights)
-        var graph = ComputeFuzzySimplicialSet();
-
-        // Step 3: Initialize embedding
-        _embedding = InitializeEmbedding(_nSamples, random);
-
-        // Step 4: Optimize embedding
-        OptimizeLayout(graph, random);
+        catch (OperationCanceledException)
+        {
+            (_nSamples, _nFeatures, _trainingData, _knnIndices, _knnDistances, _embedding) = previous;
+            throw;
+        }
     }
 
     private void ComputeKNN(double[,] data)
@@ -353,6 +362,8 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Compute rho (distance to local_connectivity-th nearest neighbor) and sigma for each point
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Use local_connectivity to determine rho
             // local_connectivity=1.0 means rho is distance to 1st neighbor
             // local_connectivity=2.5 means interpolate between 2nd and 3rd neighbors
@@ -502,6 +513,8 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int epoch = 0; epoch < _nEpochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update learning rate
             alpha = _learningRate * (1.0 - (double)epoch / _nEpochs);
             alpha = Math.Max(alpha, 0.0001);
@@ -614,6 +627,7 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         T stepTolerance = DimensionalityReductionOps.Tolerance<T>(1e-15);
         for (int iter = 0; iter < 200; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var normal = DimensionalityReductionOps.TransposeMatMul(jacobian, jacobian);
             var damped = engine.TensorAdd(normal, engine.TensorMultiplyScalar(
                 engine.TensorDiag(engine.TensorDiagonal(normal)), DimensionalityReductionOps.Constant<T>(damping)));

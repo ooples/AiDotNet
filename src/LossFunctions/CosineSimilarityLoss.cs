@@ -81,6 +81,11 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
     {
         ValidateVectorLengths(predicted, actual);
 
+        if (predicted.Length > 0 && CanUseDirectCpu())
+        {
+            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
+
         T dotProduct = Engine.DotProduct(predicted, actual);
         // Regularize the squared norms with eps INSIDE the sqrt (sqrt(sum(x^2) + eps)), matching
         // ComputeTapeLoss. A bare sqrt(sum(x^2)) has an unbounded gradient as the norm -> 0; adding
@@ -113,10 +118,7 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
             target = Engine.Reshape(target, predicted.Shape.ToArray());
         }
         // CosineSimilarity = 1 - dot(p,t) / (||p|| * ||t|| + eps)
-        if (Engine.GetType() == typeof(CpuEngine)
-            && !GraphMode.IsActive
-            && GradientTape<T>.Current is null
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+        if (CanUseDirectCpu()
             && predicted.Length > 0
             && predicted.Length == target.Length
             && predicted is not SparseTensor<T>
@@ -149,17 +151,52 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
         return Engine.ScalarMinusTensor(NumOps.One, similarity);
     }
 
-    private static Tensor<T> ComputeTapeLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static void ComputeDotAndSquaredNorms(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan, out double dot, out double pSq, out double tSq)
     {
         int n = pSpan.Length;
-        double dot = 0.0;
-        double pSq = 0.0;
-        double tSq = 0.0;
+        dot = 0.0;
+        pSq = 0.0;
+        tSq = 0.0;
         if (typeof(T) == typeof(double))
         {
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
+            {
+                var vDot = System.Numerics.Vector<double>.Zero;
+                var vPSq = System.Numerics.Vector<double>.Zero;
+                var vTSq = System.Numerics.Vector<double>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vT = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref tRef, i)));
+                    vDot += vP * vT;
+                    vPSq += vP * vP;
+                    vTSq += vT * vT;
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    dot += vDot[k];
+                    pSq += vPSq[k];
+                    tSq += vTSq[k];
+                }
+            }
+
+            for (; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
                 double t = Unsafe.Add(ref tRef, i);
@@ -167,17 +204,39 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
                 pSq += p * p;
                 tSq += t * t;
             }
-
-            double val = 1.0 - dot / (Math.Sqrt(pSq + SquaredNormEpsilon) * Math.Sqrt(tSq + SquaredNormEpsilon) + NormProductEpsilon);
-            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
-            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
-            return scalar;
         }
         else
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
+            {
+                var vDot = System.Numerics.Vector<float>.Zero;
+                var vPSq = System.Numerics.Vector<float>.Zero;
+                var vTSq = System.Numerics.Vector<float>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vT = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref tRef, i)));
+                    vDot += vP * vT;
+                    vPSq += vP * vP;
+                    vTSq += vT * vT;
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    dot += vDot[k];
+                    pSq += vPSq[k];
+                    tSq += vTSq[k];
+                }
+            }
+
+            for (; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
                 double t = Unsafe.Add(ref tRef, i);
@@ -185,11 +244,39 @@ public class CosineSimilarityLoss<T> : LossFunctionBase<T>
                 pSq += p * p;
                 tSq += t * t;
             }
-
-            float val = (float)(1.0 - dot / (Math.Sqrt(pSq + SquaredNormEpsilon) * Math.Sqrt(tSq + SquaredNormEpsilon) + NormProductEpsilon));
-            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
-            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
-            return scalar;
         }
+    }
+
+    private static T CalculateLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    {
+        ComputeDotAndSquaredNorms(pSpan, tSpan, out double dot, out double pSq, out double tSq);
+        double denom = Math.Sqrt(pSq + SquaredNormEpsilon) * Math.Sqrt(tSq + SquaredNormEpsilon);
+        double eps = NumericalStabilityHelper.SmallEpsilon;
+        double safeDenom = Math.Abs(denom) < eps ? (denom < 0.0 ? -eps : eps) : denom;
+        double val = 1.0 - dot / safeDenom;
+        if (typeof(T) == typeof(double))
+        {
+            return Unsafe.As<double, T>(ref val);
+        }
+
+        float fVal = (float)val;
+        return Unsafe.As<float, T>(ref fVal);
+    }
+
+    private static Tensor<T> ComputeTapeLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    {
+        ComputeDotAndSquaredNorms(pSpan, tSpan, out double dot, out double pSq, out double tSq);
+        double val = 1.0 - dot / (Math.Sqrt(pSq + SquaredNormEpsilon) * Math.Sqrt(tSq + SquaredNormEpsilon) + NormProductEpsilon);
+        var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+        if (typeof(T) == typeof(double))
+        {
+            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+        }
+        else
+        {
+            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = (float)val;
+        }
+
+        return scalar;
     }
 }

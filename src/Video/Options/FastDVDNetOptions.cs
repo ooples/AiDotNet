@@ -29,12 +29,8 @@ public class FastDVDNetOptions : VideoHyperparameterOptions
     /// <summary>Initializes an independent copy of another FastDVDnet configuration.</summary>
     /// <param name="other">The options to copy.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
-    public FastDVDNetOptions(FastDVDNetOptions other)
+    public FastDVDNetOptions(FastDVDNetOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         NumInputFrames = other.NumInputFrames;
     }

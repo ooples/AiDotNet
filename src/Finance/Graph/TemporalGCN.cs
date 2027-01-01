@@ -1,4 +1,4 @@
-﻿using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LearningRateSchedulers;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -252,6 +252,7 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
         _optimizer = CreateRecipeOptimizer();
+        AdoptConfiguredOptimizer(_optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -300,6 +301,8 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -495,25 +498,20 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     /// </summary>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
     {
-        var current = ReshapeToNodes(input);
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
-        if (_normalizedLaplacian is not null && _useNativeMode)
-            current = ApplyChebyshevConvolutionTape(current);
-        return current;
+        return Forward(input);
     }
 
     /// <summary>
-    /// Reshapes the input to [numNodes, featuresPerNode] (numNodes as the batch
-    /// dimension) via the tape-aware Engine.Reshape so the per-node MLP layers
-    /// apply SHARED weights across nodes and gradients flow back to the input.
+    /// Reshapes the input to [batch * numNodes, featuresPerNode] via the tape-aware Engine.Reshape so the per-node MLP
+    /// layers apply SHARED weights across nodes and batch samples without mixing samples together.
     /// </summary>
-    private Tensor<T> ReshapeToNodes(Tensor<T> input)
+    private Tensor<T> ReshapeToNodes(Tensor<T> input, int batch)
     {
         int totalSize = input.Length;
-        int featuresPerNode = totalSize / _numNodes;
-        return featuresPerNode * _numNodes == totalSize
-            ? Engine.Reshape(input, new[] { _numNodes, featuresPerNode })
+        int nodeRows = batch * _numNodes;
+        int featuresPerNode = totalSize / nodeRows;
+        return featuresPerNode * nodeRows == totalSize
+            ? Engine.Reshape(input, new[] { nodeRows, featuresPerNode })
             : FlattenInput(input);
     }
 
@@ -763,7 +761,8 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> input)
     {
-        var current = ReshapeToNodes(input);
+        int batch = GraphSampleCount(input, _numNodes, _numFeatures);
+        var current = ReshapeToNodes(input, batch);
 
         // Per-node MLP stack (shared weights across nodes).
         foreach (var layer in Layers)
@@ -771,15 +770,14 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
             current = layer.Forward(current);
         }
 
-        // Chebyshev graph convolution (spatial aggregation). Use the tape-aware
-        // variant so inference matches the training forward exactly (determinism
-        // and Clone-parity invariants).
+        // Chebyshev graph convolution (spatial aggregation) over each sample's own nodes. Use the tape-aware
+        // variant so inference matches the training forward exactly (determinism and Clone-parity invariants).
         if (_normalizedLaplacian is not null && _useNativeMode)
         {
-            current = ApplyChebyshevConvolutionTape(current);
+            current = ApplyPerGraphSample(current, batch, _numNodes, ApplyChebyshevConvolutionTape);
         }
 
-        return current;
+        return ShapeGraphBatchOutput(current, batch, _numNodes);
     }
 
     /// <summary>

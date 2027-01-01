@@ -57,7 +57,7 @@ public class MobileNetV2FusedParityTests
     /// <summary>The optimizer both models step with.</summary>
     public enum StepOptimizer
     {
-        /// <summary>The network's default, Adam, with its default gradient clipping.</summary>
+        /// <summary>Adam with its default gradient clipping. The network's own RMSProp has no compiled step.</summary>
         Adam,
         /// <summary>
         /// Plain SGD with clipping off: the update is -lr * gradient, so comparing updates compares gradients. Adam's
@@ -122,6 +122,7 @@ public class MobileNetV2FusedParityTests
             NumClasses = Classes,
             InputHeight = size,
             InputWidth = size,
+            DropoutRate = 0,   // the two models would draw different masks
             DisableFusedOptimizerStep = false
         };
         if (optimizer == StepOptimizer.Sgd) netOptions.MaxGradNorm = 0;
@@ -129,9 +130,12 @@ public class MobileNetV2FusedParityTests
             optimizer: optimizer == StepOptimizer.Sgd
                 ? new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                     new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.1 })
-                : null,
+                : Adam(),
             options: netOptions);
     }
+
+    private static AdamOptimizer<float, Tensor<float>, Tensor<float>> Adam() => new(null,
+        new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-4, Epsilon = 1e-6, UseAMSGrad = true });
 
     private static Tensor<float> Seeded(int seed, params int[] shape)
     {
@@ -306,7 +310,7 @@ public class MobileNetV2FusedParityTests
             options.NumClasses = Classes;
             options.InputHeight = Size;
             options.InputWidth = Size;
-            var net = new MobileNetV2Network<float>(arch, options: options);
+            var net = new MobileNetV2Network<float>(arch, optimizer: Adam(), options: options);
             net.Predict(x);
             net.SetTrainingMode(true);
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });

@@ -526,7 +526,10 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         var (postMean, postLogVar) = SplitMeanAndLogVariance(posterior);
 
         var factors = ReparameterizedSample(postMean, postLogVar);
-        _lastKlDivergence = GaussianKlDivergence(postMean, postLogVar, priorMean, priorLogVar);
+        if (IsTrainingMode && !InferenceMode.IsActive)
+        {
+            _lastKlDivergence = GaussianKlDivergence(postMean, postLogVar, priorMean, priorLogVar);
+        }
 
         return DecodeReturns(factors, features);
     }
@@ -563,8 +566,7 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
     /// <para>
     /// The prior-posterior rebuild introduced genuine stochasticity: every training step draws fresh
     /// Gaussian noise for the reparameterized factor sample. With an unseeded generator that makes each
-    /// training run — and therefore every convergence invariant over it — non-reproducible. Measured
-    /// directly: MoreData_ShouldNotDegrade came out 2 pass / 3 fail over five identical runs.
+    /// training run — and therefore every convergence invariant over it — non-reproducible.
     /// </para>
     /// <para>
     /// A model whose training cannot be reproduced cannot be validated against its paper, so the noise
@@ -623,11 +625,13 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         // Box-Muller from the seeded RNG keeps sampling reproducible for a given seed: per element the draws
         // u1 = 1 - U, then u2 = U, in master's order, filled interleaved; the transform runs on the engine.
         int count = mean.Length;
-        var uniforms = new Tensor<T>(new[] { 2 * count });
-        for (int k = 0; k < 2 * count; k++)
+        var uniforms = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { 2 * count }, target =>
         {
-            uniforms[k] = NumOps.FromDouble(k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble());
-        }
+            for (int k = 0; k < 2 * count; k++)
+            {
+                target[k] = NumOps.FromDouble(k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble());
+            }
+        });
 
         var pairs = Engine.Reshape(uniforms, new[] { count, 2 });
         var u1 = Engine.Reshape(Engine.TensorSlice(pairs, new[] { 0, 0 }, new[] { count, 1 }), new[] { count });

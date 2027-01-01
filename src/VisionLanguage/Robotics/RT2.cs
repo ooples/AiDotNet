@@ -242,6 +242,7 @@ public partial class RT2<T> : VisionLanguageModelBase<T>, IVisionLanguageAction<
         var decoderState = fused;
         for (int step = 0; step < totalActionTokens; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var hidden = decoderState;
             for (int i = _encoderLayerEnd; i < Layers.Count; i++)
                 hidden = Layers[i].Forward(hidden);

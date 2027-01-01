@@ -32,13 +32,31 @@ Each model that is being verified has a record in `verification/`. The record sa
 only when all eight are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
 the committed one differs. The job uploads the rebuilt records as the `model-records` artifact.
 
+## Scoreboard
+
+The test scaffold generator enrolls every model class. The nightly paper-fidelity run publishes the `model-scoreboard` artifact:
+
+- `scoreboard.md`: totals per area.
+- `scoreboard.tsv`: one row per model. Each point is `proven`, `failing`, `-` (no evidence) or `n/a`.
+- `open-points.jsonl`: the reasons for every open point.
+
+A model is `Correct` when every point except speed is proven, and `Done` when speed is proven too. A gap does not fail CI.
+
+- `features` is `n/a` when a model adds no public member of its own. It counts as neither proven nor open.
+- `options` stays open for a model without an options class.
+- Some models choose their next step from computed values, such as the next token, and predict uncompiled on purpose. That
+  leaves the builder point alone when the answers are right. Whether they are fast enough is decided by the speed point.
+- A model that falls back to uncompiled predictions without declaring it is listed once in `ModelGateBaseline.txt` as
+  `Uncompiled`, with the reason. Its answers are compared like those of any other model.
+
+A model only gets a file in `verification/` when it has a reference test; from then on, losing a proven point fails CI.
+
 ## Adding the first record
 
-Add the model to `ModelDoneInventoryTests.Models` and include its reference tests in `Category=ModelDone`.
-CI uses the inventory from that run and the committed records to select the generated option tests. The first
-run reports a missing record. Once the tests have passed, copy the artifact's `model-records/verification/`
-files into `verification/` and commit them on the same pull request. The next run must reproduce those files
-and retain the previously proven points. A missing record still fails the check.
+Write the model's reference tests in `Category=ModelDone`. CI uses the evidence from that run and the committed records
+to select the generated option tests. The first run reports a missing record. Once the tests have passed, copy the
+artifact's `model-records/verification/` files into `verification/` and commit them on the same pull request. The next
+run must reproduce those files and retain the previously proven points. A missing record still fails the check.
 
 ## Starting weights
 

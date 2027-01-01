@@ -39,7 +39,6 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     private readonly VallEModelOptions _options;
     private readonly bool _useNativeMode;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
-    private readonly Dictionary<VallETrainingStage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _stageOptimizers = new();
     private readonly Random _trainingRandom;
     private bool _disposed;
 
@@ -435,11 +434,15 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     /// <summary>The learning rate's linear warm-up, in updates.</summary>
     protected virtual int WarmupSteps => _options.WarmupSteps;
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null)
             return _suppliedOptimizer;
-        if (!_stageOptimizers.TryGetValue(CurrentStage, out var optimizer))
+        return StageOptimizerFor(CurrentStage, (_options.LearningRate, _options.WeightDecay, WarmupSteps, _options.TrainingSteps), () =>
         {
             var o = _options;
             int warmup = WarmupSteps, total = o.TrainingSteps;
@@ -458,11 +461,9 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
                 LearningRateScheduler = schedule,
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             };
-            optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options),
+            return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options),
                 OptimizerComponent(CurrentStage));
-            _stageOptimizers[CurrentStage] = optimizer;
-        }
-        return optimizer;
+        });
     }
 
     /// <inheritdoc />

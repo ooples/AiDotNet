@@ -114,7 +114,6 @@ public class RandomizedPCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         int n = data.Rows;
         int p = data.Columns;
-        _nFeatures = p;
 
         // Validate minimum sample count (need at least 2 for variance calculation)
         if (n < 2)
@@ -141,7 +140,6 @@ public class RandomizedPCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var xc = DimensionalityReductionOps.SubtractRow(x, mean);
 
         // Total variance: sum of the column sample variances
-        _totalVariance = NumOps.Divide(engine.TensorSum(engine.TensorSquare(xc)), NumOps.FromDouble(n - 1));
 
         // Number of random projections (components + oversamples)
         int k = _nComponents + _nOversamples;
@@ -154,6 +152,7 @@ public class RandomizedPCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Power iterations sharpen the spectrum: Y = Xc * orth(Xc^T * Y)
         for (int iter = 0; iter < _nPowerIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var z = DimensionalityReductionOps.OrthonormalizeColumns(DimensionalityReductionOps.TransposeMatMul(xc, y));
             y = engine.TensorMatMul(xc, z);
         }
@@ -170,6 +169,8 @@ public class RandomizedPCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var singularValues = engine.TensorSqrt(
             engine.TensorClampMin(engine.TensorNarrow(eigenvalues, 0, 0, _nComponents), NumOps.Zero));
 
+        _nFeatures = p;
+        _totalVariance = NumOps.Divide(engine.TensorSum(engine.TensorSquare(xc)), NumOps.FromDouble(n - 1));
         _mean = mean.ToVector();
         _components = engine.TensorTranspose(DimensionalityReductionOps.FirstColumns(eigenvectors, _nComponents)).ToMatrix();
         _singularValues = singularValues.ToVector();

@@ -435,19 +435,23 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     [Scratch]
+    [KeepsActivation("Recurrent hidden state persisted for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _lastHiddenState;
 
     /// <summary>
     /// The cell state from the last forward pass.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Recurrent cell state persisted for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _lastCellState;
 
     // Set by ForwardFromState for the duration of one call: the (h, c) the sequence starts from, and that the call
     // needs the final state back, which only the eager loop records for both h and c.
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Caller-supplied initial hidden state for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _initialHidden;
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Caller-supplied initial cell state for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _initialCell;
     [AiDotNet.Attributes.Scratch]
     private bool _stateStepping;
@@ -1309,8 +1313,8 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
 
         // Non-pooled zero initial states: GraphMode captures h0/c0 leaf tensors by reference,
         // so arena-rented buffers would be recycled and overwritten across compiled-plan steps.
-        var currentH = new Tensor<T>(new int[] { batchSize, _hiddenSize });
-        var currentC = new Tensor<T>(new int[] { batchSize, _hiddenSize });
+        Tensor<T> currentH;
+        Tensor<T> currentC;
         if (_initialHidden is not null && _initialCell is not null)
         {
             if (_initialHidden.Shape.Length != 2 || _initialHidden.Shape[0] != batchSize || _initialHidden.Shape[1] != _hiddenSize
@@ -1320,6 +1324,12 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
             currentH = _initialHidden;
             currentC = _initialCell;
         }
+        else
+        {
+            int[] stateShape = [batchSize, _hiddenSize];
+            currentH = new Tensor<T>(stateShape);
+            currentC = new Tensor<T>(stateShape);
+        }
         int inputFeatures = input3D.Shape[2];
         var flatInput = Engine.Reshape(input3D, [batchSize * timeSteps, inputFeatures]);
         var wi = Engine.TensorConcatenate(new[] { _weightsIi, _weightsFi, _weightsCi, _weightsOi }, 0);
@@ -1327,23 +1337,30 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
         var bias = Engine.TensorConcatenate(new[] { _biasI, _biasF, _biasC, _biasO }, 0);
         var projected = Engine.Reshape(Engine.TensorAdd(Engine.TensorMatMul(flatInput, Engine.TensorTranspose(wi)),
             Engine.Reshape(bias, [1, 4 * _hiddenSize])), [batchSize, timeSteps, 4 * _hiddenSize]);
-        Tensor<T> Activate(Tensor<T> x) => _useVectorActivation
-            ? ActivationHelper.ApplyActivation(_tanhVectorActivation, x, Engine)
-            : ActivationHelper.ApplyActivation(_tanhActivation, x, Engine);
-        Tensor<T> Recurrent(Tensor<T> x) => _useVectorActivation
-            ? ActivationHelper.ApplyActivation(_sigmoidVectorActivation, x, Engine)
-            : ActivationHelper.ApplyActivation(_sigmoidActivation, x, Engine);
+        bool useFastGateDispatch = standardActivations && _stateCellClip == 0;
+        Func<Tensor<T>, Tensor<T>>? activateFn = null;
+        Func<Tensor<T>, Tensor<T>>? recurrentFn = null;
+        if (!useFastGateDispatch)
+        {
+            activateFn = x => _useVectorActivation
+                ? ActivationHelper.ApplyActivation(_tanhVectorActivation, x, Engine)
+                : ActivationHelper.ApplyActivation(_tanhActivation, x, Engine);
+            recurrentFn = x => _useVectorActivation
+                ? ActivationHelper.ApplyActivation(_sigmoidVectorActivation, x, Engine)
+                : ActivationHelper.ApplyActivation(_sigmoidActivation, x, Engine);
+        }
 
+        int[] stepOutShape = [batchSize, 1, _hiddenSize];
         for (int t = 0; t < timeSteps; t++)
         {
             var gates = Engine.TensorAdd(Engine.TensorSqueeze(Engine.TensorNarrow(projected, 1, t, 1), 1), Engine.TensorMatMul(currentH, wh));
-            var candidateH = standardActivations && _stateCellClip == 0
+            var candidateH = useFastGateDispatch
                 ? LstmGateDispatch<T>.Forward(Engine, gates, currentC, out var candidateC)
-                : LstmGateDispatch<T>.Forward(Engine, gates, currentC, Activate, Recurrent, out candidateC, _stateCellClip);
+                : LstmGateDispatch<T>.Forward(Engine, gates, currentC, activateFn!, recurrentFn!, out candidateC, _stateCellClip);
             currentH = _stateZoneout is null ? candidateH : _stateZoneout(currentH, candidateH);
             currentC = _stateZoneout is null ? candidateC : _stateZoneout(currentC, candidateC);
             // Collect the hidden state for the tape-connected output concat below.
-            hiddenStatesList.Add(Engine.Reshape(currentH, new[] { batchSize, 1, _hiddenSize }));
+            hiddenStatesList.Add(Engine.Reshape(currentH, stepOutShape));
         }
 
         // Assemble the [batch, timeSteps, hiddenSize] output on the tape so gradients
@@ -1820,66 +1837,28 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
             }
             else
             {
-                // CPU Update
-                var scaledGradient = Engine.TensorMultiplyScalar(gradient, learningRate);
-
-                switch (paramName)
+                // CPU Update: zero-allocation fused in-place SGD step
+                Tensor<T>? target = paramName switch
                 {
-                    case "weightsFi":
-                        Engine.TensorSubtractInPlace(_weightsFi, scaledGradient);
-                        break;
-                    case "weightsIi":
-                        Engine.TensorSubtractInPlace(_weightsIi, scaledGradient);
-                        break;
-                    case "weightsCi":
-                        Engine.TensorSubtractInPlace(_weightsCi, scaledGradient);
-                        break;
-                    case "weightsOi":
-                        Engine.TensorSubtractInPlace(_weightsOi, scaledGradient);
-                        break;
-                    case "weightsFh":
-                        Engine.TensorSubtractInPlace(_weightsFh, scaledGradient);
-                        break;
-                    case "weightsIh":
-                        Engine.TensorSubtractInPlace(_weightsIh, scaledGradient);
-                        break;
-                    case "weightsCh":
-                        Engine.TensorSubtractInPlace(_weightsCh, scaledGradient);
-                        break;
-                    case "weightsOh":
-                        Engine.TensorSubtractInPlace(_weightsOh, scaledGradient);
-                        break;
-                    case "biasF":
-                        Engine.TensorSubtractInPlace(_biasF, scaledGradient);
-                        break;
-                    case "biasI":
-                        Engine.TensorSubtractInPlace(_biasI, scaledGradient);
-                        break;
-                    case "biasC":
-                        Engine.TensorSubtractInPlace(_biasC, scaledGradient);
-                        break;
-                    case "biasO":
-                        Engine.TensorSubtractInPlace(_biasO, scaledGradient);
-                        break;
+                    "weightsFi" => _weightsFi,
+                    "weightsIi" => _weightsIi,
+                    "weightsCi" => _weightsCi,
+                    "weightsOi" => _weightsOi,
+                    "weightsFh" => _weightsFh,
+                    "weightsIh" => _weightsIh,
+                    "weightsCh" => _weightsCh,
+                    "weightsOh" => _weightsOh,
+                    "biasF" => _biasF,
+                    "biasI" => _biasI,
+                    "biasC" => _biasC,
+                    "biasO" => _biasO,
+                    _ => null
+                };
+                if (target is not null)
+                {
+                    CoreLayerSgdHelper.SgdStepInPlace(Engine, target, gradient, learningRate, NumOps);
                 }
             }
-        }
-
-        if (!useGpu)
-        {
-            // Notify GPU that tensor data has changed
-            Engine.InvalidatePersistentTensor(_weightsFi);
-            Engine.InvalidatePersistentTensor(_weightsIi);
-            Engine.InvalidatePersistentTensor(_weightsCi);
-            Engine.InvalidatePersistentTensor(_weightsOi);
-            Engine.InvalidatePersistentTensor(_weightsFh);
-            Engine.InvalidatePersistentTensor(_weightsIh);
-            Engine.InvalidatePersistentTensor(_weightsCh);
-            Engine.InvalidatePersistentTensor(_weightsOh);
-            Engine.InvalidatePersistentTensor(_biasF);
-            Engine.InvalidatePersistentTensor(_biasI);
-            Engine.InvalidatePersistentTensor(_biasC);
-            Engine.InvalidatePersistentTensor(_biasO);
         }
 
         // Invalidate stacked weight buffers since weights have been modified

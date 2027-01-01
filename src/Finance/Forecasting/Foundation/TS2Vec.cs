@@ -69,7 +69,6 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     private readonly bool _useNativeMode;
 
     // Draws the crops and masks of each training step.
-    [Scratch]
     private readonly Random _trainingRandom = RandomHelper.CreateSecureRandom();
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -148,6 +147,8 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer ?? CreatePublishedOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -173,6 +174,8 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreatePublishedOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -260,7 +263,9 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
                 new[] { window, target, mean, std, views.First, views.FirstMask, views.Second, views.SecondMask },
                 data =>
                 {
-                    var representation = Engine.StopGradient(network.Encode(data[0], mask: null, dropout: 0.0));
+                    Tensor<T> representation;
+                    using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                        representation = network.Encode(data[0], mask: null, dropout: 0.0);
                     var forecast = Engine.Reshape(network.Forecast(representation), new[] { batch, _forecastHorizon });
                     forecast = DenormalizeInstance(forecast, data[2], data[3]);
                     if (forecast.Length == data[1].Length) forecast = Engine.Reshape(forecast, data[1].Shape.ToArray());
@@ -291,19 +296,21 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         var offsets = new int[batch];
         for (int i = 0; i < batch; i++) offsets[i] = _trainingRandom.Next(-outerLeft, length - outerRight + 1);
 
-        var values = window.Cast<double>().ToArray();
         Tensor<T> Crop(int start, int count)
         {
-            var crop = new double[batch * count];
+            var valuesSpan = window.AsSpan();
+            var crop = new T[batch * count];
+            var cropSpan = crop.AsSpan();
             for (int i = 0; i < batch; i++)
-                Array.Copy(values, (i * length) + offsets[i] + start, crop, i * count, count);
-            return new Tensor<double>(crop, new[] { batch, count, 1 }).Cast<T>();
+                valuesSpan.Slice((i * length) + offsets[i] + start, count).CopyTo(cropSpan.Slice(i * count, count));
+            return new Tensor<T>(crop, new[] { batch, count, 1 });
         }
+        T zero = NumOps.Zero, one = NumOps.One;
         Tensor<T> Mask(int count)
         {
-            var mask = new double[batch * count];
-            for (int i = 0; i < mask.Length; i++) mask[i] = _trainingRandom.Next(2);
-            return new Tensor<double>(mask, new[] { batch, count, 1 }).Cast<T>();
+            var mask = new T[batch * count];
+            for (int i = 0; i < mask.Length; i++) mask[i] = _trainingRandom.Next(2) == 0 ? zero : one;
+            return new Tensor<T>(mask, new[] { batch, count, 1 });
         }
         return new Views(Crop(outerLeft, right - outerLeft), Mask(right - outerLeft),
             Crop(left, outerRight - left), Mask(outerRight - left), overlap);

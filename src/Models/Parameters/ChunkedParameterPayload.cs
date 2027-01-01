@@ -92,9 +92,9 @@ internal static class ChunkedParameterPayload<T>
         catch (ArgumentException mismatch)
         {
             throw new InvalidOperationException(
-                $"The saved weights do not fit this {owner.Name.Split('`')[0]}. Either it was built with other sizes than the saved "
-                + "model, or its network was corrected since the file was written; in that case the file can't be used and the "
-                + $"model must be trained again.{note} Details: {mismatch.Message}", mismatch);
+                $"The saved weights do not fit this {owner.Name.Split('`')[0]}. Most often it was built with other parts or sizes than "
+                + "the saved model, such as without its text encoder: build it with the same ones and load the file again. If they are the same, "
+                + $"the network was corrected since the file was written, and only then must the model be trained again.{note} Details: {mismatch.Message}", mismatch);
         }
     }
 

@@ -1,6 +1,8 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using SimdVec = System.Numerics.Vector<float>;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -273,17 +275,16 @@ public partial class MinGRULayer<T> : LayerBase<T>, IShapeContract
         var projected = Engine.TensorMatMul(inputFlat, _inputProjectionWeights);
         var projBias = Engine.Reshape(_inputProjectionBias, new[] { 1, _expandedDimension });
         projected = Engine.TensorAdd(projected, projBias);
-        var projected3D = Engine.Reshape(projected, new[] { batchSize, seqLen, _expandedDimension });
 
         // Step 2: Gate computation: z_t = sigma(W_z * projected_t + b_z)
-        var gatePreAct = Engine.TensorMatMul(Engine.Reshape(projected, new[] { batchSize * seqLen, _expandedDimension }), _gateWeights);
+        var gatePreAct = Engine.TensorMatMul(projected, _gateWeights);
         var gateBias2D = Engine.Reshape(_gateBias, new[] { 1, _expandedDimension });
         gatePreAct = Engine.TensorAdd(gatePreAct, gateBias2D);
         var gatePreAct3D = Engine.Reshape(gatePreAct, new[] { batchSize, seqLen, _expandedDimension });
         var gate = Engine.Sigmoid(gatePreAct3D);
 
         // Step 3: Candidate computation: h_tilde_t = W_h * projected_t + b_h
-        var candidate = Engine.TensorMatMul(Engine.Reshape(projected, new[] { batchSize * seqLen, _expandedDimension }), _candidateWeights);
+        var candidate = Engine.TensorMatMul(projected, _candidateWeights);
         var candBias2D = Engine.Reshape(_candidateBias, new[] { 1, _expandedDimension });
         candidate = Engine.TensorAdd(candidate, candBias2D);
         var candidate3D = Engine.Reshape(candidate, new[] { batchSize, seqLen, _expandedDimension });
@@ -324,23 +325,79 @@ public partial class MinGRULayer<T> : LayerBase<T>, IShapeContract
         Tensor<T> gate, Tensor<T> candidate,
         int batchSize, int seqLen)
     {
-        var hidden = Tensor<T>.CreateDefault([batchSize, _expandedDimension], NumOps.Zero);
-        var hiddenSteps = new List<Tensor<T>>(seqLen);
-
-        for (int t = 0; t < seqLen; t++)
+        if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+            && typeof(T) == typeof(float))
         {
-            var z = Engine.TensorSqueeze(Engine.TensorNarrow(gate, 1, t, 1), axis: 1);
-            var hTilde = Engine.TensorSqueeze(Engine.TensorNarrow(candidate, 1, t, 1), axis: 1);
-            var oneMinusZ = Engine.ScalarMinusTensor(NumOps.One, z);
-            hidden = Engine.TensorAdd(
-                Engine.TensorMultiply(oneMinusZ, hidden),
-                Engine.TensorMultiply(z, hTilde));
-            hiddenSteps.Add(Engine.TensorExpandDims(hidden, axis: 1));
+            return MinGRURecurrenceForwardFloatFast(gate, candidate, batchSize, seqLen);
         }
 
-        var output = hiddenSteps.Count == 1
-            ? hiddenSteps[0]
-            : Engine.TensorConcatenate(hiddenSteps.ToArray(), axis: 1);
+        // Tape-aware fused scan: h[t] = (1 - z[t]) * h[t-1] + z[t] * h_tilde[t].
+        // A scalar GLA head evaluates c[t] = f[t] * c[t-1] + i[t] * candidate[t] in one op.
+        var oneMinusGate = Engine.ScalarMinusTensor(NumOps.One, gate);
+        return Engine.GlaScanForward(CreateOnesLike(candidate), candidate, gate, oneMinusGate, _expandedDimension);
+    }
+
+    private Tensor<T> MinGRURecurrenceForwardFloatFast(
+        Tensor<T> gate, Tensor<T> candidate,
+        int batchSize, int seqLen)
+    {
+        int dim = _expandedDimension;
+        var output = new Tensor<T>(new[] { batchSize, seqLen, dim });
+        var zSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref gate).Contiguous().Data.Span;
+        var cSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref candidate).Contiguous().Data.Span;
+        var oSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref output).Data.Span;
+
+        int strideB = seqLen * dim;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+        int vecLen = SimdVec.Count;
+        var vOne = SimdVec.One;
+#endif
+
+        for (int b = 0; b < batchSize; b++)
+        {
+            int bBase = b * strideB;
+
+            // t = 0: h_0 = z_0 * h_tilde_0 (since h_{-1} = 0)
+            int d = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+            for (; d <= dim - vecLen; d += vecLen)
+            {
+                var vz = new SimdVec(zSpan.Slice(bBase + d, vecLen));
+                var vc = new SimdVec(cSpan.Slice(bBase + d, vecLen));
+                (vz * vc).CopyTo(oSpan.Slice(bBase + d, vecLen));
+            }
+#endif
+            for (; d < dim; d++)
+            {
+                oSpan[bBase + d] = zSpan[bBase + d] * cSpan[bBase + d];
+            }
+
+            // t = 1..seqLen-1: h_t = (1 - z_t) * h_{t-1} + z_t * h_tilde_t
+            for (int t = 1; t < seqLen; t++)
+            {
+                int cur = bBase + t * dim;
+                int prev = cur - dim;
+                d = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                for (; d <= dim - vecLen; d += vecLen)
+                {
+                    var vz = new SimdVec(zSpan.Slice(cur + d, vecLen));
+                    var vc = new SimdVec(cSpan.Slice(cur + d, vecLen));
+                    var vh = new SimdVec(oSpan.Slice(prev + d, vecLen));
+                    ((vOne - vz) * vh + vz * vc).CopyTo(oSpan.Slice(cur + d, vecLen));
+                }
+#endif
+                for (; d < dim; d++)
+                {
+                    float z = zSpan[cur + d];
+                    oSpan[cur + d] = (1f - z) * oSpan[prev + d] + z * cSpan[cur + d];
+                }
+            }
+        }
+
         return output;
     }
 

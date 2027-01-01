@@ -119,7 +119,8 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, optimizer, ResolveLoss(lossFunction, options ??= new SegGPTOptions()), options.NumClasses)
     {
         _options = new SegGPTOptions(options);
-        Options = new SegGPTOptions(_options);
+        _patchSize = _options.PatchSize;
+        Options = _options;
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
@@ -144,7 +145,8 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, onnxModelPath, Validated(options ??= new SegGPTOptions()).NumClasses)
     {
         _options = new SegGPTOptions(options);
-        Options = new SegGPTOptions(_options);
+        _patchSize = _options.PatchSize;
+        Options = _options;
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
@@ -216,11 +218,13 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     private static readonly double[] ImageNetMean = { 0.485, 0.456, 0.406 };
     private static readonly double[] ImageNetStd = { 0.229, 0.224, 0.225 };
 
+    private readonly int _patchSize;
+
     /// <summary>The canvas the network runs at: the architecture's size, the height rounded up to two halves of whole
     /// patches and the width to whole patches.</summary>
     private (int Height, int Width) CanvasSize()
     {
-        int p = _options.PatchSize;
+        int p = _patchSize;
         int height = (Math.Max(_height, 2 * p) + 2 * p - 1) / (2 * p) * (2 * p);
         int width = (Math.Max(_width, p) + p - 1) / p * p;
         return (height, width);

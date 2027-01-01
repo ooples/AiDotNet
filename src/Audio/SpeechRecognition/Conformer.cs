@@ -22,9 +22,8 @@ namespace AiDotNet.Audio.SpeechRecognition;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A small LSTM remembers the words written so far and a joint network combines it with each audio frame to pick the next token or "nothing yet".</para>
 /// <para>
-/// The defaults are Conformer (M) of Table 1: 16 blocks, width 256, 4 heads, a 32-wide depthwise kernel, and a single-layer LSTM prediction network of 640 units (section 3.1). Conformer (S) is width 144 with a 320-unit LSTM; Conformer (L) is 17 blocks, width 512, 8 heads. SpecAugment masks the features in training (section 3.1). The RNN-T decoder (Graves 2012) trains with the transducer loss and decodes greedily, at most ten labels per frame. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The defaults are Conformer (M) of Table 1: 16 blocks, width 256, 4 heads, a 32-wide depthwise kernel, and a single-layer LSTM prediction network of 640 units (section 3.1). Conformer (S) is width 144 with a 320-unit LSTM; Conformer (L) is 17 blocks, width 512, 8 heads. SpecAugment masks the features in training (section 3.1). The RNN-T decoder (Graves 2012) trains with the transducer loss and decodes greedily, at most ten labels per frame. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -49,14 +48,15 @@ namespace AiDotNet.Audio.SpeechRecognition;
 [PaperOptimizer(OptimizerKind.Adam, Beta1 = 0.9, Beta2 = 0.98, Epsilon = 1e-9,
                 WeightDecay = 1e-6, Schedule = LearningRateSchedulerType.Noam,
                 WarmupSteps = 10000,
-                Source = "Gulati et al. 2020, Sec. 3.3: Adam with beta1 0.9, beta2 0.98, eps 1e-9, the transformer (Noam) schedule of Vaswani et al. 2017 with 10k warmup steps, and L2 regularization of 1e-6 on all trainable weights. No learning rate is declared because the paper gives the peak as 0.05/sqrt(d), a function of the encoder dimension rather than a constant.")]
+                Source = "Gulati et al. 2020, Sec. 3.3: Adam with beta1 0.9, beta2 0.98, eps 1e-9, the transformer (Noam) schedule of Vaswani et al. 2017 with 10k warmup steps, and L2 regularization of 1e-6 on all trainable weights. No learning rate is declared because the paper gives the peak as 0.05/sqrt(d), a function of the encoder dimension rather than a constant, which the constructor passes.")]
 [AiDotNet.Attributes.PreprocessesInput("ConformerAsrNetwork converts the waveform to log-mel features and feeds them to the first convolution as a [B, 1, frames, bins] image, so Layers[0] never sees the raw samples.")]
 [AiDotNet.Attributes.StackInputLayout(AiDotNet.Enums.TensorAxis.Batch, AiDotNet.Enums.TensorAxis.Channels, AiDotNet.Enums.TensorAxis.Height, AiDotNet.Enums.TensorAxis.Width)]
 public partial class Conformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, ITrainingObjectiveProvider<T>
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
+    private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly ConformerOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -96,7 +96,7 @@ public partial class Conformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
             OnnxEncoder = new OnnxModel<T>(_options.ModelPath, _options.OnnxOptions);
         }
         _optimizer = optimizer
-        ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, paperPeakRate: 0.05 / Math.Sqrt(_options.EncoderDim)) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.SampleRate = _options.SampleRate; base.NumMels = 0;
         SupportedLanguages = new[] { _options.Language }; InitializeLayersCore();
     }
@@ -108,18 +108,19 @@ public partial class Conformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for Conformer.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = AiDotNet.SpeechRecognition.CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
             Text = Text(tokens),
             Language = language ?? _options.Language,
-            Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate,
             Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
@@ -135,16 +136,24 @@ public partial class Conformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => new BufferedSession(this, language ?? _options.Language);
 
-    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    // Each token is its vocabulary entry; a token past the vocabulary list is SentencePiece's unknown sign "⁇".
     private string Text(List<int> tokens)
     {
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens)
         {
             if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
-            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration());
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();
@@ -171,7 +180,7 @@ public partial class Conformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
     {
         var network = _network ?? throw new InvalidOperationException("No native network.");
         var joint = network.Joint(encoded, network.Predict(Array.Empty<int>()));
-        return Engine.Reshape(joint, new[] { encoded.Shape[0], _options.VocabSize });
+        return Engine.Reshape(joint, new[] { encoded.Shape[0], OutputFeatureWidth });
     }
 
     /// <inheritdoc/>
@@ -182,7 +191,7 @@ public partial class Conformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The transducer loss (Graves 2012) of the target labels over SpecAugmented features (Gulati et al. 2020, section 3.1).</remarks>

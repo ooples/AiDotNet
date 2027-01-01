@@ -110,6 +110,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, noLossReason: null);
         }
 
+        /// <summary>
+        /// Drives one completed epoch of an optimizer's own loop, with what it compares its epochs by as a metric, and the
+        /// reason when it measures no loss. The loss is then the score: a callback that takes a value that is not finite for
+        /// a diverged training must not stop a sound search.
+        /// </summary>
+        public bool OnOptimizerEpoch(int epoch, T loss, IReadOnlyDictionary<string, T>? metrics, string? noLossReason)
+        {
+            NoLossReason = noLossReason;
+            return OnEpoch(epoch, 0, loss, metrics, noLossReason);
+        }
+
         /// <summary>Why the training had no loss, or null when it had one.</summary>
         public string? NoLossReason { get; private set; }
 
@@ -410,9 +421,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             var evaluator = new Finance.Evaluation.FinancialEvaluator<T>();
-            if (_configuredFinancialMetric is not null)
+            var configuredFinancialMetric = ((_model as IConfigurableModel<T>)?.GetOptions() as TimeSeriesRegressionOptions<T>)?.FinancialMetric;
+            if (configuredFinancialMetric is not null)
             {
-                evaluator.AddMetric(_configuredFinancialMetric);
+                evaluator.AddMetric(configuredFinancialMetric);
             }
 
             var evaluation = evaluator.Evaluate(predictedChange, realizedChange);
@@ -956,7 +968,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
-        ReportUnusedFitnessCalculator("Distillation compares its epochs by the distillation loss on the held-out rows", optimizer.GetOptions());
+        var heldOutCalculator = HeldOutCalculator(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
         string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
         var bestEpoch = lastEpochReason is null && fullStudent is not null ? new BestEpoch(fullStudent) : null;
         int trainedEpoch = 0;
@@ -1014,11 +1026,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return numOps.FromDouble(sum / heldOutRows);
         }
 
-        // The epoch's component metrics, with the held-out loss when there is one, or null when nothing reports them.
-        Dictionary<string, T>? TakeEpochMetrics(T monitoredLoss)
+        // The epoch's component metrics, with the held-out loss or calculator score when there is one, or null when nothing reports them.
+        Dictionary<string, T>? TakeEpochMetrics(T monitoredLoss, bool hasHeldOutScore, T heldOutScore)
         {
-            var metrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
-            if (validates && metrics is not null) metrics["validation_loss"] = monitoredLoss;
+            var metrics = epochBridge is null ? null : (componentMetrics?.TakeEpoch() ?? new Dictionary<string, T>());
+            if (validates && metrics is not null)
+            {
+                if (hasHeldOutScore)
+                {
+                    metrics = WithScore(metrics, heldOutScore);
+                }
+                else
+                {
+                    metrics["validation_loss"] = monitoredLoss;
+                }
+            }
             return metrics;
         }
 
@@ -1204,18 +1226,46 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (reportEpochLoss || validates)
                 {
                     T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
-                    T monitoredLoss = validates && heldOut is { } held && fullStudent is not null
-                        ? weightAverage is null
-                            ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
-                            : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels))
-                        : epochLoss;
+                    T monitoredLoss = epochLoss;
+                    T heldOutScore = numOps.Zero;
+                    bool hasHeldOutScore = false;
+                    if (validates && heldOut is { } held && fullStudent is not null)
+                    {
+                        if (heldOutCalculator is not null && held.Inputs is TInput typedHeldIn && held.Labels is TOutput typedHeldOut)
+                        {
+                            (bool Scored, T Score, T Error) EvalCalculator()
+                            {
+                                var rows = new HeldOutRows(heldOutCalculator);
+                                rows.Predict(fullStudent, typedHeldIn, typedHeldOut, oneSample: false);
+                                if (TryScoreHeldOut(fullStudent, rows, null, out var score, out var error))
+                                    return (true, score, error);
+                                T fallbackLoss = HeldOutLoss(fullStudent, held.Inputs, held.Labels);
+                                return (false, numOps.Zero, fallbackLoss);
+                            }
+
+                            var evaluated = weightAverage is null ? EvalCalculator() : weightAverage.Run(EvalCalculator);
+                            if (evaluated.Scored)
+                            {
+                                heldOutScore = evaluated.Score;
+                                hasHeldOutScore = true;
+                            }
+                            monitoredLoss = evaluated.Error;
+                        }
+                        else
+                        {
+                            monitoredLoss = weightAverage is null
+                                ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                                : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels));
+                        }
+                    }
+
                     if (fullStudent is not null)
                     {
                         bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), fullStudent, weightAverage);
                     }
 
                     validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
-                    var epochMetrics = TakeEpochMetrics(monitoredLoss);
+                    var epochMetrics = TakeEpochMetrics(monitoredLoss, hasHeldOutScore, heldOutScore);
                     if (epochBridge is not null && !epochBridge.OnEpoch(firstEpoch + epoch, totalEpochs, epochLoss, epochMetrics))
                     {
                         // A callback, stopping criterion, cancellation or monitor issue asked to stop.
@@ -2420,7 +2470,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void ComputeTimeSeriesDecomposition(
         AiModelResult<T, TInput, TOutput> result, TOutput preparedY)
     {
-        if (_configuredTimeSeriesDecomposition is null)
+        var configuredDecomposition = ((_model as IConfigurableModel<T>)?.GetOptions() as TimeSeriesRegressionOptions<T>)?.TimeSeriesDecomposition;
+        if (configuredDecomposition is null)
         {
             return;
         }
@@ -2431,7 +2482,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Prefer re-decomposing the model's own target series; fall back to the configured instance.
             var source = DecompositionMethods.TimeSeriesDecomposition.DecompositionAnalysisSource.ConfiguredInstance;
-            ITimeSeriesDecomposition<T> decomposition = _configuredTimeSeriesDecomposition;
+            ITimeSeriesDecomposition<T> decomposition = configuredDecomposition;
             AiDotNet.Tensors.LinearAlgebra.Vector<T>? target = null;
             try { target = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2441,7 +2492,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             if (target is not null && target.Length >= 8)
             {
-                var redecomposed = TryRedecompose(_configuredTimeSeriesDecomposition, target);
+                var redecomposed = TryRedecompose(configuredDecomposition, target);
                 if (redecomposed is not null)
                 {
                     decomposition = redecomposed;
@@ -2557,7 +2608,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             result.SetTimeSeriesDecompositionReport(new DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionReport<T>
             {
-                MethodName = _configuredTimeSeriesDecomposition.GetType().Name,
+                MethodName = configuredDecomposition.GetType().Name,
                 SeriesLength = n,
                 AnalyzedSeries = source,
                 ComponentsPresent = present,
@@ -3169,8 +3220,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// When the splitter yields no validation partition, one is produced by re-applying <b>the same
     /// splitter</b> to its own training partition. That keeps the caller's methodology at both
     /// levels: a purged outer split gets a purged inner split, so early stopping can never validate
-    /// against a set built by a leakier rule than the one they chose. Only if that inner split is
-    /// impossible does the validation slot fall back to mirroring test.
+    /// against a set built by a leakier rule than the one they chose. An impossible inner split
+    /// leaves validation empty. The outer test rows remain reserved for evaluation.
     /// </para>
     /// </remarks>
     private bool TrySplitWithConfiguredSplitter(
@@ -3225,10 +3276,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 return true;
             }
 
-            _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
-            xVal = (TInput)(object)r.XTest;
-            yVal = (TOutput)(object)(r.yTest ?? Vector<T>.Empty());
+            xVal = SelectRows(xTrain, Array.Empty<int>());
+            yVal = SelectRows(yTrain, Array.Empty<int>());
             return true;
         }
 
@@ -3254,7 +3303,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (r.XValidation is not null)
             {
                 xVal = (TInput)(object)r.XValidation;
-                yVal = r.yValidation is not null ? (TOutput)(object)r.yValidation : yTest;
+                yVal = r.yValidation is TOutput validationTargets ? validationTargets
+                    : throw new InvalidOperationException($"Splitter '{splitter.Description}' returned no validation targets.");
                 return true;
             }
 
@@ -3265,16 +3315,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     out var valTX, out var valTY))
             {
                 xTrain = (TInput)(object)innerTX;
-                if (innerTY is not null) yTrain = (TOutput)(object)innerTY;
+                yTrain = innerTY is TOutput trainingTargets ? trainingTargets
+                    : throw new InvalidOperationException($"Splitter '{splitter.Description}' returned no inner training targets.");
                 xVal = (TInput)(object)valTX;
-                yVal = valTY is not null ? (TOutput)(object)valTY : yTest;
+                yVal = valTY is TOutput innerTargets ? innerTargets
+                    : throw new InvalidOperationException($"Splitter '{splitter.Description}' returned no inner validation targets.");
                 return true;
             }
 
-            _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
-            xVal = (TInput)(object)r.XTest;
-            yVal = yTest;
+            xVal = SelectRows(xTrain, Array.Empty<int>());
+            yVal = SelectRows(yTrain, Array.Empty<int>());
             return true;
         }
 
@@ -3310,7 +3360,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (!TryInner(splitter, () => splitter.Split(trainX, trainY), out var inner)
-            || inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
+            || inner.XTrain.Rows == 0 || (inner.XValidation ?? inner.XTest).Rows == 0)
         {
             return false;
         }
@@ -3318,7 +3368,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         innerX = inner.XTrain;
         innerY = inner.yTrain;
         valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
-        valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
+        valY = inner.XValidation is null ? inner.yTest : inner.yValidation;
         return true;
     }
 
@@ -3335,7 +3385,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result = split();
             return true;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        // Only library splitters have a known rejection contract for a smaller partition.
+        // A user splitter's failure, even an ArgumentException, must keep its original stack.
+        catch (Exception ex) when (splitter.GetType().Assembly == typeof(DataSplitterBase<T>).Assembly
+            && ((ex.GetType() == typeof(ArgumentException) && ex is ArgumentException { ParamName: null })
+                || ex is InvalidOperationException { Message: "No splits generated." }))
         {
             System.Diagnostics.Trace.TraceWarning(
                 $"Splitter '{splitter.Description}' could not subdivide its training partition for a validation set " +
@@ -3368,7 +3422,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (!TryInner(splitter, () => splitter.SplitTensor(trainX, trainY), out var inner)
-            || Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
+            || Rows(inner.XTrain) == 0 || Rows(inner.XValidation ?? inner.XTest) == 0)
         {
             return false;
         }
@@ -3376,7 +3430,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         innerX = inner.XTrain;
         innerY = inner.yTrain;
         valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
-        valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
+        valY = inner.XValidation is null ? inner.yTest : inner.yValidation;
         return true;
     }
 
@@ -3512,10 +3566,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // (c) Consult a configured stopping criterion, which decides from the losses.
-        if (_configuredStoppingCriterion is not null && noLossReason is null)
+        // (c) Consult a configured stopping criterion, which decides from the losses. A search that only has scores still
+        // goes on epoch by epoch, so a criterion of time or count applies to it.
+        if (_configuredStoppingCriterion is not null && (noLossReason is null || extraMetrics is not null))
         {
-            _stoppingLossHistory.Add(epochLoss);
+            if (noLossReason is null) _stoppingLossHistory.Add(epochLoss);
 
             // IStoppingCriterion is defined over an active-learning context, whose labeling fields
             // (budget, unlabeled pool) have no meaning for a supervised epoch loop. The criteria
@@ -3763,6 +3818,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         T totalLoss = numOps.Zero;
         int totalBatches = 0;
         bool pipelineFitted = _preprocessingPipeline?.IsFitted ?? true;
+        // The optimizer minimizes an error; report the calculator's original score for the returned model.
+        var scoredEpochs = new List<(int Epoch, T Score)>();
+        int selectedFitnessEpoch = 0;
         bool streamingEarlyStopTriggered = false;
         string? streamingStopReason = null;
         IFullModel<T, TInput, TOutput> resultModel;
@@ -3784,7 +3842,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 streamingOptions.MaxSteps = recipeSteps;
             }
 
-            ReportUnusedFitnessCalculator("Streaming training compares its epochs by the loss on the validation loader", optimizerOptions);
+            // The chosen calculator compares the epochs. Without one the loss on the validation loader does.
+            var epochCalculator = HeldOutCalculator(optimizerOptions, streamingOptions?.ValidationLoader is not null);
             string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
             var bestEpoch = lastEpochReason is null ? new BestEpoch(_model) : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
@@ -4025,6 +4084,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Action? restoreGradNormFlag = null;
             bool callbacksBegun = false;
             long monitorSamplesSeen = 0L;
+            Optimizers.OptimizerBase<T, TInput, TOutput>? streamingPatience = null;
 
             // #1790: guarantee OnTrainEnd fires once OnTrainBegin has succeeded (and the monitor/distillation sessions
             // close even when setup throws before the loop) — symmetric with the non-streaming path.
@@ -4224,6 +4284,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     return samples / batchSize * StepsPerEpoch(batchSize, rows) + StepsPerEpoch(samples % batchSize, rows);
                 }
 
+                // The training forwards of one epoch that move the running statistics, also those of a micro-batch whose
+                // gradients only accumulate. A rank splits its own part of a distilled batch, and the ranks must agree on the
+                // epoch, so there each batch counts as the one forward that every rank is sure to make.
+                long ForwardsFor(long samples)
+                {
+                    long batchSize = Math.Max(1, distLoader?.GlobalBatchSize ?? rawLoader.BatchSize);
+                    if (distillationStep is null || distLoader is not null) return SettlingSteps(samples, (int)batchSize);
+                    int rows = DistillationBatchSize(_knowledgeDistillationOptions
+                        ?? throw new InvalidOperationException("Distillation has no options."));
+                    return samples / batchSize * SettlingSteps(batchSize, rows) + SettlingSteps(samples % batchSize, rows);
+                }
+
                 // Fits the schedule to the updates from this epoch on. Each distillation generation restarts the optimizer,
                 // so it is a run of its own.
                 bool updatesAreCounted = true, rateIsSettled = false;
@@ -4235,6 +4307,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         UpdatesFor(samples), end - fromEpoch, streamingOptions?.MaxSteps - globalStep,
                         UpdatesFor(Math.Max(0, samples - samplesDone)));
                     BeginStreamingRun(updatesAreCounted ? length.Updates : 0, length.Epochs);
+                    // A new distillation generation can replace the optimizer.
+                    if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
+                    streamingPatience = UnwrapOptimizer(_optimizer);
+                    if (streamingPatience is not null && _model is IOwnTrainingSetup<T> setup)
+                    {
+                        // Only an ordinary Train call repeats its batch; distilled and accumulated steps run it once.
+                        bool callsTrain = distillationStep is null && gradientAccumulationSteps <= 1
+                            && distCoordinator is null or { CompiledOptimizerUpdate: true };
+                        streamingPatience.PatienceStartsAt = SettlingEpochs(setup, ForwardsFor(samples), callsTrain);
+                    }
                 }
 
                 // A batch whose samples differ in shape takes one update per sample. How many such batches follow is not
@@ -4631,6 +4713,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                     finally
                                     {
                                         streamingQat?.CommitStep(_model, stackedQatStep);
+                                        batchedInput?.Dispose();
+                                        batchedTarget?.Dispose();
                                     }
 
                                     stepHasLoss = true;
@@ -5048,25 +5132,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingLastEpoch = epoch;
                     trainedEpoch = epoch + 1;
                     streamingLastLoss = avgEpochLoss;
+                    bool hasEpochScore = false;
+                    T epochScore = numOps.Zero;
+                    T epochError = numOps.Zero;
                     if (streamingOptions is { ValidationLoader: not null })
                     {
                         // Each generation of born-again distillation trains a new student, so only its own epochs compete.
                         if (bestEpoch is not null && epoch % generationEpochs == 0 && _model is { } generation)
                             bestEpoch = new BestEpoch(generation);
-                        if (lastValidatedStep != globalStep)
+                        if (lastValidatedStep != globalStep || epochCalculator is not null)
                         {
+                            var scoredRows = epochCalculator is null ? null : new HeldOutRows(epochCalculator);
+                            // The loss of this step may be logged already.
+                            string? lossSession = lastValidatedStep != globalStep ? streamingMonitorSessionId : null;
                             lastValidatedStep = globalStep;
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
+                                streamingOptions, globalStep, lossSession, scoredRows).ConfigureAwait(false);
                             hasValidationLoss = true;
+                            hasEpochScore = scoredRows is not null && _model is { } scoredModel
+                                && TryScoreHeldOut(scoredModel, scoredRows, distBackend, out epochScore, out epochError);
                         }
 
-                        if (bestEpoch is not null && lastValidationLoss is { } epochScore && _model is { } trained)
+                        if (bestEpoch is not null && lastValidationLoss is { } epochLossScore && _model is { } trained)
                         {
                             bestEpoch.Offer(
-                                trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)), trained, _studentWeightAverage);
+                                trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, hasEpochScore ? epochError : epochLossScore)),
+                                trained, _studentWeightAverage);
                         }
                     }
+
+                    if (hasEpochScore) scoredEpochs.Add((trainedEpoch, epochScore));
 
                     // The held-out loss when training computes one. Every rank ends the epoch on the same value, so a
                     // plateau schedule cuts the rate on all of them.
@@ -5074,6 +5169,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         distBackend, hasValidationLoss && lastValidationLoss is { } epochValidationLoss ? epochValidationLoss : avgEpochLoss));
                     _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
                     stepReporter?.OnEpochEnd(globalStep, epoch + 1, monitorEpochs);
+
+                    var epochMetrics = streamingDistillationMetrics?.TakeEpoch();
+                    if (hasEpochScore) epochMetrics = WithScore(epochMetrics, epochScore);
 
                     // Stream this epoch's metrics to the monitor, invoke user callbacks, and evaluate
                     // the abort signals (callback veto / cancellation / monitor issue).
@@ -5086,7 +5184,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         cancellationToken,
                         out var epochStopReason,
                         stepProgressReported: stepReporter is not null,
-                        extraMetrics: streamingDistillationMetrics?.TakeEpoch());
+                        extraMetrics: epochMetrics);
                     if (SynchronizeDistributedStopSignal(distBackend, !continueTraining))
                     {
                         streamingEarlyStopTriggered = true;
@@ -5095,9 +5193,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Check for early stopping if configured
-                    // Judge the validation loss the end of the epoch computed, or without validation data the epoch's
-                    // training loss.
-                    T monitoredLoss = hasValidationLoss && lastValidationLoss is { } heldOutLoss ? heldOutLoss : avgEpochLoss;
+                    // Judge the score of the chosen calculator or the validation loss the end of the epoch computed, or without
+                    // validation data the epoch's training loss.
+                    T monitoredLoss = hasEpochScore ? epochError : hasValidationLoss && lastValidationLoss is { } heldOutLoss ? heldOutLoss : avgEpochLoss;
                     // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
                     bool localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
                         _optimizer,
@@ -5167,6 +5265,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
+                // The network may have replaced that optimizer since, and the replacement took its wait over.
+                if (UnwrapOptimizer(_optimizer) is { } lastOptimizer) lastOptimizer.PatienceStartsAt = 0;
                 // Micro-batches buffered past the last step (a step budget reached mid-accumulation) are dropped.
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
@@ -5196,10 +5297,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 bestEpoch.Restore(trainedEpoch);
                 _returnedEpoch = bestEpoch.Epoch;
+                selectedFitnessEpoch = bestEpoch.Epoch;
             }
             else if (trainedEpoch > 0)
             {
                 ReportLastEpoch(trainedEpoch, lastEpochReason ?? "no epoch had a finite validation score.");
+                selectedFitnessEpoch = trainedEpoch;
             }
 
             // Structured pruning ends with training, before any post-training stage.
@@ -5242,17 +5345,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : numOps.Zero;
 
         // Build the result
+        // No score was computed for an unvalidated epoch. Keep the existing loss fallback in that case.
+        int selectedScore = scoredEpochs.FindIndex(entry => entry.Epoch == selectedFitnessEpoch);
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = resultModel,
-            BestFitnessScore = avgLoss,
-            FitnessHistory = new Vector<T>(new[] { avgLoss }),
+            BestFitnessScore = selectedScore >= 0 ? scoredEpochs[selectedScore].Score : avgLoss,
+            FitnessHistory = new Vector<T>(scoredEpochs.Count > 0
+                ? scoredEpochs.Select(entry => entry.Score).ToArray()
+                : new[] { avgLoss }),
             Iterations = totalBatches
         };
 
         // Honor ConfigureQuantization on the streaming training & streaming distillation paths,
         // mirroring BuildSupervisedInternalAsync.
-        var (streamingQuantizationInfo, streamingRetentionReport) = ApplyStreamingPostTrainingQuantization(
+        var (streamingQuantizationInfo, streamingRetentionReport, streamingRooflineReport) = ApplyStreamingPostTrainingQuantization(
             optimizationResult,
             streamingCalibrationSamples,
             // The per-step QAT replaces the one-pass simulation only for the model it trained: a post-training stage
@@ -5326,14 +5433,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ProgramSynthesisServingClient = _programSynthesisServingClient,
             ProgramSynthesisServingClientOptions = _programSynthesisServingClientOptions,
             CodeSyntaxProvider = _codeSyntaxProvider,
-            InferenceOptimizationConfig = _inferenceOptimizationConfig,
-            ServingDraftModel = _servingDraftModel,
+            InferenceOptimizationConfig = ResolveInferenceOptimizationConfig(),
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
             AugmentationConfig = _augmentationConfig,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             DeploymentConfiguration = deploymentConfig,
             QuantizationInfo = streamingQuantizationInfo,
             BiasDetector = _biasDetector,
@@ -5370,6 +5476,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var nnResult = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
         nnResult.QuantizationRetentionReport = streamingRetentionReport;
+        nnResult.QuantizationRooflineReport = streamingRooflineReport;
         ProcessKnowledgeGraphOptions(nnResult);
         AttachSafetyPipeline(nnResult);
         AttachAdversarialRobustness(nnResult);
@@ -5576,7 +5683,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && network.ResolveTrainingOptimizer() is IOptimizer<T, TInput, TOutput> current
             && !ReferenceEquals(current, _optimizer))
         {
+            // Early stopping reads the wait from the optimizer in use, so the replacement takes it over.
+            var replaced = UnwrapOptimizer(_optimizer);
             _optimizer = current;
+            if (replaced is not null && UnwrapOptimizer(current) is { } successor && !ReferenceEquals(replaced, successor))
+            {
+                successor.PatienceStartsAt = replaced.PatienceStartsAt;
+                replaced.PatienceStartsAt = 0;
+            }
         }
     }
 
@@ -5649,9 +5763,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
-        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
+        using var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
         var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
-        neuralNetwork.BeginTrainingRun(length.Updates, length.Epochs);
+        run.Begin(length.Updates, length.Epochs, SettlingSteps(rows, batchSize));
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }
@@ -5950,7 +6064,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var result = new AiModelResult<T, TInput, TOutput>
         {
             Model = _model,
-            SegmentationVisualization = _segmentationVisualizationConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
             EarlyStopTriggered = epochBridge?.EarlyStopTriggered ?? false,
             StopReason = epochBridge?.StopReason,
         };
@@ -6674,7 +6788,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TOutput? yVal = default;
         TInput? XTest = default;
         TOutput? yTest = default;
-
+        bool validationUnavailable = false;
         // The row data as the model sees it: for the training rows, and for models that train on every row.
         int[] trainRows = Array.Empty<int>();
         TrainingRowData<T, TInput, TOutput>? trainRowData = null;
@@ -6796,6 +6910,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     embargo: splitEmbargo);
             }
 
+            validationUnavailable = _configuredDataSplitter is not null && XVal is not null && !HasRows(XVal);
+            if (validationUnavailable)
+            {
+                _trainingNotices.Add(
+                    $"Validation unavailable: the training partition of splitter '{_configuredDataSplitter!.Description}' cannot be split again. " +
+                    "Training scores are in-sample. Test rows are reserved for evaluation.");
+            }
+
             // Privileged features ride as the last columns, so the split kept them on their rows. They are removed
             // here, before preparation, preprocessing and every later reader: the student only ever sees x.
             _privilegedTrainFeatures = null;
@@ -6808,7 +6930,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int privilegedCount = privilegedKd.PrivilegedFeatureCount;
                 (XTrain, _privilegedTrainFeatures) = SplitPrivilegedColumns(XTrain, privilegedCount, keepPrivileged: true);
 #pragma warning disable CS8604 // XVal and XTest are assigned by DataSplitter.Split above
-                XVal = SplitPrivilegedColumns(XVal, privilegedCount, keepPrivileged: false).Observable;
+                if (!validationUnavailable) XVal = SplitPrivilegedColumns(XVal, privilegedCount, keepPrivileged: false).Observable;
                 XTest = SplitPrivilegedColumns(XTest, privilegedCount, keepPrivileged: false).Observable;
 #pragma warning restore CS8604
             }
@@ -6824,7 +6946,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 yTrain = _targetPipeline.FitTransform(yTrain);
 #pragma warning disable CS8604 // yVal / yTest are assigned by DataSplitter.Split above
-                yVal = _targetPipeline.Transform(yVal);
+                if (!validationUnavailable) yVal = _targetPipeline.Transform(yVal);
                 yTest = _targetPipeline.Transform(yTest);
 #pragma warning restore CS8604
             }
@@ -6836,7 +6958,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Transform (NOT FitTransform) validation and test data using training-fitted pipeline
 #pragma warning disable CS8604 // XVal and XTest are assigned by DataSplitter.Split above
-                XVal = _preprocessingPipeline.Transform(XVal);
+                if (!validationUnavailable) XVal = _preprocessingPipeline.Transform(XVal);
                 XTest = _preprocessingPipeline.Transform(XTest);
 #pragma warning restore CS8604
 
@@ -6858,6 +6980,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Target-only scaling still needs a carrier so Predict can inverse-transform.
                     preprocessingInfo = new PreprocessingInfo<T, TInput, TOutput> { TargetPipeline = _targetPipeline };
                 }
+            }
+
+            // An empty partition cannot be transformed, but optimizers still check its feature shape.
+            // Match the final training shape after privileged columns are removed and features transformed.
+            if (validationUnavailable)
+            {
+                XVal = SelectRows(XTrain, Array.Empty<int>());
+                yVal = SelectRows(yTrain, Array.Empty<int>());
             }
         }
 
@@ -6966,39 +7096,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Users can call CrossValidationEngine<T> directly for cross-validation needs.
         CrossValidationResult<T, TInput, TOutput>? cvResults = null;
 
-        // ============================================================================
-        // Causal Discovery (if configured)
-        // ============================================================================
-        CausalDiscovery.CausalDiscoveryResult<T>? causalDiscoveryResult = null;
-        if (_causalDiscoveryOptions != null)
-        {
-            var cdStopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-            // Select algorithm: user-specified or auto-select based on data characteristics
-            var algorithmType = _causalDiscoveryOptions.Algorithm
-                ?? AutoSelectCausalAlgorithm(convertedX.Columns);
-
-            var algorithm = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.Create(
-                algorithmType, _causalDiscoveryOptions);
-
-            // Run causal discovery with target variable for supervised context
-            var causalGraph = algorithm.DiscoverStructure(
-                convertedX, convertedY, _causalDiscoveryOptions.FeatureNames);
-
-            cdStopwatch.Stop();
-
-            var category = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.GetCategory(algorithmType);
-
-            causalDiscoveryResult = new CausalDiscovery.CausalDiscoveryResult<T>(
-                graph: causalGraph,
-                algorithmUsed: algorithmType,
-                category: category,
-                elapsedTime: cdStopwatch.Elapsed)
-            {
-                LaggedGraph = (algorithm as CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T>)?.LaggedGraph
-                    ?? (algorithm as CausalDiscovery.Functional.VARLiNGAMAlgorithm<T>)?.LaggedGraph
-            };
-        }
 
         // ============================================================================
         // Start Training Infrastructure (before optimization)
@@ -7558,15 +7655,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var epochReporter = model as ITrainingEpochReporter<T>;
                 Func<TrainingProgress<T>, bool>? previousEpochCallback = null;
                 bool bridgedEpochCallback = false;
+                bool epochReported = false;
                 if (epochReporter is not null && epochBridge is not null)
                 {
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
-                    epochReporter.TrainingEpochCallback = Bridged(previousEpochCallback, epochBridge);
+                    var bridged = Bridged(previousEpochCallback, epochBridge);
+                    epochReporter.TrainingEpochCallback = progress =>
+                    {
+                        System.Threading.Volatile.Write(ref epochReported, true);
+                        return bridged(progress);
+                    };
                     bridgedEpochCallback = true;
                 }
 
                 try
                 {
+                    // Once the model has reported an epoch, the bridge above ends its training at the next one, and the
+                    // model trained so far is returned. Its loops must not throw on the token before that. Until then,
+                    // and in a model that trains without epochs, there is no such model, so they do.
+                    using var beforeFirstEpoch = new CancellationTokenSource();
+                    using var cancelled = cancellationToken.Register(() =>
+                    {
+                        if (!System.Threading.Volatile.Read(ref epochReported)) beforeFirstEpoch.Cancel();
+                    });
+                    using var trainingScope = bridgedEpochCallback ? Helpers.BuildCancellation.Enter(beforeFirstEpoch.Token) : null;
                     if (_model is ISyntheticTabularGenerator<T> rowGenerator)
                     {
                         // The rows as they were given: a generator scales the columns itself, and its rows have to come
@@ -7575,7 +7687,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                     else
                     {
+                        if (finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> directGbo
+                            && model is NeuralNetworks.NeuralNetworkBase<T> directNn)
+                        {
+                            InstallTrainingOptimizer(directNn, directGbo);
+                        }
+
                         TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
+                        // A forecaster ends its training on the token without throwing, also before its first epoch.
+                        if (bridgedEpochCallback && !epochReported && model is TimeSeries.TimeSeriesModelBase<T> { StoppedFromOutside: true })
+                            cancellationToken.ThrowIfCancellationRequested();
                     }
                 }
                 finally
@@ -7861,7 +7982,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 else if (epochBridge is not null && finalOptimizer is OptimizerBase<T, TInput, TOutput> epochHookOptimizer)
                 {
                     RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
-                    epochHookOptimizer.SetEpochProgressCallback(epochBridge.OnEpoch);
+                    epochHookOptimizer.SetEpochProgressCallback((epoch, loss) => epochBridge.OnOptimizerEpoch(
+                        epoch, loss, epochHookOptimizer.ObservedMetrics, epochHookOptimizer.ObservedNoLossReason));
                     try
                     {
                         // Zero-alloc training scope (#1804): reuse Engine-op scratch across steps.
@@ -7976,6 +8098,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // ============================================================================
         // Finalize Training Infrastructure (after optimization)
         // ============================================================================
+
+        // Optimizers may internally use training fitness when no validation rows exist.
+        // Never publish that proxy as a held-out score, even if the optimizer aliases the two results.
+        if (validationUnavailable)
+        {
+            optimizationResult.ValidationResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
+            {
+                NoScoreReason = "The configured splitter could not provide a separate validation set."
+            };
+        }
 
         // Every partition of a model without scores says why, also one that was never evaluated and would read as 0.
         var noScoreReason = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model);
@@ -8131,6 +8263,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Apply post-training quantization to reduce model size and improve inference speed
         QuantizationInfo? quantizationInfo = null;
         AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null;
+        IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? quantizationRooflineReport = null;
         if (_quantizer != null && optimizationResult.BestSolution != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
@@ -8152,7 +8285,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 calibrationData = new[] { XTrain };
             }
 
-            var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
+            var (quantizedModel, quantizationInfoResult, retentionReportResult, rooflineReportResult) = ApplyQuantizationIfConfigured(
                 optimizationResult.BestSolution,
                 _quantizer,
                 calibrationData);
@@ -8163,6 +8296,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 optimizationResult.BestSolution = quantizedModel;
                 quantizationInfo = quantizationInfoResult;
                 quantizationRetentionReport = retentionReportResult;
+                quantizationRooflineReport = rooflineReportResult;
                 var strategy = _quantizer.Configuration.Strategy;
                 Console.WriteLine($"Quantization applied: {strategy} strategy, " +
                     $"{quantizationInfo.BitWidth}-bit, compression ratio: {quantizationInfo.CompressionRatio:F2}x");
@@ -8193,6 +8327,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 yTrain);
         }
 
+        // Optimizers record every time step of a non-flat input as selected. For a
+        // variable-history forecaster this identity would become a prefix selection
+        // on a longer first prediction, discarding the newest observations. Resolve
+        // it here while the original training width is still known.
+        if (XTrain is Tensor<T> { Rank: 3 } historyWindow && historyWindow.Shape[2] == 1 &&
+            optimizationResult.BestSolution is Finance.Base.ForecastingModelBase<T> forecaster &&
+            forecaster.GetInputShapeConstraint() is { ExactAxisSizes: [0, 0, 1], MinimumAxisSizes: [_, > 0, _] } &&
+            optimizationResult.SelectedFeatureIndices is { Count: > 0 } timeIndices &&
+            timeIndices.Count == historyWindow.Shape[1] && timeIndices.SequenceEqual(Enumerable.Range(0, timeIndices.Count)))
+        {
+            optimizationResult.SelectedFeatureIndices = new List<int>();
+        }
+
         optimizationResult.BestSolution = WrapInMemoryModel(optimizationResult.BestSolution);
 
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure
@@ -8219,14 +8366,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             CrossValidationResult = cvResults,
             DeploymentConfiguration = deploymentConfig,
             QuantizationInfo = quantizationInfo,
-            InferenceOptimizationConfig = _inferenceOptimizationConfig,
-            ServingDraftModel = _servingDraftModel,
+            InferenceOptimizationConfig = ResolveInferenceOptimizationConfig(),
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
             AugmentationConfig = _augmentationConfig,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             KnowledgeGraph = _knowledgeGraph,
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
@@ -8272,6 +8418,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var finalResult = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
         finalResult.QuantizationRetentionReport = quantizationRetentionReport;
+        finalResult.QuantizationRooflineReport = quantizationRooflineReport;
 
         // Run a configured cross-validator and surface its result. Without this, ConfigureCrossValidation
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
@@ -8302,11 +8449,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         finalResult.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
         TryComputeAndAttachDeepEnsembleModels(finalResult, deepEnsembleTemplate, optimizationInputData, optimizer, _uncertaintyQuantificationOptions);
         TryComputeAndAttachUncertaintyCalibrationArtifacts(finalResult);
-
-        if (causalDiscoveryResult != null)
-        {
-            finalResult.SetCausalDiscoveryResult(causalDiscoveryResult);
-        }
 
         if (federatedLearningMetadata != null)
         {

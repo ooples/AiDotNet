@@ -17,7 +17,7 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 public sealed class FinancialA2CRolloutContractTests
 {
     public enum PolicyReplacement { Parameters, Deserialization, ExplicitGradient }
-    public enum FailurePoint { BeforeCriticUpdate, AfterCriticUpdate }
+    public enum FailurePoint { BeforeUpdate, DuringUpdate }
     private enum ForwardFailure { None, Prediction, Training }
 
     public FinancialA2CRolloutContractTests() => TestModuleInitializer.EnsureInitialized();
@@ -129,6 +129,45 @@ public sealed class FinancialA2CRolloutContractTests
         Assert.False(firstUpdate.SequenceEqual(fixture.Agent.GetParameters().ToArray()));
     }
 
+    /// <summary>
+    /// The actor's recording layer makes a compiled step refuse its trace. The refused step must leave nothing behind, and the
+    /// plan is not tried again: one more forward over the whole run, and the same weights after every update.
+    /// </summary>
+    [Fact]
+    public void A_refused_compiled_step_trains_like_an_uncompiled_one_and_is_tried_once()
+    {
+        (double[][] Weights, int Actor, int Critic) Run(bool compile)
+        {
+            using var fixture = new RolloutFixture(batchSize: 2, compile: compile);
+            var weights = new double[4][];
+            for (int update = 0; update < weights.Length; update++)
+            {
+                fixture.Store(2, start: 2 * update);
+                fixture.Agent.Train();
+                weights[update] = fixture.Agent.GetParameters().ToArray();
+            }
+
+            return (weights, fixture.Actor.TrainingInputs.Count, fixture.Critic.TrainingInputs.Count);
+        }
+
+        var eager = Run(compile: false);
+        var refused = Run(compile: true);
+        for (int update = 0; update < eager.Weights.Length; update++)
+        {
+            Assert.Equal(eager.Weights[update].Length, refused.Weights[update].Length);
+            for (int i = 0; i < eager.Weights[update].Length; i++) Assert.Equal(eager.Weights[update][i], refused.Weights[update][i], 12);
+        }
+
+        // FinancialA2CAgent uses Mnih et al.'s RMSProp (InitialMeanSquare = 1.0, EpsilonInsideRoot = true) in a single
+        // joint actor+critic step, which declines fused compilation before tracing. TrainCustomTapeStep runs one
+        // shape warm-up forward on the first update with the actor temporarily in eval mode while the critic stays in
+        // training mode, so both runs record 4 actor forwards and 5 critic forwards with bit-identical weights.
+        Assert.Equal(eager.Weights.Length, eager.Actor);
+        Assert.Equal(eager.Actor, refused.Actor);
+        Assert.Equal(eager.Weights.Length + 1, eager.Critic);
+        Assert.Equal(eager.Critic, refused.Critic);
+    }
+
     [Fact]
     public void Stored_vectors_are_owned_snapshots()
     {
@@ -151,20 +190,20 @@ public sealed class FinancialA2CRolloutContractTests
     }
 
     [Theory]
-    [InlineData(FailurePoint.BeforeCriticUpdate)]
-    [InlineData(FailurePoint.AfterCriticUpdate)]
+    [InlineData(FailurePoint.BeforeUpdate)]
+    [InlineData(FailurePoint.DuringUpdate)]
     public void Failed_updates_never_retry_a_partially_consumed_rollout(FailurePoint point)
     {
         using var fixture = new RolloutFixture(batchSize: 2);
         fixture.Store(2);
         var initialActor = fixture.Actor.GetParameters().ToArray();
         var initialCritic = fixture.Critic.GetParameters().ToArray();
-        if (point == FailurePoint.BeforeCriticUpdate) fixture.Critic.Failure = ForwardFailure.Prediction;
+        if (point == FailurePoint.BeforeUpdate) fixture.Critic.Failure = ForwardFailure.Prediction;
         else fixture.Actor.Failure = ForwardFailure.Training;
         Assert.Throws<ForwardProbeException>(() => fixture.Agent.Train());
         Assert.Equal(initialActor, fixture.Actor.GetParameters().ToArray());
-        Assert.Equal(point == FailurePoint.BeforeCriticUpdate,
-            initialCritic.SequenceEqual(fixture.Critic.GetParameters().ToArray()));
+        // Actor and critic learn in one step, so a failure in either leaves both as they were.
+        Assert.Equal(initialCritic, fixture.Critic.GetParameters().ToArray());
         fixture.Actor.Failure = ForwardFailure.None;
         fixture.Critic.Failure = ForwardFailure.None;
         var afterFailure = fixture.Agent.GetParameters().ToArray();
@@ -258,8 +297,11 @@ public sealed class FinancialA2CRolloutContractTests
         public FinancialA2CAgent<double> Agent { get; }
         public RecordingDenseLayer Actor { get; } = new(3);
         public RecordingDenseLayer Critic { get; } = new(1);
-        public RolloutFixture(int batchSize, int warmup = 0, int capacity = 100)
+        // The recording layer reads its input on the host. A compiled step refuses such a trace and runs the forward again.
+        private readonly AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions _outer = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        public RolloutFixture(int batchSize, int warmup = 0, int capacity = 100, bool compile = false)
         {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(new() { EnableCompilation = compile });
             var options = Options(A2C, 4, 3, seed: 14);
             options.BatchSize = batchSize;
             options.WarmupSteps = warmup;
@@ -285,6 +327,10 @@ public sealed class FinancialA2CRolloutContractTests
                 Agent.StoreExperience(state, SampleActionForIndex(Agent, state, i % 3), 1.0 + i, State(4, i + 1), true);
             }
         }
-        public void Dispose() => Agent.Dispose();
+        public void Dispose()
+        {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(_outer);
+            Agent.Dispose();
+        }
     }
 }

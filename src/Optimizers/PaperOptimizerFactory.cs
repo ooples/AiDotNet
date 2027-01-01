@@ -93,6 +93,8 @@ internal static class PaperOptimizerFactory
     /// the paper's rate rescaled to it; 0 keeps the paper's rate.</param>
     /// <param name="layerwiseLearningRateDecayOverride">The paper's layer-wise decay for this model's size, when the paper
     /// states one per size (SAM: 0.8 for ViT-H and ViT-L, 0.6 for ViT-B).</param>
+    /// <param name="paperPeakRate">The peak rate of a paper that states it as a formula of the model's size, which an attribute
+    /// cannot hold. A rate the user sets comes first.</param>
     /// <param name="phase">The training phase whose declaration applies (a paper can state one optimizer for
     /// pre-training and another for fine-tuning, as AlignTTS and AdaSpeech do).</param>
     internal static IGradientBasedOptimizer<T, TInput, TOutput>? CreateFor<T, TInput, TOutput>(
@@ -100,13 +102,13 @@ internal static class PaperOptimizerFactory
         TrainingPhase phase = TrainingPhase.PreTraining, double? learningRateOverride = null,
         double? weightDecayOverride = null, int modelDimensionOverride = 0, int trainingStepsOverride = 0,
         ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0,
-        double? layerwiseLearningRateDecayOverride = null)
+        double? layerwiseLearningRateDecayOverride = null, double? paperPeakRate = null)
     {
         if (model is null) return null;
         var defaults = TrainingDefaultsOf(model);
         // A component's recipe (a GAN's discriminator) is not the one the model's single rate describes.
         var (changedRate, changedDecay) = defaults is null && component.Length == 0 ? ChangedTrainingOptions(model) : (null, null);
-        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? changedRate ?? _flowLearningRate.Value;
+        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? changedRate ?? _flowLearningRate.Value ?? paperPeakRate;
         weightDecayOverride = Valid(weightDecayOverride, nameof(weightDecayOverride), positive: false)
             ?? ConfiguredWeightDecay(defaults) ?? changedDecay;
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
@@ -391,6 +393,7 @@ internal static class PaperOptimizerFactory
         _pendingCautions.Value = cautions;
 
         Func<int, ILearningRateScheduler?>? scheduleForRun = null;
+        Func<int, (double, Func<int, ILearningRateScheduler?>?, ILearningRateScheduler?)>? recipeForBatch = null;
 
         // Typed rather than reflective. Setting a value by name cannot see the flag that governs
         // it, and several optimizers here pair a hyperparameter with an adapt-during-training
@@ -520,6 +523,21 @@ internal static class PaperOptimizerFactory
             double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
             scheduleForRun = ConfigureScheduleAndClipping(
                 options, recipe, scheduleBaseRate, modelDimensionOverride, trainingStepsOverride, learningRateSchedulerOverride);
+            if (scaleLearningRateToBatch && batchSizeOverride <= 0 && learningRateSchedulerOverride is null
+                && recipe.ReferenceBatchSize > 0 && !double.IsNaN(recipe.LearningRate))
+            {
+                int modelDimension = modelDimensionOverride > 0 ? modelDimensionOverride : ModelDimension(options);
+                int statedLength = trainingStepsOverride > 0 ? trainingStepsOverride : StatedRunLength(recipe);
+                bool followsRun = scheduleForRun is not null;
+                recipeForBatch = batch =>
+                {
+                    // The paper's rate is the ceiling: a batch larger than the paper's needs the warmup of Goyal et al.
+                    double rate = recipe.LearningRate * Math.Min(1.0, (double)batch / EffectiveReferenceBatch(recipe));
+                    if (recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return (rate, null, null);
+                    ILearningRateScheduler? Schedule(int length) => ScheduleForRun(recipe, rate, modelDimension, length);
+                    return (rate, followsRun ? Schedule : null, Schedule(statedLength));
+                };
+            }
             return options;
         }
 
@@ -591,7 +609,13 @@ internal static class PaperOptimizerFactory
                 // deviation than using the default; it is an undeclared one.
                 _ => null,
             };
-            if (built is GradientBasedOptimizerBase<T, TInput, TOutput> scheduled) scheduled.ScheduleForRun = scheduleForRun;
+            if (built is GradientBasedOptimizerBase<T, TInput, TOutput> scheduled)
+            {
+                scheduled.ScheduleForRun = scheduleForRun;
+                scheduled.RecipeForBatch = recipeForBatch;
+                if (recipeForBatch is not null)
+                    scheduled.RecipeReferenceBatch = EffectiveReferenceBatch(recipe);
+            }
             return built;
         }
         finally

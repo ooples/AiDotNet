@@ -392,7 +392,7 @@ public sealed class AnthropicController : ControllerBase
     {
         Response.StatusCode = StatusCodes.Status200OK;
         Response.ContentType = "text/event-stream";
-        Response.Headers["Cache-Control"] = "no-cache";
+        Response.Headers["Cache-Control"] = "no-cache, no-transform";
         Response.Headers["X-Accel-Buffering"] = "no";
     }
 

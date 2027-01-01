@@ -175,19 +175,70 @@ internal sealed class AutoformerNetwork<T>
         return Drop(sum, training, random);
     }
 
+    private sealed record CachedMovingAverage(int Length, int Kernel, Tensor<T> Value);
+    private sealed record CachedIntTensor(int Length, Tensor<int> Value);
+
+    private CachedMovingAverage? _movingAverageCache;
+    private CachedIntTensor? _diagonalsCache;
+    private CachedIntTensor? _circulantCache;
+
+    private Tensor<T> GetMovingAverageMatrix(int length, int k)
+    {
+        var cached = _movingAverageCache;
+        if (cached is not null && cached.Length == length && cached.Kernel == k)
+            return cached.Value;
+
+        int half = (k - 1) / 2;
+        var weights = new double[length * length];
+        double w = 1.0 / k;
+        for (int t = 0; t < length; t++)
+        {
+            int row = t * length;
+            for (int j = t - half; j <= t + half; j++)
+            {
+                int source = Math.Min(Math.Max(j, 0), length - 1);
+                weights[row + source] += w;
+            }
+        }
+        var tensor = new Tensor<double>(weights, new[] { 1, length, length }).Cast<T>();
+        _movingAverageCache = new CachedMovingAverage(length, k, tensor);
+        return tensor;
+    }
+
+    private Tensor<int> GetDiagonalsIndex(int length)
+    {
+        var cached = _diagonalsCache;
+        if (cached is not null && cached.Length == length)
+            return cached.Value;
+
+        var diagonals = new int[length * length];
+        for (int tau = 0; tau < length; tau++)
+            for (int t = 0; t < length; t++) diagonals[tau * length + t] = ((t + tau) % length) * length + t;
+        var tensor = new Tensor<int>(new[] { length * length }, new Vector<int>(diagonals));
+        _diagonalsCache = new CachedIntTensor(length, tensor);
+        return tensor;
+    }
+
+    private Tensor<int> GetCirculantIndex(int length)
+    {
+        var cached = _circulantCache;
+        if (cached is not null && cached.Length == length)
+            return cached.Value;
+
+        var circulant = new int[length * length];
+        for (int t = 0; t < length; t++)
+            for (int c = 0; c < length; c++) circulant[t * length + c] = ((c - t) % length + length) % length;
+        var tensor = new Tensor<int>(new[] { length * length }, new Vector<int>(circulant));
+        _circulantCache = new CachedIntTensor(length, tensor);
+        return tensor;
+    }
+
     // series_decomp: the trend is the moving average with the ends replicated (kernel−1)/2 times; the seasonal part is
     // the rest. The average is one constant [L, L] matrix (replicated ends folded into the first and last columns).
     private (Tensor<T> Seasonal, Tensor<T> Trend) Decompose(Tensor<T> x)
     {
-        int batch = x.Shape[0], length = x.Shape[1], k = Configuration.MovingAverage, half = (k - 1) / 2;
-        var average = new Tensor<T>(new[] { 1, length, length });
-        var weight = NumOps.FromDouble(1.0 / k);
-        for (int t = 0; t < length; t++)
-            for (int j = t - half; j <= t + half; j++)
-            {
-                int source = Math.Min(Math.Max(j, 0), length - 1);
-                average[0, t, source] = NumOps.Add(average[0, t, source], weight);
-            }
+        int batch = x.Shape[0], length = x.Shape[1], k = Configuration.MovingAverage;
+        var average = GetMovingAverageMatrix(length, k);
         var trend = _engine.BatchMatMul(_engine.TensorTile(average, new[] { batch, 1, 1 }), x);
         return (_engine.TensorSubtract(x, trend), trend);
     }
@@ -222,11 +273,8 @@ internal sealed class AutoformerNetwork<T>
 
         // The mean autocorrelation of every lag: R̄(τ) = Σ_t Σ_c q[(t+τ) mod L, c]·k[t, c] / D.
         var products = _engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 }));                    // [B, L, L]
-        var diagonals = new int[length * length];
-        for (int tau = 0; tau < length; tau++)
-            for (int t = 0; t < length; t++) diagonals[tau * length + t] = ((t + tau) % length) * length + t;
         var picked = _engine.TensorGather(_engine.Reshape(products, new[] { batch, length * length }),
-            new Tensor<int>(new[] { length * length }, new Vector<int>(diagonals)), axis: 1);
+            GetDiagonalsIndex(length), axis: 1);
         var mean = _engine.TensorMultiplyScalar(
             _engine.ReduceSum(_engine.Reshape(picked, new[] { batch, length, length }), new[] { 2 }, keepDims: false),
             NumOps.FromDouble(1.0 / d));                                                                       // [B, L]
@@ -277,11 +325,8 @@ internal sealed class AutoformerNetwork<T>
     private Tensor<T> RollByLagWeights(Tensor<T> lagWeights, Tensor<T> v)
     {
         int batch = v.Shape[0], length = v.Shape[1];
-        var circulant = new int[length * length];
-        for (int t = 0; t < length; t++)
-            for (int c = 0; c < length; c++) circulant[t * length + c] = ((c - t) % length + length) % length;
         var operators = _engine.Reshape(_engine.TensorGather(lagWeights,
-            new Tensor<int>(new[] { length * length }, new Vector<int>(circulant)), axis: 1), new[] { batch, length, length });
+            GetCirculantIndex(length), axis: 1), new[] { batch, length, length });
         return _engine.BatchMatMul(operators, v);                                                             // [B, L, D]
     }
 

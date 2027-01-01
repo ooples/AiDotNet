@@ -61,7 +61,8 @@ namespace AiDotNet.Video.Enhancement;
     "https://arxiv.org/abs/2401.06312",
     Year = 2024,
     Authors = "Xingyu Zhou, Leheng Zhang, Xiaorui Zhao, Keze Wang, Leida Li, Shuhang Gu")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 2e-4, ReferenceBatchSize = 24,
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 2e-4, ReferenceBatchSize = 24, Beta1 = 0.9, Beta2 = 0.99,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, TrainingSteps = 600000, MinLearningRate = 1e-7,
                 Phase = TrainingPhase.PreTraining,
                 Source = "Zhou et al. 2024, Sec. 4.1: Adam at a batch size of 24, following the "
                         + "settings of BasicVSR++ for 600K iterations with an initial learning rate of "
@@ -70,7 +71,7 @@ namespace AiDotNet.Video.Enhancement;
                 Phase = TrainingPhase.FineTuning,
                 Source = "Zhou et al. 2024, Sec. 4.1: a further 300K iterations on REDS from the "
                         + "well-trained model, at an initial learning rate of 1e-4.")]
-public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
+public partial class MIAVSR<T> : VideoSuperResolutionBase<T>, AiDotNet.Inference.IResolvesInferenceBranches
 {
     #region Fields
 
@@ -139,14 +140,9 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         _random = (_options.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _useNativeMode = true;
         _flowEstimator = flowEstimator;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
+            ?? throw new InvalidOperationException("MIA-VSR requires its Adam training recipe.");
         // Every training path steps this optimizer, including the base trainer's chunked accumulation.
         SetBaseTrainOptimizer(_optimizer);
         ScaleFactor = _options.ScaleFactor;
@@ -222,7 +218,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         return term;
     }
 
-    private bool _lazyShapesProbed;
+    // Recursive parameter reads during a probe must not start a second probe.
     private bool _lazyShapesProbing;
 
     /// <inheritdoc />
@@ -234,7 +230,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     protected override void ResolveLazyLayerShapes()
     {
         if (IsOnnxMode || _network is null) return;
-        if (_lazyShapesProbed || _lazyShapesProbing) return;
+        if (LayerShapesResolved || _lazyShapesProbing) return;
         _lazyShapesProbing = true;
 
         int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
@@ -243,9 +239,8 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         if (wasTraining) SetTrainingMode(false);
         try
         {
-            _ = ForwardNative(new Tensor<T>(new[] { 1, 2, channels, side, side }), training: false);
-            // Only a probe that completed has resolved the shapes; a failed one is retried next time.
-            _lazyShapesProbed = true;
+            using var clip = new Tensor<T>(new[] { 1, 2, channels, side, side });
+            using var output = ForwardNative(clip, training: false);
         }
         finally
         {
@@ -278,6 +273,13 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         _pendingMaskLoss = maskTerm is not null && flowTerm is not null
             ? Engine.TensorAdd(maskTerm, flowTerm)
             : maskTerm ?? flowTerm;
+
+        // A completed clip already ran every propagation branch. The first frame in
+        // each direction always uses dense attention and the feed-forward block.
+        // The second also exercises SPyNet and the mask head. A rank-four image,
+        // or a single-frame clip, cannot resolve those temporal paths.
+        if (input.Rank == 5 && input.Shape[0] > 0 && input.Shape[1] >= 2)
+            MarkLayerShapesResolved();
 
         return result;
     }

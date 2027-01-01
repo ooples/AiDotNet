@@ -124,6 +124,22 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     public override Tensor<T> Denoise(Tensor<T> noisyFrames)
     {
         ThrowIfDisposed();
+        if (noisyFrames.Rank == 5)
+        {
+            int batch = noisyFrames.Shape[0];
+            int t = noisyFrames.Shape[1], c = noisyFrames.Shape[2], h = noisyFrames.Shape[3], w = noisyFrames.Shape[4];
+            var clips = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var clip = Engine.Reshape(
+                    Engine.TensorSlice(noisyFrames, new[] { b, 0, 0, 0, 0 }, new[] { 1, t, c, h, w }),
+                    new[] { t, c, h, w });
+                var clipOut = PostprocessOutput(IsOnnxMode ? RunOnnxInference(PreprocessFrames(clip)) : Forward(PreprocessFrames(clip)));
+                clips[b] = Engine.Reshape(clipOut, new[] { 1, clipOut.Shape[0], clipOut.Shape[1], clipOut.Shape[2], clipOut.Shape[3] });
+            }
+            return Engine.TensorConcatenate(clips, 0);
+        }
+
         var preprocessed = PreprocessFrames(noisyFrames);
         var output = IsOnnxMode ? RunOnnxInference(preprocessed) : Forward(preprocessed);
         return PostprocessOutput(output);
@@ -142,11 +158,16 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultBSVDLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures,
-                numUNetStages: _options.NumUNetStages,
-                shiftedChannelRatio: _options.ShiftedChannelRatio));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(Math.Max(8, _options.BufferDim) + Math.Max(1, _options.NumLevels) * 2, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultBSVDLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features,
+                    numUNetStages: _options.NumUNetStages,
+                    shiftedChannelRatio: _options.ShiftedChannelRatio),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumRecurrentBlocks)));
         }
     }
 
@@ -168,7 +189,7 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var preprocessed = PreprocessFrames(input);
+        var preprocessed = PreprocessFrames(FlattenClipBatchIfRank5(input));
         var modelOutput = ForwardPreprocessedForTraining(preprocessed);
 
         // Keep the public output contract during tape-based training as well

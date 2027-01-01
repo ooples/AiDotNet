@@ -91,8 +91,8 @@ public abstract class AudioClassifierBase<T> : AudioNeuralNetworkBase<T>,
     /// <c>[frames, mels]</c>, <c>[batch, frames, mels]</c> or <c>[batch, 1, frames, mels]</c>.</item>
     /// <item>Any other <c>[batch, samples]</c> or <c>[batch, 1, samples]</c> of at least one analysis window is a batch of
     /// recordings. Each is preprocessed on its own, as a lone recording is, giving <c>[batch, frames, mels]</c>.</item>
-    /// <item>A rank-1 input too short to be a recording is a flattened spectrogram if the architecture declares exactly
-    /// that input size and it holds whole frames.</item>
+    /// <item><c>[values]</c> or <c>[batch, values]</c> too short to be recordings are flattened spectrograms if the
+    /// architecture declares exactly that input size and it holds whole frames.</item>
     /// <item>Everything else is refused.</item>
     /// </list>
     /// Converting twice changes nothing, since the result ends in the mel axis.
@@ -104,10 +104,11 @@ public abstract class AudioClassifierBase<T> : AudioNeuralNetworkBase<T>,
         if (input is null) throw new ArgumentNullException(nameof(input));
 
         int rank = input.Rank, last = rank == 0 ? 0 : input.Shape[rank - 1];
+        bool flattened = last > 0 && last % bands == 0 && Architecture.InputSize == last;
         if (rank == 1)
         {
             if (last >= ShortestRecording) return PreprocessAudio(input);
-            if (last > 0 && last % bands == 0 && Architecture.InputSize == last)
+            if (flattened)
                 return Engine.Reshape(input, new[] { last / bands, bands });
         }
         else if (rank is 2 or 3 or 4 && IsSpectrogramWidth(last) && (rank < 4 || input.Shape[1] == 1))
@@ -121,6 +122,10 @@ public abstract class AudioClassifierBase<T> : AudioNeuralNetworkBase<T>,
             for (int r = 0; r < recordings; r++)
                 spectrograms[r] = PreprocessAudio(SliceBatchAudioRow(input, r, recordings, last));
             return Engine.TensorStack(spectrograms, 0);
+        }
+        else if (rank == 2 && flattened && input.Shape[0] > 0)
+        {
+            return Engine.Reshape(input, new[] { input.Shape[0], last / bands, bands });
         }
 
         throw new ArgumentException(
