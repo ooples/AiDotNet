@@ -1,6 +1,8 @@
 using AiDotNet.Attributes;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.VisionLanguage.Encoders;
+using AiDotNet.VisionLanguage.Generative;
 
 namespace AiDotNet.VisionLanguage.Document;
 
@@ -26,8 +28,13 @@ namespace AiDotNet.VisionLanguage.Document;
 /// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumDecoderLayers"/> describe the Qwen decoder.
 /// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxSequenceLength"/> bounds the full prompt plus answer.
 /// </para>
+/// <para>
+/// The settings of <see cref="DocumentVLMOptions"/> do not apply: GOT-OCR2 never uses another OCR step, it reads any number of
+/// pages that fits in the context, and <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxGenerationLength"/>
+/// bounds the answer.
+/// </para>
 /// </remarks>
-public class GOTOCR2Options : DocumentVLMOptions
+public class GOTOCR2Options : GenerativeVLMOptions
 {
     /// <summary>Copies every option from <paramref name="other"/>.</summary>
     public GOTOCR2Options(GOTOCR2Options other)
@@ -52,9 +59,6 @@ public class GOTOCR2Options : DocumentVLMOptions
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        IsOcrFree = other.IsOcrFree;
-        MaxPages = other.MaxPages;
-        MaxOutputTokens = other.MaxOutputTokens;
         PatchSize = other.PatchSize;
         VisionMlpDim = other.VisionMlpDim;
         WindowSize = other.WindowSize;
@@ -84,6 +88,8 @@ public class GOTOCR2Options : DocumentVLMOptions
         MaxSequenceLength = 32768;
         MaxGenerationLength = 4096;
         DropoutRate = 0;
+        // The image tokens fill slots of the prompt; the decoder has no cross-attention.
+        ArchitectureType = GenerativeArchitectureType.CausalMultimodal;
     }
 
     /// <summary>ViTDet patch size, also the encoder's stride. Defaults to 16.</summary>
@@ -179,12 +185,7 @@ public class GOTOCR2Options : DocumentVLMOptions
             throw new ArgumentException("ImageStd needs three finite, positive values.", nameof(ImageStd));
         if (SystemPrompt is null)
             throw new ArgumentException("SystemPrompt must not be null; use an empty text for no system message.", nameof(SystemPrompt));
-        var defaults = new DocumentVLMOptions();
-        if (MaxOutputTokens != defaults.MaxOutputTokens)
-            throw new ArgumentException($"MaxOutputTokens is not used by GOT-OCR2: set {nameof(MaxGenerationLength)}.", nameof(MaxOutputTokens));
-        if (MaxPages != defaults.MaxPages)
-            throw new ArgumentException("MaxPages is not used by GOT-OCR2: ReadPages takes any number that fits in MaxSequenceLength.", nameof(MaxPages));
-        if (IsOcrFree != defaults.IsOcrFree || ArchitectureType != defaults.ArchitectureType)
-            throw new ArgumentException("GOT-OCR2 always reads the image itself, without another OCR step, and its architecture type is fixed.", nameof(IsOcrFree));
+        if (ArchitectureType != GenerativeArchitectureType.CausalMultimodal)
+            throw new ArgumentException("GOT-OCR2 is a causal multimodal model; its architecture type is fixed.", nameof(ArchitectureType));
     }
 }
