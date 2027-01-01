@@ -9927,6 +9927,15 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             (child as LayerBase<T>)?.SetAllParametersFrozen(frozen);
     }
 
+    /// <summary>Refuses a replacement for a projection whose known sizes do not fit. An unknown size (-1) is left to its first input.</summary>
+    private protected static void RequireWidths(LayerBase<T> replacement, int inputs, int outputs)
+    {
+        int[] reads = replacement.GetInputShape(), gives = replacement.GetOutputShape();
+        int read = reads.Length > 0 ? reads[reads.Length - 1] : -1, given = gives.Length > 0 ? gives[gives.Length - 1] : -1;
+        if ((read > 0 && read != inputs) || (given > 0 && given != outputs))
+            throw new ArgumentException($"The replacement maps {read} values to {given}, and this projection maps {inputs} to {outputs}.", nameof(replacement));
+    }
+
     /// <summary>
     /// Writes everything needed to rebuild <paramref name="layer"/>, a replaceable layer inside this one, under
     /// <paramref name="prefix"/>: its type, its shapes and its own metadata.
@@ -10006,6 +10015,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
         _registeredSubLayers.Add(subLayer);
         if (_frozenInsideToRestore is not null) RestoreFrozenChild(_registeredSubLayers.Count - 1, subLayer);
+        // A frozen layer may create a child in its first forward, after the freezing went through its children.
+        if (OwnParametersFrozen && subLayer is LayerBase<T> created) LoRA.LoRAAdapterSlots.FreezeAllButAdapters(created);
 
         // A lazy composite can create children during its first Forward, after its parent network
         // already enabled streaming. Inherit the allocation mode immediately; otherwise the child

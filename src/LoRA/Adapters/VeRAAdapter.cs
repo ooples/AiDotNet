@@ -96,10 +96,15 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
             }
 
             var matrix = new Tensor<double>(isB ? [rank, size] : [size, rank], new Vector<double>(values)).Cast<T>();
+            // Drawn by the first forward, which may be inside a training step that frees what it created.
+            TensorScope.Detach(matrix);
             _projections[key] = new WeakReference<Tensor<T>>(matrix);
             return matrix;
         }
     }
+
+    /// <summary>The seed this adapter's frozen matrices come from.</summary>
+    internal int ProjectionSeed => _projectionSeed;
 
     /// <summary>Redraws this adapter's frozen matrices from the seed it was saved with.</summary>
     internal void UseProjectionSeed(int seed)

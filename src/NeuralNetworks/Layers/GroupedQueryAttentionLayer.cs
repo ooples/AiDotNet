@@ -1243,6 +1243,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         if (replacement is null) throw new ArgumentNullException(nameof(replacement));
         EnsureWeightsMaterialized();
         var (inputs, outputs, bias) = ProjectionShape(projection);
+        RequireWidths(replacement, inputs, outputs);
 
         if (Installed(projection) is { } previous) UnregisterSubLayer(previous);
 

@@ -372,6 +372,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        // Before anything is frozen or wrapped, so that a refused configuration leaves the model as it was.
+        if (loraTargetProbe?.TargetModules is { } targetModules
+            && !neuralNetForLoRA.Layers.Any(layer => LoRA.LoRAAdapterSlots.In(layer).Any(slot => targetModules.Contains(slot.Module))
+                && (layer is not NeuralNetworks.Layers.LayerBase<T> known || TryDeclareShapeSafely(known))))
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ConfigureLoRA)} found none of the target modules ({string.Join(", ", targetModules)}) in " +
+                $"{neuralNetForLoRA.GetType().Name}, so nothing would be trained.");
+        }
+
+        if (loraTargetProbe is not null)
+            foreach (var layer in neuralNetForLoRA.Layers) loraTargetProbe.RequireSameDropout(layer);
+
         int adaptedCount = 0;
         int skippedLazyCount = 0;
         neuralNetForLoRA.WithAdapterSeeds(generation: 0, () =>
@@ -418,13 +431,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
         });
-
-        if (adaptedCount == 0 && loraTargetProbe?.TargetModules is { } targetModules)
-        {
-            throw new InvalidOperationException(
-                $"{nameof(ConfigureLoRA)} found none of the target modules ({string.Join(", ", targetModules)}) in " +
-                $"{neuralNetForLoRA.GetType().Name}, so nothing would be trained.");
-        }
 
         if (skippedLazyCount > 0)
         {

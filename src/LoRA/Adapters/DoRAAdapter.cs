@@ -345,7 +345,7 @@ public partial class DoRAAdapter<T> : LoRAAdapterBase<T>
         // Dropout is for the adapter's share only: the base weights read the whole input (PEFT does the same).
         if (DropsInput) output = Engine.TensorAdd(output, Engine.TensorMatMul(Engine.TensorSubtract(rows, read), weights));
         if (bias is not null) output = Engine.TensorAdd(output, Engine.Reshape(bias, [1, outputSize]));
-        if (input.Shape.Length < 3) return output;
+        if (input.Shape.Length == 2) return output;
         int[] shape = input.Shape.ToArray();
         shape[shape.Length - 1] = outputSize;
         return Engine.Reshape(output, shape);

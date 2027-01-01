@@ -457,8 +457,24 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// of it. A projection that already has an adapter keeps it. Attention of another kind inside a block has no such
     /// projections and gets no adapter.
     /// </summary>
+    /// <summary>
+    /// Refuses <paramref name="layer"/> when a projection this configuration adapts already has an adapter with another
+    /// <see cref="Dropout"/>: that adapter stays, so it would train with a rate nobody asked for.
+    /// </summary>
+    internal void RequireSameDropout(ILayer<T> layer)
+    {
+        foreach (var slot in LoRAAdapterSlots.In(layer))
+        {
+            if (_targetModules is not null && !_targetModules.Contains(slot.Module)) continue;
+            if (slot.Get() is LoRAAdapterBase<T> existing && existing.Dropout != _dropout)
+                throw new InvalidOperationException(FormattableString.Invariant(
+                    $"'{slot.Module}' already has an adapter with dropout {existing.Dropout}, and this configuration asks for {_dropout}. Merge it first or use the same rate."));
+        }
+    }
+
     private void AdaptProjections(LayerBase<T> layer)
     {
+        RequireSameDropout(layer);
         if (FreezeBaseLayer) LoRAAdapterSlots.FreezeAllButAdapters(layer);
 
         foreach (var slot in LoRAAdapterSlots.In(layer))
