@@ -146,7 +146,9 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
         if (_includeEnergy && numFrames > 0)
         {
             double dbToLn = Math.Log(10.0) / 10.0;
-            if (typeof(T) == typeof(float))
+            bool canUseHostFastPath = !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
+            if (canUseHostFastPath && typeof(T) == typeof(float))
             {
                 var mSpan = ((Tensor<float>)(object)melSpec).Data.Span;
                 var oSpan = ((Tensor<float>)(object)mfccs).Data.Span;
@@ -161,7 +163,7 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
                     oSpan[f * _numCoefficients] = (float)Math.Log(energy < 1e-10 ? 1e-10 : energy);
                 }
             }
-            else if (typeof(T) == typeof(double))
+            else if (canUseHostFastPath && typeof(T) == typeof(double))
             {
                 var mSpan = ((Tensor<double>)(object)melSpec).Data.Span;
                 var oSpan = ((Tensor<double>)(object)mfccs).Data.Span;
@@ -275,7 +277,9 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
             return result;
 
         int lastFrame = numFrames - 1;
-        if (typeof(T) == typeof(float))
+        bool canUseHostFastPath = !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
+        if (canUseHostFastPath && typeof(T) == typeof(float))
         {
             var s = ((Tensor<float>)(object)features).Data.Span;
             var d = ((Tensor<float>)(object)result).Data.Span;
@@ -293,7 +297,7 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
             }
             return result;
         }
-        else if (typeof(T) == typeof(double))
+        else if (canUseHostFastPath && typeof(T) == typeof(double))
         {
             var s = ((Tensor<double>)(object)features).Data.Span;
             var d = ((Tensor<double>)(object)result).Data.Span;

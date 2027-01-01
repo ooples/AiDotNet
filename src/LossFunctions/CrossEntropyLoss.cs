@@ -100,7 +100,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
         }
 
         var product = Engine.TensorMultiply(target, LogProbability(predicted));
-        var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(product.Shape.Length);
         var mean = Engine.ReduceMean(product, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
     }
