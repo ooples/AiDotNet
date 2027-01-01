@@ -556,6 +556,12 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
         => RequiredSupervision != TtsSupervision.None;
 
     /// <inheritdoc />
+    // CosyVoice training objectives sample per-step noise/masks from _trainingRandom and capture
+    // per-sample host tensors inside closure objectives; a compile-once fused plan would freeze
+    // step 1's draws and captured targets across subsequent batches.
+    private protected override bool HostPreprocessesTrainingInput => true;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

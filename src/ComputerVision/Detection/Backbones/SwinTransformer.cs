@@ -58,7 +58,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
     /// </summary>
     public SwinTransformer(SwinTransformerOptions? options = null)
         : base(DetectionBackboneArchitecture<T>.Create((options ??= new SwinTransformerOptions()).InChannels, options.Seed),
-              new MeanSquaredErrorLoss<T>())
+              new MeanSquaredErrorLoss<T>(), maxGradNorm: options.MaxGradNorm)
     {
         Options = options;
         _variant = options.Variant;
@@ -73,7 +73,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
         for (int i = 0; i < 4; i++) outputChannels[i] = embedDim * (1 << i);
         OutputChannels = outputChannels;
 
-        _patchEmbed = new PatchEmbeddingBlock<T>(patchSize: 4, embedDim: embedDim);
+        _patchEmbed = new PatchEmbeddingBlock<T>(patchSize: 4, embedDim: embedDim, inChannels: _inChannels);
 
         // Stage i runs its blocks at embedDim * 2^i; stages 2-4 open with the patch merge that doubles the width
         // (Liu et al. 2021, Fig. 3; transformers SwinStage merges at the end of the previous stage, which is the same
@@ -342,10 +342,14 @@ internal class PatchEmbeddingBlock<T>
     private readonly SwinLayerNorm<T> _norm;
     private readonly int _patchSize;
 
-    public PatchEmbeddingBlock(int patchSize, int embedDim)
+    public PatchEmbeddingBlock(int patchSize, int embedDim, int inChannels = 3)
     {
         _patchSize = patchSize;
         _proj = new ConvolutionalLayer<T>(outputDepth: embedDim, kernelSize: patchSize, stride: patchSize, padding: 0);
+        if (inChannels > 0)
+        {
+            _ = _proj.Forward(new Tensor<T>(new[] { 1, inChannels, patchSize, patchSize }));
+        }
         _norm = new SwinLayerNorm<T>(embedDim);
     }
 

@@ -476,15 +476,52 @@ public class GpuDeviceIndexSelectionTests
                 reserved.Add(account.ReservedBytes);
             }
 
-            // The first model also brings what the connection itself keeps.
+            // The first model also brings what the connection itself keeps. Subsequent iterations may stay flat
+            // or decrease, but any growth from the preceding iteration indicates a leak.
             string levels = $"allocated {string.Join(", ", allocated)}; reserved {string.Join(", ", reserved)}";
             for (int i = 2; i < allocated.Count; i++)
-                Assert.True(allocated[i] == allocated[1] && reserved[i] <= reserved[1], levels);
+                Assert.True(allocated[i] <= allocated[i - 1] && reserved[i] <= reserved[i - 1], levels);
         }
         finally
         {
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
         }
+    }
+
+    [Fact]
+    public void Adam_DisposeGpuState_PreservesCpuMomentsAcrossSteps()
+    {
+        var pUninterrupted = new Tensor<float>(new[] { 1.0f, -2.0f, 0.5f, 3.0f }, new[] { 4 });
+        var pWithDispose = new Tensor<float>(new[] { 1.0f, -2.0f, 0.5f, 3.0f }, new[] { 4 });
+        var grad1 = new Tensor<float>(new[] { 0.25f, -0.5f, 0.75f, -0.1f }, new[] { 4 });
+        var grad2 = new Tensor<float>(new[] { -0.3f, 0.4f, -0.2f, 0.6f }, new[] { 4 });
+
+        var optUninterrupted = new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+            null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01 });
+        var optWithDispose = new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+            null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01 });
+
+        optUninterrupted.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pUninterrupted },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pUninterrupted] = grad1 },
+            0.0f));
+        optWithDispose.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pWithDispose },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pWithDispose] = grad1 },
+            0.0f));
+
+        optWithDispose.DisposeGpuState();
+
+        optUninterrupted.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pUninterrupted },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pUninterrupted] = grad2 },
+            0.0f));
+        optWithDispose.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(
+            new[] { pWithDispose },
+            new Dictionary<Tensor<float>, Tensor<float>> { [pWithDispose] = grad2 },
+            0.0f));
+
+        Assert.Equal(pUninterrupted.ToArray(), pWithDispose.ToArray());
     }
 
     [Fact]

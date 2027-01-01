@@ -661,124 +661,97 @@ public partial class GraphTransformerLayer<T> : LayerBase<T>, IGraphConvolutionL
 
     private Tensor<T> MultiHeadAttention(Tensor<T> input, int batchSize, int numNodes)
     {
-        // Rent attention tensors. headOutputs is forward scratch (consumed below); the _last*
-        // fields are manual-backward caches only (the forward uses per-head locals), so rent +
-        // populate them only when an eager Backward will read them (#1668) — leaving nothing for
-        // an arena Reset to alias in inference.
         bool cacheBwd = ShouldCacheForBackward;
-        var headOutputs = TensorAllocator.Rent<T>([batchSize, _numHeads, numNodes, _headDim]);
-        _lastAttentionWeights = cacheBwd ? TensorAllocator.Rent<T>([batchSize, _numHeads, numNodes, numNodes]) : null;
-        _lastQueries = cacheBwd ? TensorAllocator.Rent<T>([batchSize, _numHeads, numNodes, _headDim]) : null;
-        _lastKeys = cacheBwd ? TensorAllocator.Rent<T>([batchSize, _numHeads, numNodes, _headDim]) : null;
-        _lastValues = cacheBwd ? TensorAllocator.Rent<T>([batchSize, _numHeads, numNodes, _headDim]) : null;
 
-        // Attention scale factor: 1/sqrt(d_k). Compute as a scalar Multiply factor
-        // so we can use Engine.TensorMultiplyScalar instead of per-element Divide.
+        // Attention scale factor: 1/sqrt(d_k).
         T invSqrtDk = NumOps.FromDouble(1.0 / Math.Sqrt(_headDim));
         T maskScale = NumOps.FromDouble(1e9);
 
-        // Build the additive adjacency mask once if we'll need it. Encoding is
-        // (adj * 1e9 - 1e9): where adj=1 → 0 (no penalty); where adj=0 → -1e9
-        // (drives softmax weight to ~0). Replaces per-element `if adj==0:
-        // score = -inf` branch + softmax-with-skip logic. Engine.TensorAdd
-        // handles [1, N, N] → [B, N, N] broadcast for 2D adjacency.
+        // Build the additive adjacency mask once if we'll need it: [B_or_1, 1, N, N].
         Tensor<T>? additiveMask = null;
         if (_useStructuralEncoding && _adjacencyMatrix != null)
         {
-            var adj3D = _adjacencyMatrix.Shape.Length == 2
-                ? Engine.Reshape(_adjacencyMatrix, [1, numNodes, numNodes])
-                : _adjacencyMatrix;
-            var adjScaled = Engine.TensorMultiplyScalar(adj3D, maskScale);
+            int maskBatch = _adjacencyMatrix.Shape.Length == 2 ? 1 : _adjacencyMatrix.Shape[0];
+            var adj4D = Engine.Reshape(_adjacencyMatrix, [maskBatch, 1, numNodes, numNodes]);
+            var adjScaled = Engine.TensorMultiplyScalar(adj4D, maskScale);
             additiveMask = Engine.TensorAddScalar(adjScaled, NumOps.Negate(maskScale));
         }
 
-        var perHeadOutputs = new Tensor<T>[_numHeads];
-        var perHeadQueries = new Tensor<T>[_numHeads];
-        var perHeadKeys = new Tensor<T>[_numHeads];
-        var perHeadValues = new Tensor<T>[_numHeads];
-        var perHeadWeights = new Tensor<T>[_numHeads];
+        // Fuse Q, K, V projections across all heads: [B*N, in] @ [in, H*D] -> [B, H, N, D].
+        int totalHeadDim = _numHeads * _headDim;
+        var flatInput = Engine.Reshape(input, [batchSize * numNodes, _inputFeatures]);
 
-        for (int h = 0; h < _numHeads; h++)
+        var qW = _numHeads == 1
+            ? Engine.Reshape(_queryWeights, [_inputFeatures, _headDim])
+            : Engine.Reshape(Engine.TensorPermute(_queryWeights, [1, 0, 2]), [_inputFeatures, totalHeadDim]);
+        var kW = _numHeads == 1
+            ? Engine.Reshape(_keyWeights, [_inputFeatures, _headDim])
+            : Engine.Reshape(Engine.TensorPermute(_keyWeights, [1, 0, 2]), [_inputFeatures, totalHeadDim]);
+        var vW = _numHeads == 1
+            ? Engine.Reshape(_valueWeights, [_inputFeatures, _headDim])
+            : Engine.Reshape(Engine.TensorPermute(_valueWeights, [1, 0, 2]), [_inputFeatures, totalHeadDim]);
+
+        var qProj = Engine.Reshape(Engine.TensorMatMul(flatInput, qW), [batchSize, numNodes, _numHeads, _headDim]);
+        var kProj = Engine.Reshape(Engine.TensorMatMul(flatInput, kW), [batchSize, numNodes, _numHeads, _headDim]);
+        var vProj = Engine.Reshape(Engine.TensorMatMul(flatInput, vW), [batchSize, numNodes, _numHeads, _headDim]);
+
+        var queries = _numHeads == 1
+            ? Engine.Reshape(qProj, [batchSize, 1, numNodes, _headDim])
+            : Engine.TensorPermute(qProj, [0, 2, 1, 3]); // [B, H, N, D]
+        var keys = _numHeads == 1
+            ? Engine.Reshape(kProj, [batchSize, 1, numNodes, _headDim])
+            : Engine.TensorPermute(kProj, [0, 2, 1, 3]);
+        var values = _numHeads == 1
+            ? Engine.Reshape(vProj, [batchSize, 1, numNodes, _headDim])
+            : Engine.TensorPermute(vProj, [0, 2, 1, 3]);
+
+        // Batched 4D attention scores: [B, H, N, D] @ [B, H, D, N] -> [B, H, N, N].
+        var keysT = Engine.TensorPermute(keys, [0, 1, 3, 2]);
+        var scores = Engine.TensorMultiplyScalar(Engine.TensorMatMul(queries, keysT), invSqrtDk);
+
+        if (_useStructuralEncoding && _structuralBias != null)
         {
-            // Compute Q, K, V for this head using batched matmul
-            var qWeightSlice = ExtractHeadWeights(_queryWeights, h);
-            var kWeightSlice = ExtractHeadWeights(_keyWeights, h);
-            var vWeightSlice = ExtractHeadWeights(_valueWeights, h);
-
-            var queries = BatchedMatMul3Dx2D(input, qWeightSlice, batchSize, numNodes, _inputFeatures, _headDim);
-            var keys = BatchedMatMul3Dx2D(input, kWeightSlice, batchSize, numNodes, _inputFeatures, _headDim);
-            var values = BatchedMatMul3Dx2D(input, vWeightSlice, batchSize, numNodes, _inputFeatures, _headDim);
-
-            // Compute attention scores: Q @ K^T / sqrt(d_k). Replaces the per-
-            // (b, i, j, d) scalar-NumOps inner quad-loop with one batched matmul
-            // and a vectorized scalar multiply.
-            //   queries: [B, N, D],  K^T: [B, D, N]  →  scores: [B, N, N]
-            var keysT = Engine.TensorPermute(keys, [0, 2, 1]);
-            var scores = Engine.TensorMatMul(queries, keysT);
-            scores = Engine.TensorMultiplyScalar(scores, invSqrtDk);
-
-            // Add structural bias for this head: slice [numHeads, N, N] → [1, N, N],
-            // broadcast-add over the batch dim. The previous code added per-element
-            // inside the inner loop.
-            if (_useStructuralEncoding && _structuralBias != null)
-            {
-                var biasH = Engine.TensorSlice(_structuralBias, [h, 0, 0], [1, numNodes, numNodes]);
-                scores = Engine.TensorAdd(scores, biasH);
-            }
-
-            // Apply adjacency mask via additive penalty (precomputed above).
-            if (additiveMask != null)
-            {
-                scores = Engine.TensorAdd(scores, additiveMask);
-            }
-
-            // Softmax over the last axis (j-dimension) — fused mean/exp/normalize.
-            var attnWeights = Engine.Softmax(scores);
-
-            // attn @ V: [B, N, N] @ [B, N, D] → [B, N, D]. Replaces the per-
-            // (b, i, d, j) scalar accumulation loop with one batched matmul.
-            var headOut = Engine.TensorMatMul(attnWeights, values);
-
-            // Keep each head's Q/K/V/attn/output; they are stacked into the 4D tensors at slot h below.
-            perHeadOutputs[h] = headOut;
-            perHeadQueries[h] = queries;
-            perHeadKeys[h] = keys;
-            perHeadValues[h] = values;
-            perHeadWeights[h] = attnWeights;
+            var bias4D = Engine.Reshape(_structuralBias, [1, _numHeads, numNodes, numNodes]);
+            scores = Engine.TensorAdd(scores, bias4D);
         }
 
-        // Concatenate heads: [batch, numNodes, numHeads * headDim], head-major within each node. This
-        // stays on the tape so the output projection's gradient reaches every head's Q/K/V weights.
-        var concatenated = Engine.TensorConcatenate(perHeadOutputs, 2);
-
-        // Stack the heads into [B, H, ...] for the backward-only caches (plain copies, off the tape).
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        if (additiveMask != null)
         {
-            var stackedOutputs = Tensor<T>.Stack(perHeadOutputs, 1);
-            stackedOutputs.CopyTo(headOutputs.AsWritableSpan());
-
-            // #1668: Q/K/V/attn-weight caches are backward-only; skip them when no eager Backward will
-            // read them. The combined null-check both expresses that (the fields are null in inference)
-            // and narrows them to non-null for the compiler.
-            if (_lastQueries != null && _lastKeys != null && _lastValues != null && _lastAttentionWeights != null)
-            {
-                Tensor<T>.Stack(perHeadQueries, 1).CopyTo(_lastQueries.AsWritableSpan());
-                Tensor<T>.Stack(perHeadKeys, 1).CopyTo(_lastKeys.AsWritableSpan());
-                Tensor<T>.Stack(perHeadValues, 1).CopyTo(_lastValues.AsWritableSpan());
-                Tensor<T>.Stack(perHeadWeights, 1).CopyTo(_lastAttentionWeights.AsWritableSpan());
-            }
+            scores = Engine.TensorAdd(scores, additiveMask);
         }
 
-        _lastHeadOutputs = cacheBwd ? headOutputs : null;
+        var attnWeights = Engine.Softmax(scores);
+        var headOutputs = Engine.TensorMatMul(attnWeights, values); // [B, H, N, D]
 
-        _lastConcatenated = cacheBwd ? concatenated : null;
+        // Concatenate heads: [B, H, N, D] -> [B, N, H*D].
+        var concatenated = _numHeads == 1
+            ? Engine.Reshape(headOutputs, [batchSize, numNodes, totalHeadDim])
+            : Engine.Reshape(Engine.TensorPermute(headOutputs, [0, 2, 1, 3]), [batchSize, numNodes, totalHeadDim]);
+
+        if (cacheBwd)
+        {
+            _lastQueries = queries;
+            _lastKeys = keys;
+            _lastValues = values;
+            _lastAttentionWeights = attnWeights;
+            _lastHeadOutputs = headOutputs;
+            _lastConcatenated = concatenated;
+        }
+        else
+        {
+            _lastQueries = null;
+            _lastKeys = null;
+            _lastValues = null;
+            _lastAttentionWeights = null;
+            _lastHeadOutputs = null;
+            _lastConcatenated = null;
+        }
 
         // Project concatenated output: [batch, numNodes, numHeads*headDim] @ [numHeads*headDim, outputFeatures]
-        var output = BatchedMatMul3Dx2D(concatenated, _outputWeights, batchSize, numNodes, _numHeads * _headDim, _outputFeatures);
+        var output = BatchedMatMul3Dx2D(concatenated, _outputWeights, batchSize, numNodes, totalHeadDim, _outputFeatures);
 
-        // Add bias
-        var biasBroadcast = BroadcastBias(_outputBias, batchSize, numNodes);
-        output = Engine.TensorAdd(output, biasBroadcast);
+        // Add bias via broadcast (avoids allocating [B, N, F] tiled tensor)
+        output = Engine.TensorAdd(output, Engine.Reshape(_outputBias, [1, 1, _outputFeatures]));
 
         _lastAttnOutput = cacheBwd ? output : null;
         return output;
@@ -815,9 +788,8 @@ public partial class GraphTransformerLayer<T> : LayerBase<T>, IGraphConvolutionL
         // First layer: [batch, numNodes, outputFeatures] @ [outputFeatures, ffnHiddenDim]
         var hidden = BatchedMatMul3Dx2D(input, _ffnWeights1, batchSize, numNodes, _outputFeatures, _ffnHiddenDim);
 
-        // Add bias1
-        var bias1Broadcast = BroadcastBias(_ffnBias1, batchSize, numNodes);
-        hidden = Engine.TensorAdd(hidden, bias1Broadcast);
+        // Add bias1 via broadcast
+        hidden = Engine.TensorAdd(hidden, Engine.Reshape(_ffnBias1, [1, 1, _ffnHiddenDim]));
 
         // Apply FFN activation (configurable: GELU by default, but user can choose any activation)
         hidden = ApplyFFNActivation(hidden);
@@ -826,9 +798,8 @@ public partial class GraphTransformerLayer<T> : LayerBase<T>, IGraphConvolutionL
         // Second layer: [batch, numNodes, ffnHiddenDim] @ [ffnHiddenDim, outputFeatures]
         var output = BatchedMatMul3Dx2D(hidden, _ffnWeights2, batchSize, numNodes, _ffnHiddenDim, _outputFeatures);
 
-        // Add bias2
-        var bias2Broadcast = BroadcastBias(_ffnBias2, batchSize, numNodes);
-        output = Engine.TensorAdd(output, bias2Broadcast);
+        // Add bias2 via broadcast
+        output = Engine.TensorAdd(output, Engine.Reshape(_ffnBias2, [1, 1, _outputFeatures]));
 
         return output;
     }

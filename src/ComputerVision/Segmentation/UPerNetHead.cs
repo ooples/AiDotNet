@@ -405,33 +405,82 @@ internal static class SpatialResampling
         return m;
     }
 
+    private static class WeightMatrixCache<T>
+    {
+        internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), Tensor<T>> Bilinear = new();
+        internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), Tensor<T>> AdaptiveAverage = new();
+    }
+
+    private static Tensor<T> TransposedMatrix<T>(double[,] m)
+    {
+        int outputs = m.GetLength(0), inputs = m.GetLength(1);
+        var flat = new double[inputs * outputs];
+        for (int i = 0; i < inputs; i++)
+        {
+            int rowOff = i * outputs;
+            for (int o = 0; o < outputs; o++)
+                flat[rowOff + o] = m[o, i];
+        }
+        return new Tensor<double>(flat, new[] { inputs, outputs }).Cast<T>();
+    }
+
+    private static Tensor<T> ApplyCached<T>(IEngine engine, Tensor<T> x, Tensor<T>? rowMatrix, int h2, Tensor<T>? colMatrix, int w2)
+    {
+        int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
+        if (rowMatrix is null && colMatrix is null) return x;
+        var y = x;
+        if (colMatrix is not null)
+        {
+            y = engine.TensorMatMul(engine.Reshape(y, new[] { b * c * h, w }), colMatrix);                       // [B·C·H, W′]
+            y = engine.Reshape(y, new[] { b, c, h, w2 });
+        }
+        if (rowMatrix is not null)
+        {
+            y = engine.TensorPermute(y, new[] { 0, 1, 3, 2 });                                                   // [B, C, W′, H]
+            y = engine.TensorMatMul(engine.Reshape(y, new[] { b * c * w2, h }), rowMatrix);                      // [B·C·W′, H′]
+            y = engine.TensorPermute(engine.Reshape(y, new[] { b, c, w2, h2 }), new[] { 0, 1, 3, 2 });           // [B, C, H′, W′]
+        }
+        return y;
+    }
+
     /// <summary>Applies <paramref name="rows"/> <c>[H′, H]</c> and <paramref name="columns"/> <c>[W′, W]</c> to an NCHW map.</summary>
     public static Tensor<T> Apply<T>(IEngine engine, Tensor<T> x, double[,] rows, double[,] columns)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
-        int h2 = rows.GetLength(0), w2 = columns.GetLength(0);
-        Tensor<T> Transposed(double[,] m)
-        {
-            int outputs = m.GetLength(0), inputs = m.GetLength(1);
-            var t = new Tensor<T>(new[] { inputs, outputs });
-            for (int i = 0; i < inputs; i++)
-                for (int o = 0; o < outputs; o++) t[i, o] = ops.FromDouble(m[o, i]);
-            return t;
-        }
-        var y = engine.TensorMatMul(engine.Reshape(x, new[] { b * c * h, w }), Transposed(columns));            // [B·C·H, W′]
-        y = engine.TensorPermute(engine.Reshape(y, new[] { b, c, h, w2 }), new[] { 0, 1, 3, 2 });
-        y = engine.TensorMatMul(engine.Reshape(y, new[] { b * c * w2, h }), Transposed(rows));                  // [B·C·W′, H′]
-        return engine.TensorPermute(engine.Reshape(y, new[] { b, c, w2, h2 }), new[] { 0, 1, 3, 2 });
-    }
+        => ApplyCached(engine, x, TransposedMatrix<T>(rows), rows.GetLength(0), TransposedMatrix<T>(columns), columns.GetLength(0));
+
+    private const int MaxCachedMatrixElements = 64 * 1024;
+    private const int MatrixCacheClearThreshold = 256;
 
     /// <summary><c>F.interpolate(x, size, mode="bilinear", align_corners=False)</c>.</summary>
     public static Tensor<T> Resize<T>(IEngine engine, Tensor<T> x, int height, int width)
-        => Apply(engine, x, Bilinear(x.Shape[2], height), Bilinear(x.Shape[3], width));
+    {
+        int h = x.Shape[2], w = x.Shape[3];
+        if (h == height && w == width) return x;
+        var cache = WeightMatrixCache<T>.Bilinear;
+        if (cache.Count > MatrixCacheClearThreshold) cache.Clear();
+        Tensor<T>? rowMatrix = h == height ? null
+            : (long)h * height > MaxCachedMatrixElements ? TransposedMatrix<T>(Bilinear(h, height))
+            : cache.GetOrAdd((h, height), static k => TransposedMatrix<T>(Bilinear(k.Item1, k.Item2)));
+        Tensor<T>? colMatrix = w == width ? null
+            : (long)w * width > MaxCachedMatrixElements ? TransposedMatrix<T>(Bilinear(w, width))
+            : cache.GetOrAdd((w, width), static k => TransposedMatrix<T>(Bilinear(k.Item1, k.Item2)));
+        return ApplyCached(engine, x, rowMatrix, height, colMatrix, width);
+    }
 
     /// <summary><c>nn.AdaptiveAvgPool2d(size)</c>.</summary>
     public static Tensor<T> AdaptiveAveragePool<T>(IEngine engine, Tensor<T> x, int size)
-        => Apply(engine, x, AdaptiveAverage(x.Shape[2], size), AdaptiveAverage(x.Shape[3], size));
+    {
+        int h = x.Shape[2], w = x.Shape[3];
+        if (h == size && w == size) return x;
+        var cache = WeightMatrixCache<T>.AdaptiveAverage;
+        if (cache.Count > MatrixCacheClearThreshold) cache.Clear();
+        Tensor<T>? rowMatrix = h == size ? null
+            : (long)h * size > MaxCachedMatrixElements ? TransposedMatrix<T>(AdaptiveAverage(h, size))
+            : cache.GetOrAdd((h, size), static k => TransposedMatrix<T>(AdaptiveAverage(k.Item1, k.Item2)));
+        Tensor<T>? colMatrix = w == size ? null
+            : (long)w * size > MaxCachedMatrixElements ? TransposedMatrix<T>(AdaptiveAverage(w, size))
+            : cache.GetOrAdd((w, size), static k => TransposedMatrix<T>(AdaptiveAverage(k.Item1, k.Item2)));
+        return ApplyCached(engine, x, rowMatrix, size, colMatrix, size);
+    }
 }
 
 /// <summary>An mmcv <c>ConvModule</c>: a bias-free convolution, BatchNorm and ReLU.</summary>

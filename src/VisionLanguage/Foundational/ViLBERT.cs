@@ -395,6 +395,7 @@ public partial class ViLBERT<T> : VisionLanguageModelBase<T>, IVisionLanguageFus
         }
         else if (isRegionFeatures)
         {
+            c = NormalizePredictInput(c, _options.ImageMean, _options.ImageStd, featureOnly: true);
             for (int i = 0; i < _visionLayerEnd; i++)
                 c = Layers[i].Forward(c);
             ranVisionStream = true;
@@ -461,6 +462,7 @@ public partial class ViLBERT<T> : VisionLanguageModelBase<T>, IVisionLanguageFus
         }
         else if (isRegionFeatures)
         {
+            current = NormalizePredictInput(current, _options.ImageMean, _options.ImageStd, featureOnly: true);
             streamStart = 0;
             streamEnd = _visionLayerEnd;
             headIdx = _visionHeadStart;

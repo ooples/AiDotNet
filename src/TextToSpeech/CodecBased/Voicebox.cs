@@ -289,6 +289,12 @@ public partial class Voicebox<T> : TtsModelBase<T>, AiDotNet.TextToSpeech.Interf
     protected override bool SupportsParameterMutation => _useNativeMode;
 
     /// <inheritdoc />
+    // Voicebox training samples per-step masks, flow times, and Gaussian noise from _trainingRandom
+    // and captures the per-sample struct inside its closure objective; a compile-once fused plan
+    // would freeze step 1's sample/draws across subsequent batches and perturb _trainingRandom on trace fallback.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperPipeline;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         RequirePipeline();

@@ -58,24 +58,34 @@ public class VerticalFlip<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         ImageTensor<T> data,
         AugmentationContext<T> context)
     {
-        var result = data.Clone();
+        var result = data.CreateEmptyLike();
         int height = result.Height;
         int width = result.Width;
         int channels = result.Channels;
 
-        // Flip vertically by swapping pixels top-to-bottom
-        for (int y = 0; y < height / 2; y++)
+        var src = data.Data.Contiguous().AsSpan();
+        var dst = result.Data.AsWritableSpan();
+
+        if (data.ChannelOrder == ChannelOrder.CHW || data.ChannelOrder == ChannelOrder.BCHW)
         {
-            int mirrorY = height - 1 - y;
-            for (int x = 0; x < width; x++)
+            int planeStride = height * width;
+            for (int c = 0; c < channels; c++)
             {
-                for (int c = 0; c < channels; c++)
+                int cOffset = c * planeStride;
+                for (int y = 0; y < height; y++)
                 {
-                    // Swap pixel at (y, x) with pixel at (mirrorY, x)
-                    T temp = result.GetPixel(y, x, c);
-                    result.SetPixel(y, x, c, result.GetPixel(mirrorY, x, c));
-                    result.SetPixel(mirrorY, x, c, temp);
+                    src.Slice(cOffset + (height - 1 - y) * width, width)
+                        .CopyTo(dst.Slice(cOffset + y * width, width));
                 }
+            }
+        }
+        else
+        {
+            int rowStride = width * channels;
+            for (int y = 0; y < height; y++)
+            {
+                src.Slice((height - 1 - y) * rowStride, rowStride)
+                    .CopyTo(dst.Slice(y * rowStride, rowStride));
             }
         }
 

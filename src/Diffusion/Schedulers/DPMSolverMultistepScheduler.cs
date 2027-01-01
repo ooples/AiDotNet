@@ -175,8 +175,9 @@ public sealed class DPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>
         // Convert model output to data prediction (x_0 form)
         var dataPred = ConvertModelOutputToDataPrediction(modelOutput, timestep, sample);
 
-        // Store in history (keep last _solverOrder entries)
-        _modelOutputHistory.Add(CopyVector(dataPred));
+        // Store in history (keep last _solverOrder entries).
+        // For Sample prediction, dataPred aliases caller's modelOutput so clone it; for Epsilon/VPrediction it is freshly allocated.
+        _modelOutputHistory.Add(ReferenceEquals(dataPred, modelOutput) ? CopyVector(dataPred) : dataPred);
         while (_modelOutputHistory.Count > _solverOrder + 1)
         {
             _modelOutputHistory.RemoveAt(0);
@@ -232,14 +233,13 @@ public sealed class DPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>
                 return modelOutput;
 
             case DiffusionPredictionType.VPrediction:
-                var vX0 = Engine.Multiply(sample, sqrtAlphaCumprod);
-                var vEps = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprod);
-                return Engine.Subtract(vX0, vEps);
+                return SchedulerTensorOps.LinearCombine2(
+                    sample, sqrtAlphaCumprod, modelOutput, NumOps.Negate(sqrtOneMinusAlphaCumprod));
 
             default: // Epsilon
-                var noiseTerm = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprod);
-                var numerator = Engine.Subtract(sample, noiseTerm);
-                return Engine.Divide(numerator, sqrtAlphaCumprod);
+                T invSqrtAlpha = NumOps.Divide(NumOps.One, sqrtAlphaCumprod);
+                T negNoiseScale = NumOps.Negate(NumOps.Divide(sqrtOneMinusAlphaCumprod, sqrtAlphaCumprod));
+                return SchedulerTensorOps.LinearCombine2(sample, invSqrtAlpha, modelOutput, negNoiseScale);
         }
     }
 
@@ -258,8 +258,9 @@ public sealed class DPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>
         // DPM-Solver++ first order: x_t = (sigma_t / sigma_s) x_s - alpha_t (exp(-h) - 1) D_0
         T phi = NumOps.Multiply(alpha_t, NumOps.Subtract(NumOps.Exp(NumOps.Negate(h)), NumOps.One));
 
-        var scaledSample = Engine.Multiply(sample, NumOps.Divide(sigma_t, sigma_s));
-        return Engine.Subtract(scaledSample, Engine.Multiply(_modelOutputHistory[^1], phi));
+        return SchedulerTensorOps.LinearCombine2(
+            sample, NumOps.Divide(sigma_t, sigma_s),
+            _modelOutputHistory[^1], NumOps.Negate(phi));
     }
 
     /// <summary>
@@ -283,13 +284,14 @@ public sealed class DPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>
         var m1 = _modelOutputHistory[^2];
 
         // D0 = m0, D1 = (m0 - m1) / r0
-        // x_t = (sigma_t / sigma_s0) x - alpha_t (exp(-h) - 1) D0 - 0.5 alpha_t (exp(-h) - 1) D1
-        var d1 = Engine.Divide(Engine.Subtract(m0, m1), r0);
+        // x_t = (sigma_t / sigma_s0) x - phi * m0 - 0.5 * phi * (m0 - m1) / r0
         T phi = NumOps.Multiply(alpha_t, NumOps.Subtract(NumOps.Exp(NumOps.Negate(h)), NumOps.One));
+        T halfPhiOverR0 = NumOps.Divide(NumOps.Multiply(NumOps.FromDouble(0.5), phi), r0);
+        T cSample = NumOps.Divide(sigma_t, sigma_s0);
+        T c0 = NumOps.Negate(NumOps.Add(phi, halfPhiOverR0));
+        T c1 = halfPhiOverR0;
 
-        var result = Engine.Multiply(sample, NumOps.Divide(sigma_t, sigma_s0));
-        result = Engine.Subtract(result, Engine.Multiply(m0, phi));
-        return Engine.Subtract(result, Engine.Multiply(d1, NumOps.Multiply(NumOps.FromDouble(0.5), phi)));
+        return SchedulerTensorOps.LinearCombine3(sample, cSample, m0, c0, m1, c1);
     }
 
     /// <summary>
@@ -316,14 +318,6 @@ public sealed class DPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>
         var m1 = _modelOutputHistory[^2];
         var m2 = _modelOutputHistory[^3];
 
-        // D1_0 = (m0 - m1) / r0, D1_1 = (m1 - m2) / r1
-        // D1 = D1_0 + r0 / (r0 + r1) (D1_0 - D1_1), D2 = (D1_0 - D1_1) / (r0 + r1)
-        var d10 = Engine.Divide(Engine.Subtract(m0, m1), r0);
-        var d11 = Engine.Divide(Engine.Subtract(m1, m2), r1);
-        var d1Diff = Engine.Subtract(d10, d11);
-        var d1 = Engine.Add(d10, Engine.Multiply(d1Diff, NumOps.Divide(r0, r0PlusR1)));
-        var d2 = Engine.Divide(d1Diff, r0PlusR1);
-
         // x_t = (sigma_t / sigma_s0) x - alpha_t (exp(-h) - 1) D0
         //       + alpha_t ((exp(-h) - 1) / h + 1) D1 - alpha_t ((exp(-h) - 1 + h) / h^2 - 0.5) D2
         T expM1 = NumOps.Subtract(NumOps.Exp(NumOps.Negate(h)), NumOps.One);
@@ -332,10 +326,18 @@ public sealed class DPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>
         T coeff2 = NumOps.Multiply(alpha_t,
             NumOps.Subtract(NumOps.Divide(NumOps.Add(expM1, h), NumOps.Multiply(h, h)), NumOps.FromDouble(0.5)));
 
-        var result = Engine.Multiply(sample, NumOps.Divide(sigma_t, sigma_s0));
-        result = Engine.Subtract(result, Engine.Multiply(m0, coeff0));
-        result = Engine.Add(result, Engine.Multiply(d1, coeff1));
-        return Engine.Subtract(result, Engine.Multiply(d2, coeff2));
+        // Collapse D1 and D2 into a single fused 4-way linear combination over (sample, m0, m1, m2):
+        // kDiff = (coeff1 * r0 - coeff2) / (r0 + r1)
+        // w0 = (coeff1 + kDiff) / r0, w1 = kDiff / r1
+        T kDiff = NumOps.Divide(NumOps.Subtract(NumOps.Multiply(coeff1, r0), coeff2), r0PlusR1);
+        T w0 = NumOps.Divide(NumOps.Add(coeff1, kDiff), r0);
+        T w1 = NumOps.Divide(kDiff, r1);
+        T cSample = NumOps.Divide(sigma_t, sigma_s0);
+        T c0 = NumOps.Subtract(w0, coeff0);
+        T c1 = NumOps.Negate(NumOps.Add(w0, w1));
+        T c2 = w1;
+
+        return SchedulerTensorOps.LinearCombine4(sample, cSample, m0, c0, m1, c1, m2, c2);
     }
 
     private (Vector<T> Lambdas, Vector<T> AlphaTs, Vector<T> SigmaTs) GetSchedule()

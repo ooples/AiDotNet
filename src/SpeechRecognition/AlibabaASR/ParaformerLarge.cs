@@ -213,6 +213,10 @@ public partial class ParaformerLarge<T> : AudioNeuralNetworkBase<T>, ISpeechReco
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
         => _encoder is not null && _network is not null;
 
+    /// <inheritdoc />
+    // Native waveform batch training parses host labels and runs the host-RNG glancing sampler per step.
+    private protected override bool HostPreprocessesTrainingInput => _encoder is not null && _network is not null;
+
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;

@@ -86,6 +86,10 @@ internal static class EngineStft<T>
         if ((fftSize & (fftSize - 1)) == 0)
         {
             engine.FFT(framed, new Tensor<T>(new[] { frames, fftSize }), out var outRe, out var outIm);
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+            {
+                return MagnitudeFromStridedFft(outRe, outIm, frames, fftSize, bins, epsilon);
+            }
             re = engine.TensorSlice(outRe, new[] { 0, 0 }, new[] { frames, bins });
             im = engine.TensorSlice(outIm, new[] { 0, 0 }, new[] { frames, bins });
         }
@@ -98,11 +102,124 @@ internal static class EngineStft<T>
             im = engine.TensorMatMul(framed, sin);
         }
         if (epsilon == 0.0) return Hypot(engine, re, im);
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            return MagnitudeWithEpsilonFast(re, im, epsilon);
+        }
         // Retain the caller's epsilon before narrowing: Half cannot represent 1e-10, but can hold sqrt(1e-10).
         var wideRe = AiDotNet.Helpers.TensorCopyHelper.CastLogical<T, double>(re);
         var wideIm = AiDotNet.Helpers.TensorCopyHelper.CastLogical<T, double>(im);
         var squares = engine.TensorAdd(engine.TensorSquare(wideRe), engine.TensorSquare(wideIm));
         return engine.TensorSqrt(engine.TensorAddScalar(squares, epsilon)).Cast<T>();
+    }
+
+    private static Tensor<T> MagnitudeFromStridedFft(Tensor<T> outRe, Tensor<T> outIm, int frames, int fftSize, int bins, double epsilon)
+    {
+        var result = new Tensor<T>(new[] { frames, bins });
+        if (typeof(T) == typeof(float))
+        {
+            var rSpan = ((Tensor<float>)(object)outRe).Data.Span;
+            var iSpan = ((Tensor<float>)(object)outIm).Data.Span;
+            var dSpan = ((Tensor<float>)(object)result).Data.Span;
+            if (epsilon == 0.0)
+            {
+                for (int f = 0; f < frames; f++)
+                {
+                    int srcRow = f * fftSize;
+                    int dstRow = f * bins;
+                    for (int k = 0; k < bins; k++)
+                        dSpan[dstRow + k] = (float)HypotScalar(rSpan[srcRow + k], iSpan[srcRow + k]);
+                }
+            }
+            else
+            {
+                for (int f = 0; f < frames; f++)
+                {
+                    int srcRow = f * fftSize;
+                    int dstRow = f * bins;
+                    for (int k = 0; k < bins; k++)
+                    {
+                        double r = rSpan[srcRow + k];
+                        double im = iSpan[srcRow + k];
+                        dSpan[dstRow + k] = (float)Math.Sqrt(r * r + im * im + epsilon);
+                    }
+                }
+            }
+        }
+        else
+        {
+            var rSpan = ((Tensor<double>)(object)outRe).Data.Span;
+            var iSpan = ((Tensor<double>)(object)outIm).Data.Span;
+            var dSpan = ((Tensor<double>)(object)result).Data.Span;
+            if (epsilon == 0.0)
+            {
+                for (int f = 0; f < frames; f++)
+                {
+                    int srcRow = f * fftSize;
+                    int dstRow = f * bins;
+                    for (int k = 0; k < bins; k++)
+                        dSpan[dstRow + k] = HypotScalar(rSpan[srcRow + k], iSpan[srcRow + k]);
+                }
+            }
+            else
+            {
+                for (int f = 0; f < frames; f++)
+                {
+                    int srcRow = f * fftSize;
+                    int dstRow = f * bins;
+                    for (int k = 0; k < bins; k++)
+                    {
+                        double r = rSpan[srcRow + k];
+                        double im = iSpan[srcRow + k];
+                        dSpan[dstRow + k] = Math.Sqrt(r * r + im * im + epsilon);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Tensor<T> MagnitudeWithEpsilonFast(Tensor<T> re, Tensor<T> im, double epsilon)
+    {
+        var result = new Tensor<T>(re._shape);
+        int len = re.Length;
+        if (typeof(T) == typeof(float))
+        {
+            var rSpan = ((Tensor<float>)(object)re).Data.Span;
+            var iSpan = ((Tensor<float>)(object)im).Data.Span;
+            var dSpan = ((Tensor<float>)(object)result).Data.Span;
+            for (int i = 0; i < len; i++)
+            {
+                double r = rSpan[i];
+                double imv = iSpan[i];
+                dSpan[i] = (float)Math.Sqrt(r * r + imv * imv + epsilon);
+            }
+        }
+        else
+        {
+            var rSpan = ((Tensor<double>)(object)re).Data.Span;
+            var iSpan = ((Tensor<double>)(object)im).Data.Span;
+            var dSpan = ((Tensor<double>)(object)result).Data.Span;
+            for (int i = 0; i < len; i++)
+            {
+                double r = rSpan[i];
+                double imv = iSpan[i];
+                dSpan[i] = Math.Sqrt(r * r + imv * imv + epsilon);
+            }
+        }
+        return result;
+    }
+
+    private static double HypotScalar(double re, double im)
+    {
+        double a = Math.Abs(re);
+        double b = Math.Abs(im);
+        if (double.IsNaN(a) || double.IsNaN(b)) return double.NaN;
+        if (double.IsInfinity(a) || double.IsInfinity(b)) return double.PositiveInfinity;
+        if (a < b) { double t = a; a = b; b = t; }
+        if (a == 0.0) return 0.0;
+        double r = b / a;
+        return a * Math.Sqrt(1.0 + r * r);
     }
 
     /// <summary>
@@ -113,6 +230,30 @@ internal static class EngineStft<T>
     /// </summary>
     internal static Tensor<T> Hypot(IEngine engine, Tensor<T> re, Tensor<T> im)
     {
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        {
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Tensor<T>(re._shape);
+                var rSpan = ((Tensor<float>)(object)re).Data.Span;
+                var iSpan = ((Tensor<float>)(object)im).Data.Span;
+                var dSpan = ((Tensor<float>)(object)result).Data.Span;
+                for (int i = 0; i < rSpan.Length; i++)
+                    dSpan[i] = (float)HypotScalar(rSpan[i], iSpan[i]);
+                return result;
+            }
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Tensor<T>(re._shape);
+                var rSpan = ((Tensor<double>)(object)re).Data.Span;
+                var iSpan = ((Tensor<double>)(object)im).Data.Span;
+                var dSpan = ((Tensor<double>)(object)result).Data.Span;
+                for (int i = 0; i < rSpan.Length; i++)
+                    dSpan[i] = HypotScalar(rSpan[i], iSpan[i]);
+                return result;
+            }
+        }
+
         var a = engine.TensorAbs(re);
         var b = engine.TensorAbs(im);
         var larger = engine.TensorMax(a, b);

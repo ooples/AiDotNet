@@ -386,33 +386,23 @@ public partial class DecisionTreeRegression<T>
         var order = fit.Order;
 
         // Fast path for unweighted MSE/Friedman without missing values (the common case).
+        // Uses VarianceReduction directly so floating-point tie-breaking matches the general path and ReferenceTree.
         if (fit.Weights is null && fit.Absolute is null && missing == 0)
         {
-            double totalSum = totals.Sum;
-            double invN = 1.0 / count;
-            double totalTerm = totalSum * totalSum * invN;
-            if (double.IsInfinity(totalTerm))
-            {
-                totalTerm = (totalSum * invN) * totalSum;
-            }
             double origin = totals.Origin;
             var target = fit.Target;
             double fastLeftSum = 0.0;
+            double fastLeftSquares = 0.0;
             int maxP = count - minLeaf;
             for (int p = 0; p < maxP; p++)
             {
-                fastLeftSum += target[order[p]] - origin;
+                double y = target[order[p]] - origin;
+                fastLeftSum += y;
+                fastLeftSquares += y * y;
                 int nextP = p + 1;
                 if (nextP >= minLeaf && keys[nextP] != keys[p])
                 {
-                    double rightSum = totalSum - fastLeftSum;
-                    double score = (fastLeftSum * fastLeftSum / nextP) + (rightSum * rightSum / (count - nextP));
-                    if (double.IsInfinity(score))
-                    {
-                        score = (fastLeftSum / nextP) * fastLeftSum
-                            + (rightSum / (count - nextP)) * rightSum;
-                    }
-                    double reduction = (score - totalTerm) * invN;
+                    double reduction = VarianceReduction(totals, nextP, fastLeftSum, fastLeftSquares);
                     if (reduction > best.Reduction)
                     {
                         best.Reduction = reduction;
@@ -539,8 +529,14 @@ public partial class DecisionTreeRegression<T>
         double rightMean = (totals.Sum - leftSum) / rightWeight;
         double leftVariance = (leftSquares / leftWeight) - (leftMean * leftMean);
         double rightVariance = ((totals.SumSquares - leftSquares) / rightWeight) - (rightMean * rightMean);
-        return totals.Impurity
+        double reduction = totals.Impurity
             - ((leftWeight / totals.Weight * leftVariance) + (rightWeight / totals.Weight * rightVariance));
+        if (double.IsNaN(reduction))
+        {
+            double diff = leftMean - rightMean;
+            return (leftWeight / totals.Weight) * (rightWeight / totals.Weight) * diff * diff;
+        }
+        return reduction;
     }
 
     // scikit-learn sends x <= t left, for t halfway between the two values the split separates. The rows are routed by

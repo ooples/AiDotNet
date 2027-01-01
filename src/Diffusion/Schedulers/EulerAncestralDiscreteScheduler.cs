@@ -141,6 +141,70 @@ public sealed class EulerAncestralDiscreteScheduler<T> : NoiseSchedulerBase<T>, 
         T sigma = _sigmas[stepIndex];
         T sigmaNext = _sigmas[stepIndex + 1];
 
+        // Compute sigma_down and sigma_up for ancestral sampling
+        // sigma_up = eta * sqrt(sigma_next^2 * (sigma^2 - sigma_next^2) / sigma^2)
+        // sigma_down = sqrt(sigma_next^2 - sigma_up^2)
+        T sigmaUp = NumOps.Zero;
+        T sigmaDown = sigmaNext;
+
+        if (NumOps.GreaterThan(eta, NumOps.Zero) && NumOps.GreaterThan(sigmaNext, NumOps.Zero))
+        {
+            T sigmaSq = NumOps.Multiply(sigma, sigma);
+            T sigmaNextSq = NumOps.Multiply(sigmaNext, sigmaNext);
+
+            // sigma_up^2 = sigma_next^2 * (sigma^2 - sigma_next^2) / sigma^2
+            T numerator = NumOps.Multiply(sigmaNextSq, NumOps.Subtract(sigmaSq, sigmaNextSq));
+            T sigmaUpSq = NumOps.Divide(numerator, sigmaSq);
+
+            // Ensure non-negative
+            if (NumOps.GreaterThan(sigmaUpSq, NumOps.Zero))
+            {
+                sigmaUp = NumOps.Multiply(eta, NumOps.Sqrt(sigmaUpSq));
+                T sigmaUpActualSq = NumOps.Multiply(sigmaUp, sigmaUp);
+                T sigmaDownSq = NumOps.Subtract(sigmaNextSq, sigmaUpActualSq);
+                sigmaDown = NumOps.GreaterThan(sigmaDownSq, NumOps.Zero)
+                    ? NumOps.Sqrt(sigmaDownSq)
+                    : NumOps.Zero;
+            }
+        }
+
+        T dt = NumOps.Subtract(sigmaDown, sigma);
+        bool addNoise = NumOps.GreaterThan(sigmaUp, NumOps.Zero) && noise != null;
+
+        // Fused single-pass path when sample clipping is not active (1 allocation instead of 6-9).
+        if (!Config.ClipSample && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            T cSample;
+            T cModel;
+            switch (Config.PredictionType)
+            {
+                case DiffusionPredictionType.Sample:
+                {
+                    T dtOverSigma = NumOps.Divide(dt, sigma);
+                    cSample = NumOps.Add(NumOps.One, dtOverSigma);
+                    cModel = NumOps.Negate(dtOverSigma);
+                    break;
+                }
+
+                case DiffusionPredictionType.VPrediction:
+                {
+                    T sigmaSqPlusOne = NumOps.Add(NumOps.Multiply(sigma, sigma), NumOps.One);
+                    cSample = NumOps.Add(NumOps.One, NumOps.Divide(NumOps.Multiply(dt, sigma), sigmaSqPlusOne));
+                    cModel = NumOps.Divide(dt, NumOps.Sqrt(sigmaSqPlusOne));
+                    break;
+                }
+
+                default: // Epsilon
+                    cSample = NumOps.One;
+                    cModel = dt;
+                    break;
+            }
+
+            return addNoise
+                ? SchedulerTensorOps.LinearCombine3(sample, cSample, modelOutput, cModel, noise!, sigmaUp)
+                : SchedulerTensorOps.LinearCombine2(sample, cSample, modelOutput, cModel);
+        }
+
         // Compute predicted original sample based on prediction type
         Vector<T> predOriginal;
         switch (Config.PredictionType)
@@ -170,42 +234,13 @@ public sealed class EulerAncestralDiscreteScheduler<T> : NoiseSchedulerBase<T>, 
         var derivative = Engine.Subtract(sample, predOriginal);
         derivative = Engine.Divide(derivative, sigma);
 
-        // Compute sigma_down and sigma_up for ancestral sampling
-        // sigma_up = eta * sqrt(sigma_next^2 * (sigma^2 - sigma_next^2) / sigma^2)
-        // sigma_down = sqrt(sigma_next^2 - sigma_up^2)
-        T sigmaUp = NumOps.Zero;
-        T sigmaDown = sigmaNext;
-
-        if (NumOps.GreaterThan(eta, NumOps.Zero) && NumOps.GreaterThan(sigmaNext, NumOps.Zero))
-        {
-            T sigmaSq = NumOps.Multiply(sigma, sigma);
-            T sigmaNextSq = NumOps.Multiply(sigmaNext, sigmaNext);
-
-            // sigma_up^2 = sigma_next^2 * (sigma^2 - sigma_next^2) / sigma^2
-            T numerator = NumOps.Multiply(sigmaNextSq, NumOps.Subtract(sigmaSq, sigmaNextSq));
-            T sigmaUpSq = NumOps.Divide(numerator, sigmaSq);
-
-            // Ensure non-negative
-            if (NumOps.GreaterThan(sigmaUpSq, NumOps.Zero))
-            {
-                sigmaUp = NumOps.Multiply(eta, NumOps.Sqrt(sigmaUpSq));
-                T sigmaUpActualSq = NumOps.Multiply(sigmaUp, sigmaUp);
-                T sigmaDownSq = NumOps.Subtract(sigmaNextSq, sigmaUpActualSq);
-                sigmaDown = NumOps.GreaterThan(sigmaDownSq, NumOps.Zero)
-                    ? NumOps.Sqrt(sigmaDownSq)
-                    : NumOps.Zero;
-            }
-        }
-
-        // Euler step with sigma_down
-        T dt = NumOps.Subtract(sigmaDown, sigma);
+        // Euler step with sigma_down and optional ancestral noise
         var step = Engine.Multiply(derivative, dt);
         var prevSample = Engine.Add(sample, step);
 
-        // Add ancestral noise
-        if (NumOps.GreaterThan(sigmaUp, NumOps.Zero) && noise != null)
+        if (addNoise)
         {
-            var noiseTerm = Engine.Multiply(noise, sigmaUp);
+            var noiseTerm = Engine.Multiply(noise!, sigmaUp);
             prevSample = Engine.Add(prevSample, noiseTerm);
         }
 

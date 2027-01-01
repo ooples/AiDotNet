@@ -191,7 +191,20 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         _numParams = numParams;
         var initialParameters = initialDist.Parameters.GetSubVector(0, numParams);
         var start = ToUnconstrained(DecisionTreeRegression<T>.ToDoubles(initialParameters));
-        var current = start.Select(value => Enumerable.Repeat(value, n).ToArray()).ToArray();
+        var current = new double[numParams][];
+        for (int p = 0; p < numParams; p++)
+        {
+            current[p] = new double[n];
+            current[p].AsSpan().Fill(start[p]);
+        }
+
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var allRows = new int[n];
+        for (int i = 0; i < n; i++) allRows[i] = i;
+        bool canUseFastPredict = typeof(T) == typeof(double) || typeof(T) == typeof(float);
+        var gradBuf = new double[n];
+        var fullFits = new double[numParams][];
+        for (int p = 0; p < numParams; p++) fullFits[p] = new double[n];
 
         var trees = new List<DecisionTreeRegression<T>[]>();
         var scalings = new List<double>();
@@ -202,10 +215,15 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         for (int iter = 0; iter < _options.NumberOfIterations; iter++)
         {
             BuildCancellation.ThrowIfRequested();
-            int[] batch = GetSampleIndices(n);
-            int[] features = GetFeatureIndices(x.Columns);
-            var xBatch = x.GetRows(batch);
-            if (features.Length < x.Columns) xBatch = AiDotNet.Preprocessing.PreprocessingTensorOps.SelectColumns(xBatch, features);
+            int[] batch = _options.SubsampleRatio >= 1.0 ? allRows : GetSampleIndices(n);
+            int[] features = _options.ColumnSubsampleRatio >= 1.0 ? Array.Empty<int>() : GetFeatureIndices(x.Columns);
+            bool subFeatures = features.Length > 0 && features.Length < x.Columns;
+            double[][] trainColumns = columns;
+            if (subFeatures)
+            {
+                trainColumns = new double[features.Length][];
+                for (int f = 0; f < features.Length; f++) trainColumns[f] = columns[features[f]];
+            }
 
             // Lines 3-4: the (natural) gradient of the score at every batch row, in the unconstrained parameters.
             var gradients = Gradients(current, batch, targets);
@@ -213,13 +231,56 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
             // Line 5: one base learner per parameter, fitted to that parameter's gradient component.
             var iterTrees = new DecisionTreeRegression<T>[numParams];
             var batchFit = new double[numParams][];
+            bool fullBatch = ReferenceEquals(batch, allRows);
             for (int p = 0; p < numParams; p++)
             {
                 var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
-                tree.Train(xBatch, new Vector<T>(gradients[p].Select(NumOps.FromDouble)));
+                double[] gradTarget;
+                if (fullBatch)
+                {
+                    gradTarget = gradients[p];
+                }
+                else
+                {
+                    for (int i = 0; i < batch.Length; i++) gradBuf[batch[i]] = gradients[p][i];
+                    gradTarget = gradBuf;
+                }
+
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    double g = gradients[p][i];
+                    if (double.IsNaN(g) || double.IsInfinity(g))
+                    {
+                        throw new ArgumentException("Gradient targets must be finite.", nameof(y));
+                    }
+                }
+
+                tree.TrainOnColumns(trainColumns, gradTarget, batch);
+                if (subFeatures) tree.RenumberFeatures(features, x.Columns);
                 iterTrees[p] = tree;
-                batchFit[p] = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(xBatch));
-                if (features.Length < x.Columns) tree.RenumberFeatures(features, x.Columns);
+
+                var fullFit = fullFits[p];
+                if (canUseFastPredict)
+                {
+                    Array.Clear(fullFit, 0, n);
+                    tree.AddPredictionsFromColumns(columns, 1.0, fullFit);
+                }
+                else
+                {
+                    var preds = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(x));
+                    Array.Copy(preds, fullFit, n);
+                }
+
+                if (fullBatch)
+                {
+                    batchFit[p] = fullFit;
+                }
+                else
+                {
+                    var bf = new double[batch.Length];
+                    for (int i = 0; i < batch.Length; i++) bf[i] = fullFit[batch[i]];
+                    batchFit[p] = bf;
+                }
             }
 
             // Line 6: the scaling factor rho by line search on the batch; line 7: the shrunken update on every row.
@@ -227,8 +288,9 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
             double step = _options.LearningRate * scale;
             for (int p = 0; p < numParams; p++)
             {
-                var fit = DecisionTreeRegression<T>.ToDoubles(iterTrees[p].PredictHard(x));
-                current[p] = current[p].Zip(fit, (value, f) => value - step * f).ToArray();
+                var cur = current[p];
+                var fit = fullFits[p];
+                for (int i = 0; i < n; i++) cur[i] -= step * fit[i];
             }
 
             trees.Add(iterTrees);
@@ -236,7 +298,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
             if (_options.EarlyStoppingRounds.HasValue)
             {
-                double score = TotalScore(current, Enumerable.Range(0, n).ToArray(), targets);
+                double score = TotalScore(current, allRows, targets);
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -257,9 +319,11 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         _initialParameters = initialParameters;
         _trees = trees;
-        _scalings = new Vector<T>(scalings.Select(NumOps.FromDouble));
+        _scalings = scalings.Count == 0
+            ? new Vector<T>(0)
+            : new Vector<double>(scalings.ToArray()).AsTensor().Cast<T>().ToVector();
         FeatureImportances = new Vector<T>(x.Columns);
-        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -333,23 +397,54 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         var start = ToUnconstrained(DecisionTreeRegression<T>.ToDoubles(_initialParameters).Take(_numParams).ToArray());
-        var current = start.Select(value => Enumerable.Repeat(value, n).ToArray()).ToArray();
-
-        var treePredictionTasks = _trees.Select(iterTrees =>
-            ParallelProcessingHelper.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
-        var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks).ConfigureAwait(false);
+        var current = new double[_numParams][];
+        for (int p = 0; p < _numParams; p++)
+        {
+            current[p] = new double[n];
+            current[p].AsSpan().Fill(start[p]);
+        }
 
         var scalings = DecisionTreeRegression<T>.ToDoubles(_scalings);
-        for (int m = 0; m < allTreePredictions.Count; m++)
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
         {
-            double step = _options.LearningRate * (m < scalings.Length ? scalings[m] : 1.0);
-            for (int p = 0; p < _numParams; p++)
+            if (input.Columns != FeatureImportances.Length)
             {
-                current[p] = current[p].Zip(allTreePredictions[m][p], (value, f) => value - step * f).ToArray();
+                throw new ArgumentException(
+                    $"Input feature count ({input.Columns}) must match trained feature count ({FeatureImportances.Length}).",
+                    nameof(input));
+            }
+            var columns = DecisionTreeRegression<T>.ToColumns(input);
+            for (int m = 0; m < _trees.Count; m++)
+            {
+                double step = _options.LearningRate * (m < scalings.Length ? scalings[m] : 1.0);
+                var iterTrees = _trees[m];
+                for (int p = 0; p < _numParams; p++)
+                {
+                    iterTrees[p].AddPredictionsFromColumns(columns, -step, current[p]);
+                }
+            }
+        }
+        else
+        {
+            var treePredictionTasks = _trees.Select(iterTrees =>
+                ParallelProcessingHelper.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
+            var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks).ConfigureAwait(false);
+
+            for (int m = 0; m < allTreePredictions.Count; m++)
+            {
+                double step = _options.LearningRate * (m < scalings.Length ? scalings[m] : 1.0);
+                for (int p = 0; p < _numParams; p++)
+                {
+                    var cur = current[p];
+                    var pred = allTreePredictions[m][p];
+                    for (int i = 0; i < n; i++) cur[i] -= step * pred[i];
+                }
             }
         }
 
-        return Enumerable.Range(0, n).Select(i => Distribution(current, i)).ToArray();
+        var distributions = new IParametricDistribution<T>[n];
+        for (int i = 0; i < n; i++) distributions[i] = Distribution(current, i);
+        return distributions;
     }
 
     /// <summary>

@@ -265,7 +265,16 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         _trainable ??= new HashSet<Tensor<T>>(
             AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_network.TrainableLayers().Cast<ILayer<T>>().ToList(), -1),
             TensorReferenceComparer<Tensor<T>>.Instance);
-        return candidates.Where(_trainable.Contains).ToList();
+        var selected = candidates.Where(_trainable.Contains).ToList();
+        if (selected.Count == 0 && candidates.Count > 0)
+        {
+            // Deserialization / parameter restoration can replace layer weight tensor instances; refresh the reference cache.
+            _trainable = new HashSet<Tensor<T>>(
+                AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_network.TrainableLayers().Cast<ILayer<T>>().ToList(), -1),
+                TensorReferenceComparer<Tensor<T>>.Instance);
+            selected = candidates.Where(_trainable.Contains).ToList();
+        }
+        return selected;
     }
 
     /// <inheritdoc />

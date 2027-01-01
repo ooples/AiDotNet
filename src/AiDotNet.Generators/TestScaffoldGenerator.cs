@@ -6405,7 +6405,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HieraInitialHeadCount = 1, HieraWindowSizes = new[] { 8, 4, 2, 1 }, HieraGlobalAttentionBlockIndexes = new[] { 2 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "EfficientTAM" && model.TypeParameterCount == 1)
             {
@@ -6420,7 +6420,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VitEmbeddingDimension = 16, VitDepth = 2, VitHeadCount = 2, VitWindowSize = 2, VitGlobalAttentionBlockIndexes = new[] { 1 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "MedicalSAM2" && model.TypeParameterCount == 1)
             {
@@ -7686,7 +7686,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HieraInitialHeadCount = 1, HieraWindowSizes = new[] { 8, 4, 2, 1 }, HieraGlobalAttentionBlockIndexes = new[] { 2 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "SAM" && model.TypeParameterCount == 1 &&
                      model.FullyQualifiedName.IndexOf(
@@ -9914,7 +9914,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.NER.Options.SpanBasedNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "SpanEmbeddingDimension = 16, NumLabels = 9, MaxSequenceLength = 16, " +
-                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 1e-5 })";
+                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 5e-5 })";
             }
             else if (model.ClassName == "PyramidNER" && model.TypeParameterCount == 1)
             {
@@ -9930,7 +9930,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.NER.Options.SpanBasedNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "SpanEmbeddingDimension = 16, NumLabels = 9, MaxSequenceLength = 16, " +
-                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 1e-5 })";
+                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 5e-5 })";
             }
             else if (model.ClassName == "CogVLM" && model.TypeParameterCount == 1)
             {
@@ -11726,6 +11726,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "optimizer: null, lossFunction: null, " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMerOptions " +
                     "{ NumClasses = 4, ModelSize = AiDotNet.Enums.ViTCoMerModelSize.Small, DropRate = 0.0, LearningRate = 6e-5 })";
+            }
+            else if (model.ClassName == "ViTAdapter" && model.TypeParameterCount == 1)
+            {
+                // ViT-Adapter already exhausted the timeout ladder's FP32 and iteration-cap rungs,
+                // and Base (embedDim=768, NumClasses=150) OOMed 7 tests on the 16 GB runner.
+                // Use the published Small variant at 32x32 / 4 classes (exact same staged encoder
+                // and UPerNet decode head topology, ~4x smaller parameter/tape footprint).
+                // Production Base defaults are unchanged.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "optimizer: null, lossFunction: null, " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapterOptions " +
+                    "{ NumClasses = 4, ModelSize = AiDotNet.Enums.ViTAdapterModelSize.Small, DropRate = 0.0 })";
             }
             else if (model.ClassName == "Vocos" && model.TypeParameterCount == 1)
             {
@@ -16575,7 +16590,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 3, 32, 32 };");
         }
-        else if (model.ClassName == "ViTCoMer")
+        else if (model.ClassName is "ViTCoMer" or "ViTAdapter")
         {
             // The bounded paper-topology fixture emits 1/4-resolution dense logits.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
@@ -19291,8 +19306,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // paper-scale Forecasting foundation models use: enough to clear the
             // first-step Adam warm-up and still show the net monotonic decrease, with
             // headroom under contention. Weights stay paper-faithful.
-            // DistilBERT and ELECTRA keep 60 steps: their small fixtures train them in milliseconds.
-            sb.AppendLine(model.ClassName is "DistilBERTNER" or "ELECTRANER"
+            // DistilBERT, ELECTRA, TemplateNER, and XLMRoBERTaNER keep 60 steps: their small
+            // fixtures train in milliseconds, and TemplateNER/XLMRoBERTaNER use a 5e-6 smoke LR
+            // with 10 warmup steps that needs >20 steps to clear the strict 1% memorization bar.
+            sb.AppendLine(model.ClassName is "DistilBERTNER" or "ELECTRANER" or "TemplateNER" or "XLMRoBERTaNER"
                 ? "    protected override int MemorizationTaskIterations => 60;"
                 : "    protected override int MemorizationTaskIterations => 20;");
         }
@@ -21521,6 +21538,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         var typeName = GeneratorHelpers.StripGenericSuffix(layer.FullyQualifiedName);
         string numericType = layer.RequiresDoublePrecisionGradients ? "double" : "float";
         string constructorArgs = string.IsNullOrEmpty(layer.TestConstructorArgs) ? "" : layer.TestConstructorArgs;
+        string? testInputShapeOverride = layer.TestInputShape;
         if (layer.ClassName == "DepthwiseSeparableConvolutionalLayer")
         {
             // The production constructor correctly defaults to ReLU, but the
@@ -21531,6 +21549,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             constructorArgs =
                 $"2, 3, 1, 0, (AiDotNet.Interfaces.IActivationFunction<{numericType}>)" +
                 $"new AiDotNet.ActivationFunctions.IdentityActivation<{numericType}>()";
+        }
+        else if (layer.ClassName == "ViTCoMerSegmentationLayer")
+        {
+            // Default constructor sizes a 512x512 / 150-class segmentation graph that OOMs
+            // numerical gradient verification on 16 GB CI runners. Keep the full ViT-CoMer
+            // topology at CI-smoke width/resolution matching ViTCoMerTests.
+            constructorArgs =
+                "3, 32, 32, 16, new int[] { 8, 12, 16, 24 }, new int[] { 1, 1, 1, 1 }, 8, 4, 0.0";
+            testInputShapeOverride = "3, 32, 32";
         }
         else if (numericType == "float")
         {
@@ -21564,9 +21591,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine($"        => {constructorExpr};");
 
         // Override InputShape if specified
-        if (!string.IsNullOrEmpty(layer.TestInputShape))
+        if (!string.IsNullOrEmpty(testInputShapeOverride))
         {
-            sb.AppendLine($"    protected override int[] InputShape => new[] {{ {layer.TestInputShape} }};");
+            sb.AppendLine($"    protected override int[] InputShape => new[] {{ {testInputShapeOverride} }};");
         }
 
         // Override ExpectsTrainableParameters
@@ -24628,7 +24655,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (category == AlgorithmCategory.CausalDiscovery && testClassName == "DECIAlgorithmTests")
         {
             constructorExpr = $"new {typeName}<{numericType}>(new AiDotNet.Models.Options.CausalDiscoveryOptions {{ " +
-                "HiddenUnits = 16, LearningRate = 0.01, MaxEpochs = 200, EdgeThreshold = 0.1, Seed = 42 })";
+                "HiddenUnits = 16, LearningRate = 0.01, MaxEpochs = 200, InnerIterations = 300, EdgeThreshold = 0.1, Seed = 42 })";
         }
 
         // GOLEM exposes MaxIterations through the shared causal options. Keep

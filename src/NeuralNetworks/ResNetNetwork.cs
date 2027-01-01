@@ -176,14 +176,15 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
         }
 
         var inputShape = architecture.GetInputShape();
-        if (inputShape[0] != options.InputChannels ||
-            inputShape[1] != options.InputHeight ||
-            inputShape[2] != options.InputWidth)
+        var expectedInputShape = options.InputShape;
+        if (inputShape[0] != expectedInputShape[0] ||
+            inputShape[1] != expectedInputShape[1] ||
+            inputShape[2] != expectedInputShape[2])
         {
             throw new ArgumentException(
                 $"Architecture input shape [{inputShape[0]}, {inputShape[1]}, {inputShape[2]}] " +
                 $"does not match options input shape " +
-                $"[{options.InputChannels}, {options.InputHeight}, {options.InputWidth}].",
+                $"[{expectedInputShape[0]}, {expectedInputShape[1]}, {expectedInputShape[2]}].",
                 nameof(architecture));
         }
     }

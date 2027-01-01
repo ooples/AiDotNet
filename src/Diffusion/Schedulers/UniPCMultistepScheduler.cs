@@ -39,6 +39,8 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class UniPCMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerTrainingTarget<T>
 {
+    /// <inheritdoc />
+    private protected override bool UsesStandardForwardDiffusion => false;
     private readonly int _solverOrder;
     private readonly bool _useFlowSigmas;
     private readonly double _flowShift;

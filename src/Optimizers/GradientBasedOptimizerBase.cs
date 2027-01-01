@@ -1482,6 +1482,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double tolerance)
     {
         if (epoch <= 0) return false;
+        // A strictly flat score (e.g. quantized accuracy or a constant plateau before patience expires)
+        // is governed by EarlyStoppingPatience rather than stopping after a single flat epoch.
+        if (Options.EarlyStoppingPatience > 1
+            && epoch < Options.EarlyStoppingPatience
+            && NumOps.Equals(previous.FitnessScore, current.FitnessScore))
+            return false;
         return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
     }
 
@@ -7994,11 +8000,66 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private readonly Dictionary<Tensor<T>, (IGpuBuffer Buffer, IDirectGpuBackend Backend)> _cachedGpuGradBuffers =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly List<ConcurrentDictionary<Tensor<T>, Tensor<T>>> _trackedOptimizerStateTables = new();
     private readonly object _cachedGpuGradBuffersLock = new();
 
     private protected virtual void DisposeCachedGpuBuffersCore()
     {
         DisposeCachedGpuGradBuffers();
+        DisposeTrackedOptimizerStateTables();
+    }
+
+    private void TrackOptimizerStateTable(ConcurrentDictionary<Tensor<T>, Tensor<T>> stateTable)
+    {
+        lock (_cachedGpuGradBuffersLock)
+        {
+            for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
+            {
+                if (ReferenceEquals(_trackedOptimizerStateTables[i], stateTable))
+                {
+                    return;
+                }
+            }
+
+            _trackedOptimizerStateTables.Add(stateTable);
+        }
+    }
+
+    private void DisposeTrackedOptimizerStateTables()
+    {
+        lock (_cachedGpuGradBuffersLock)
+        {
+            bool releasedAnyDeviceBuffer = false;
+            for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
+            {
+                var table = _trackedOptimizerStateTables[i];
+                List<(Tensor<T> Key, Tensor<T> State)>? gpuEntries = null;
+                foreach (var kvp in table)
+                {
+                    var stateTensor = kvp.Value;
+                    if (stateTensor is not null && (stateTensor.IsGpuResident || stateTensor.HasPendingGpuData))
+                    {
+                        (gpuEntries ??= new List<(Tensor<T>, Tensor<T>)>()).Add((kvp.Key, stateTensor));
+                    }
+                }
+
+                if (gpuEntries is null) continue;
+
+                for (int j = 0; j < gpuEntries.Count; j++)
+                {
+                    var (key, stateTensor) = gpuEntries[j];
+                    var hostCopy = new Tensor<T>(stateTensor.ToArray(), (int[])stateTensor._shape.Clone());
+                    table[key] = hostCopy;
+                    stateTensor.Dispose();
+                    releasedAnyDeviceBuffer = true;
+                }
+            }
+
+            if (releasedAnyDeviceBuffer)
+            {
+                InvalidateTapeStateFastPathCache();
+            }
+        }
     }
 
     private protected void DisposeCachedGpuGradBuffers()
@@ -8038,6 +8099,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Tensor<T> param,
         bool createStateOnDevice)
     {
+        TrackOptimizerStateTable(stateTable);
         if (stateTable.TryGetValue(param, out var existing))
         {
             if (existing._shape.SequenceEqual(param._shape))

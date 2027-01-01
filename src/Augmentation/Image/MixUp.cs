@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Augmentation;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -96,17 +98,51 @@ public class MixUp<T> : LabelMixingAugmentationBase<T, ImageTensor<T>>
             throw new ArgumentException("Images must have the same dimensions for MixUp");
         }
 
-        var result = image1.Clone();
+        var result = image1.CreateEmptyLike();
         int height = result.Height;
         int width = result.Width;
         int channels = result.Channels;
 
         // Mix pixels: result = λ * image1 + (1 - λ) * image2
-        var engine = Engine;
-        var mixed = engine.TensorAdd(
-            engine.TensorMultiplyScalar(image1.ToPlanarTensor(), NumOps.FromDouble(lambda)),
-            engine.TensorMultiplyScalar(image2.ToPlanarTensor(), NumOps.FromDouble(1 - lambda)));
-        result.SetFromPlanarTensor(mixed);
+        if (image1.ChannelOrder == image2.ChannelOrder && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            int count = channels * height * width;
+            var src1 = image1.Data.Contiguous().AsSpan();
+            var src2 = image2.Data.Contiguous().AsSpan();
+            var dst = result.Data.AsWritableSpan();
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float s1 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src1));
+                ref float s2 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src2));
+                ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+                float l1 = (float)lambda;
+                float l2 = (float)(1.0 - lambda);
+                for (int i = 0; i < count; i++)
+                {
+                    Unsafe.Add(ref d, i) = Unsafe.Add(ref s1, i) * l1 + Unsafe.Add(ref s2, i) * l2;
+                }
+            }
+            else
+            {
+                ref double s1 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src1));
+                ref double s2 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src2));
+                ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+                double l2 = 1.0 - lambda;
+                for (int i = 0; i < count; i++)
+                {
+                    Unsafe.Add(ref d, i) = Unsafe.Add(ref s1, i) * lambda + Unsafe.Add(ref s2, i) * l2;
+                }
+            }
+        }
+        else
+        {
+            var engine = Engine;
+            var mixed = engine.TensorAdd(
+                engine.TensorMultiplyScalar(image1.ToPlanarTensor(), NumOps.FromDouble(lambda)),
+                engine.TensorMultiplyScalar(image2.ToPlanarTensor(), NumOps.FromDouble(1 - lambda)));
+            result.SetFromPlanarTensor(mixed);
+        }
 
         // Raise event for label mixing
         if (labels1 is not null && labels2 is not null)

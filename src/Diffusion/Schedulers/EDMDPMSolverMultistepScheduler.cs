@@ -36,6 +36,8 @@ namespace AiDotNet.Diffusion.Schedulers;
 public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>,
     IContinuousModelTimesteps, IEdmOutputPreconditioning
 {
+    /// <inheritdoc />
+    private protected override bool UsesStandardForwardDiffusion => false;
     private readonly double _sigmaMin;
     private readonly double _sigmaMax;
     private readonly double _sigmaData;

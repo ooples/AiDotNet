@@ -54,6 +54,9 @@ public abstract class ModelHyperparameterOptions : NeuralNetworkOptions
     [AiDotNet.Attributes.PaperDefault(1.0, Source = "Library safeguard: global L2 gradient norm clipping at 1.0 (Pascanu et al. 2013, Sec. 4.2)")]
     [AiDotNet.Attributes.OptionBehaviourExempt("Medical SAM 2 clips at MedicalSAM2Options.MaxGradientNorm, the SAM 2 recipe's 0.1 (Ravi et al. 2024 Table 12).", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("A detection backbone refuses standalone training: it trains inside its parent detector (Faster R-CNN, SSD), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.", ModelType = typeof(AiDotNet.ComputerVision.Detection.Backbones.VGG16Backbone<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("A detection backbone refuses standalone training: it trains inside its parent detector (YOLO), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.", ModelType = typeof(AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YoloStagedBackboneBase<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("A detection backbone refuses standalone training: it trains inside its parent detector (YOLO), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.", ModelType = typeof(AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv9Backbone<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("A detection backbone refuses standalone training: it trains inside its parent detector (YOLO), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.", ModelType = typeof(AiDotNet.ComputerVision.Detection.Backbones.CSPDarknet<>))]
     public double MaxGradNorm
     {
         get => _maxGradNorm;

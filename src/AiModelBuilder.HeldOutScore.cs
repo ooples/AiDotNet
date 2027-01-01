@@ -48,7 +48,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         score = error = MathHelper.GetNumericOperations<T>().Zero;
         if (!rows.TryJoin(backend, out var inputs, out var targets, out var predictions)) return false;
         var scoring = UnwrapOptimizer(_optimizer) ?? new NormalOptimizer<T, TInput, TOutput>(null);
-        score = scoring.ScorePredictions(rows.Calculator, model, inputs, targets, predictions);
+        try
+        {
+            score = scoring.ScorePredictions(rows.Calculator, model, inputs, targets, predictions);
+        }
+        catch (Helpers.UnavailableScoreException ex)
+        {
+            // Predictions and targets do not match elementwise (e.g. class logits vs class-index targets)
+            // for an error-stats calculator; fall back to the training objective validation loss.
+            System.Diagnostics.Trace.TraceWarning(
+                "Held-out fitness calculator '{0}' could not score predictions; its score will not be used. {1}",
+                rows.Calculator.GetType().Name, ex);
+            return false;
+        }
         error = rows.Calculator.IsHigherScoreBetter ? MathHelper.GetNumericOperations<T>().Negate(score) : score;
         return true;
     }

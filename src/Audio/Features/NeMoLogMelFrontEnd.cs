@@ -64,6 +64,116 @@ internal sealed class NeMoLogMelFrontEnd<T>
         int samples = audio.Length;
         if (samples <= _fftSize / 2)
             throw new ArgumentException($"The recording needs more than {_fftSize / 2} samples, got {samples}.", nameof(audio));
+
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            var xFast = new Tensor<T>(new[] { 1, samples });
+            if (typeof(T) == typeof(float))
+            {
+                var src = ((Tensor<float>)(object)audio).Data.Span;
+                var dst = ((Tensor<float>)(object)xFast).Data.Span;
+                const float preEmphF = (float)PreEmphasis;
+                dst[0] = src[0];
+                for (int i = 1; i < samples; i++)
+                    dst[i] = src[i] - preEmphF * src[i - 1];
+            }
+            else
+            {
+                var src = ((Tensor<double>)(object)audio).Data.Span;
+                var dst = ((Tensor<double>)(object)xFast).Data.Span;
+                dst[0] = src[0];
+                for (int i = 1; i < samples; i++)
+                    dst[i] = src[i] - PreEmphasis * src[i - 1];
+            }
+
+            engine.STFT(xFast, _fftSize, _hopLength, _window, center: true, out var magFast, out _);
+            int binsFast = (_fftSize / 2) + 1, framesFast = magFast.Length / binsFast;
+            var powerFast = new Tensor<T>(new[] { framesFast, binsFast });
+            if (typeof(T) == typeof(float))
+            {
+                var mSpan = ((Tensor<float>)(object)magFast).Data.Span;
+                var pSpan = ((Tensor<float>)(object)powerFast).Data.Span;
+                for (int b = 0; b < binsFast; b++)
+                {
+                    int srcRow = b * framesFast;
+                    for (int f = 0; f < framesFast; f++)
+                    {
+                        float v = mSpan[srcRow + f];
+                        pSpan[f * binsFast + b] = v * v;
+                    }
+                }
+            }
+            else
+            {
+                var mSpan = ((Tensor<double>)(object)magFast).Data.Span;
+                var pSpan = ((Tensor<double>)(object)powerFast).Data.Span;
+                for (int b = 0; b < binsFast; b++)
+                {
+                    int srcRow = b * framesFast;
+                    for (int f = 0; f < framesFast; f++)
+                    {
+                        double v = mSpan[srcRow + f];
+                        pSpan[f * binsFast + b] = v * v;
+                    }
+                }
+            }
+
+            var melFast = engine.TensorMatMul(powerFast, _filterbank);
+            var outFast = new Tensor<T>(new[] { 1, _numMels, framesFast });
+            double invDenom = 1.0 / Math.Max(1, framesFast - 1);
+            if (typeof(T) == typeof(float))
+            {
+                var melSpan = ((Tensor<float>)(object)melFast).Data.Span;
+                var oSpan = ((Tensor<float>)(object)outFast).Data.Span;
+                const float logGuardF = (float)LogGuard;
+                const float devGuardF = (float)DeviationGuard;
+                for (int i = 0; i < melSpan.Length; i++)
+                    melSpan[i] = (float)Math.Log(melSpan[i] + logGuardF);
+                for (int m = 0; m < _numMels; m++)
+                {
+                    double sum = 0.0;
+                    for (int f = 0; f < framesFast; f++)
+                        sum += melSpan[f * _numMels + m];
+                    float mean = (float)(sum / framesFast);
+                    double varSum = 0.0;
+                    for (int f = 0; f < framesFast; f++)
+                    {
+                        float d = melSpan[f * _numMels + m] - mean;
+                        varSum += (double)d * d;
+                    }
+                    float invStd = 1.0f / ((float)Math.Sqrt(varSum * invDenom) + devGuardF);
+                    int dstRow = m * framesFast;
+                    for (int f = 0; f < framesFast; f++)
+                        oSpan[dstRow + f] = (melSpan[f * _numMels + m] - mean) * invStd;
+                }
+            }
+            else
+            {
+                var melSpan = ((Tensor<double>)(object)melFast).Data.Span;
+                var oSpan = ((Tensor<double>)(object)outFast).Data.Span;
+                for (int i = 0; i < melSpan.Length; i++)
+                    melSpan[i] = Math.Log(melSpan[i] + LogGuard);
+                for (int m = 0; m < _numMels; m++)
+                {
+                    double sum = 0.0;
+                    for (int f = 0; f < framesFast; f++)
+                        sum += melSpan[f * _numMels + m];
+                    double mean = sum / framesFast;
+                    double varSum = 0.0;
+                    for (int f = 0; f < framesFast; f++)
+                    {
+                        double d = melSpan[f * _numMels + m] - mean;
+                        varSum += d * d;
+                    }
+                    double invStd = 1.0 / (Math.Sqrt(varSum * invDenom) + DeviationGuard);
+                    int dstRow = m * framesFast;
+                    for (int f = 0; f < framesFast; f++)
+                        oSpan[dstRow + f] = (melSpan[f * _numMels + m] - mean) * invStd;
+                }
+            }
+            return outFast;
+        }
+
         var x = engine.Reshape(audio, new[] { 1, samples });
         var first = engine.TensorSlice(x, new[] { 0, 0 }, new[] { 1, 1 });
         var emphasized = engine.TensorSubtract(

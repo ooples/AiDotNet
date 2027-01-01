@@ -311,6 +311,10 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         => HasPaperLayers;
 
     /// <inheritdoc />
+    // Paper-layer training runs host-side monotonic alignment search per step.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Glow-TTS finds its own alignment (monotonic alignment search), so a token/mel pair is its whole supervision.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {

@@ -1892,10 +1892,14 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
             // handled by the auto-generated ReturnPooledParameters hook
             // invoked from LayerBase.Dispose(bool) — issue #1136 plan part 3.
 
-            // Clear other managed resources (CPU)
+            // Dispose and clear cached forward/backward tensors (may hold GPU buffers).
+            _weightsGradient?.Dispose();
             _weightsGradient = null;
+            _biasesGradient?.Dispose();
             _biasesGradient = null;
+            _lastPreActivationGpu?.Dispose();
             _lastPreActivationGpu = null;
+            _lastOutputGpu?.Dispose();
             _lastOutputGpu = null;
         }
 

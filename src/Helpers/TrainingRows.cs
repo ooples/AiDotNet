@@ -30,6 +30,15 @@ internal interface IModelWithoutScores
 }
 
 /// <summary>
+/// Thrown by <see cref="MissingScores.Read{TValue}"/> when a requested score cannot be computed for the model's
+/// prediction/target layout (e.g. class-index targets against class-score logits).
+/// </summary>
+internal sealed class UnavailableScoreException : InvalidOperationException
+{
+    internal UnavailableScoreException(string message) : base(message) { }
+}
+
+/// <summary>
 /// Scores that don't exist: reading one throws an error with the reason instead of returning a number without meaning.
 /// </summary>
 internal static class MissingScores
@@ -38,9 +47,9 @@ internal static class MissingScores
     internal static string? ReasonFor(object? model) => (model as IModelWithoutScores)?.NoScoreReason;
 
     /// <summary>The value, or an error with the reason why there is none.</summary>
-    /// <exception cref="InvalidOperationException">There is a reason.</exception>
+    /// <exception cref="UnavailableScoreException">There is a reason.</exception>
     internal static TValue Read<TValue>(TValue value, string? reason, string name)
-        => reason is null ? value : throw new InvalidOperationException($"{name} is not available. {reason}");
+        => reason is null ? value : throw new UnavailableScoreException($"{name} is not available. {reason}");
 
     /// <summary>Stops a search that would have to rank models by a score that doesn't exist.</summary>
     /// <exception cref="NotSupportedException">The model has no score.</exception>

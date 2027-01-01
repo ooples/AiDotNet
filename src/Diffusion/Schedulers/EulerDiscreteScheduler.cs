@@ -347,6 +347,33 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
         int stepIndex = FindTimestepIndex(timestep);
         T sigma = _sigmas[stepIndex];
         T sigmaNext = _sigmas[stepIndex + 1];
+        T dt = NumOps.Subtract(sigmaNext, sigma);
+
+        // Fused single-pass path when sample clipping is not active (1 allocation instead of 4-7).
+        if (!Config.ClipSample && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            switch (Config.PredictionType)
+            {
+                case DiffusionPredictionType.Sample:
+                {
+                    T dtOverSigma = NumOps.Divide(dt, sigma);
+                    return SchedulerTensorOps.LinearCombine2(
+                        sample, NumOps.Add(NumOps.One, dtOverSigma),
+                        modelOutput, NumOps.Negate(dtOverSigma));
+                }
+
+                case DiffusionPredictionType.VPrediction:
+                {
+                    T sigmaSqPlusOne = NumOps.Add(NumOps.Multiply(sigma, sigma), NumOps.One);
+                    T cSample = NumOps.Add(NumOps.One, NumOps.Divide(NumOps.Multiply(dt, sigma), sigmaSqPlusOne));
+                    T cModel = NumOps.Divide(dt, NumOps.Sqrt(sigmaSqPlusOne));
+                    return SchedulerTensorOps.LinearCombine2(sample, cSample, modelOutput, cModel);
+                }
+
+                default: // Epsilon: d = eps, x_{t-1} = x_t + dt * eps
+                    return SchedulerTensorOps.LinearCombine2(sample, NumOps.One, modelOutput, dt);
+            }
+        }
 
         // Convert model output to denoised prediction based on prediction type
         Vector<T> predOriginal;
@@ -381,7 +408,6 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
         derivative = Engine.Divide(derivative, sigma);
 
         // Euler step: x_{t-1} = x_t + d * (sigma_{t-1} - sigma_t)
-        T dt = NumOps.Subtract(sigmaNext, sigma);
         var step = Engine.Multiply(derivative, dt);
         var prevSample = Engine.Add(sample, step);
 

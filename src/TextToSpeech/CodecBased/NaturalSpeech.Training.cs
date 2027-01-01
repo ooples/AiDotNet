@@ -28,6 +28,10 @@ public partial class NaturalSpeech<T>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => HasPaperLayers ? OptimizerFor("generator") : null;
 
     /// <inheritdoc />
+    // Paper-layer sample training prepares host utterance state and draws per-step RNG outside the objective closure.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");

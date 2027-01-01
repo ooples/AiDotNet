@@ -1937,7 +1937,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     private bool TryScoreOutputs(
         ILossFunction<T> lossFunction, TOutput predictions, TOutput expectedOutput, Vector<T>? expectedVector, out T loss)
     {
-        if (lossFunction is CrossEntropyWithLogitsLoss<T>
+        if (lossFunction is CrossEntropyWithLogitsLoss<T> or Algorithms.EmbeddingObjectiveLoss<T>
             && AsBatchTensor(predictions) is { } predictedRows
             && AsBatchTensor(expectedOutput, allowVector: true) is { } targetRows)
         {
