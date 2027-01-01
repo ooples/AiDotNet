@@ -70,6 +70,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         });
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
         state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
+        state.DeclareString("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
         if (this is IInternalStateRegistrant registrant)
             registrant.RegisterInternalState(state);
     }
@@ -29207,6 +29208,50 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// seed-wired), so it never introduces determinism the source did not already have.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// The per-layer <see cref="Layers.LayerBase{T}.RandomSeed"/> values in the order
+    /// <see cref="CopyLayerRandomSeedRecursive"/> walks them, so a loaded model draws the same dropout and other
+    /// stochastic streams as a copy of the model it was saved from.
+    /// </summary>
+    /// <remarks>
+    /// Layer serialization does not carry the seed. Without it a loaded model kept the seeds of the fresh instance it
+    /// was loaded into, and training it again diverged from training a copy (MobileNetV3's dropout, for one).
+    /// </remarks>
+    private string? CaptureLayerRandomSeeds()
+    {
+        var seeds = new List<string>();
+        foreach (var layer in _layers) CollectLayerRandomSeeds(layer, seeds);
+        return seeds.Count == 0 ? null : string.Join(",", seeds);
+    }
+
+    private static void CollectLayerRandomSeeds(ILayer<T> layer, List<string> seeds)
+    {
+        if (layer is not Layers.LayerBase<T> layerBase) return;
+        seeds.Add(layerBase.RandomSeed is int seed ? seed.ToString(System.Globalization.CultureInfo.InvariantCulture) : "-");
+        foreach (var sub in layerBase.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
+    }
+
+    private void RestoreLayerRandomSeeds(string? serialized)
+    {
+        // A file saved before the seeds were recorded leaves the layers as constructed.
+        if (string.IsNullOrEmpty(serialized)) return;
+        var seeds = new Queue<string>(serialized.Split(','));
+        foreach (var layer in _layers)
+        {
+            if (seeds.Count == 0) return;
+            RestoreLayerRandomSeedRecursive(layer, seeds);
+        }
+    }
+
+    private static void RestoreLayerRandomSeedRecursive(ILayer<T> layer, Queue<string> seeds)
+    {
+        if (layer is not Layers.LayerBase<T> layerBase || seeds.Count == 0) return;
+        string entry = seeds.Dequeue();
+        layerBase.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int seed) ? seed : null;
+        foreach (var sub in layerBase.GetSubLayers()) RestoreLayerRandomSeedRecursive(sub, seeds);
+    }
+
     private void CopyLayerRandomSeedsTo(NeuralNetworkBase<T> destination)
     {
         var srcLayers = _layers;
