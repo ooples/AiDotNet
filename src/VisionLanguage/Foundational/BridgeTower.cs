@@ -52,13 +52,14 @@ namespace AiDotNet.VisionLanguage.Foundational;
     Year = 2023,
     Authors = "Xu et al."
 )]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0.01,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, WeightDecay = 0.01, Beta1 = 0.9, Beta2 = 0.98, Epsilon = 1e-8,
                 ReferenceBatchSize = 4096,
-                Source = "Xu et al. 2023, Sec. 4: the AdamW optimizer with a base learning rate of 2e-5 "
-                        + "and a weight decay of 0.01, pre-training for 100k steps at a batch size of "
-                        + "4,096. The model keeps its own optimizer and is verified against this record "
-                        + "rather than built from it: 2e-5 is a 100k-step rate and leaves the loss flat "
-                        + "over the handful of steps a conformance run performs.")]
+                Source = "Xu et al. 2023, appendix G, pre-training hyperparameters of BridgeTower-Base: AdamW, learning "
+                        + "rate 1e-5, weight decay 0.01, Adam epsilon 1e-8, beta1 0.9, beta2 0.98, batch size 4,096, 100k "
+                        + "steps with 10k warmup and linear decay. Sec. 4.1 says 2e-5, but the appendix table and the "
+                        + "released scripts/pre_train.sh (microsoft/BridgeTower 90f4bac, learning_rate=1e-5) agree on 1e-5. "
+                        + "The model keeps its own optimizer and is verified against this record; the five-times rate of "
+                        + "the cross-modal layers is not applied.")]
 public partial class BridgeTower<T> : VisionLanguageModelBase<T>, IVisionLanguageFusionModel<T>
 {
     private readonly BridgeTowerOptions _options;
@@ -107,7 +108,15 @@ public partial class BridgeTower<T> : VisionLanguageModelBase<T>, IVisionLanguag
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this));
+            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                // The rate and the weight decay come from the options; the moments from the paper.
+                new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate,
+                    WeightDecay = _options.WeightDecay,
+                    Beta2 = 0.98,
+                    Epsilon = 1e-8,
+                }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.FusionDim;

@@ -98,7 +98,6 @@
 1	ChangedSettings|AiDotNet.Video.FrameInterpolation.UPRNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.Unchanged
 1	Defaults|AiDotNet.Audio.AudioGen.AudioGenModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Audio.Classification.AST`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta1=0.95, UseAdaptiveBetas=False, LearningRateScheduler=SequentialLRScheduler)
@@ -2287,9 +2286,9 @@
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Paraformer`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Paraformer`1|Options.LabelSmoothing=0.1
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Paraformer`1|Options.WarmupSteps=30000
-1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASRSmall`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0)
+1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASRSmall`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASRSmall`1|Options.WarmupSteps=0
-1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0)
+1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR`1|Options.WarmupSteps=0
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.SeACo`1|Options.BiasLabelSmoothing=0.1
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.SeACo`1|Options.LabelSmoothing=0.1
@@ -3975,7 +3974,6 @@
 1	Defaults|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1|Options.WeightDecay=null
-1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95, WeightDecay=0.2)
 1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.CLIPA`1|Options.LearningRate=null
@@ -4059,7 +4057,6 @@
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SAM`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SAM`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SAM`1|Options.WeightDecay=0.05
-1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP2`1|Optimizer=AdamWOptimizer(InitialLearningRate=1E-05)
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP2`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP2`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP2`1|Options.LearningRate=null
@@ -4068,18 +4065,14 @@
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIPSO`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIPSO`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIPSO`1|Options.WeightDecay=0.05
-1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0.0001)
+1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP`1|Optimizer=AdafactorOptimizer(InitialLearningRate=0.0001, Beta1=0.9, Beta2=0.95, WeightDecay=0.0001)
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP`1|Options.LabelSmoothing=0
-1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.VisionLanguage.Encoders.SigLIP`1|Options.WeightDecay=0.0001
 1	Defaults|AiDotNet.VisionLanguage.Encoders.ViT`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAdaptiveBetas=False)
 1	Defaults|AiDotNet.VisionLanguage.Encoders.ViT`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Encoders.ViT`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.VisionLanguage.Encoders.ViT`1|Options.WeightDecay=0.05
-1	Defaults|AiDotNet.VisionLanguage.Foundational.BridgeTower`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.VisionLanguage.Foundational.BridgeTower`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.VisionLanguage.Foundational.BridgeTower`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.VisionLanguage.Foundational.BridgeTower`1|Options.WeightDecay=0.01
 1	Defaults|AiDotNet.VisionLanguage.Foundational.LXMERT`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=PolynomialLRScheduler)
 1	Defaults|AiDotNet.VisionLanguage.Foundational.LXMERT`1|Options.DropoutRate=0.1
@@ -4093,7 +4086,6 @@
 1	Defaults|AiDotNet.VisionLanguage.Foundational.Oscar`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.Foundational.Oscar`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.VisionLanguage.Foundational.Oscar`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.VisionLanguage.Foundational.UNITER`1|Optimizer=AdamWOptimizer(InitialLearningRate=5E-05, Beta2=0.98, Epsilon=1E-06, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.VisionLanguage.Foundational.UNITER`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.Foundational.UNITER`1|Options.EndLearningRate=0
 1	Defaults|AiDotNet.VisionLanguage.Foundational.UNITER`1|Options.LearningRate=5E-05
@@ -4117,9 +4109,7 @@
 1	Defaults|AiDotNet.VisionLanguage.Foundational.VinVL`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.Foundational.VinVL`1|Options.LearningRate=5E-05
 1	Defaults|AiDotNet.VisionLanguage.Foundational.VinVL`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.VisionLanguage.Foundational.VisualBERT`1|Optimizer=AdamWOptimizer(InitialLearningRate=2E-05)
 1	Defaults|AiDotNet.VisionLanguage.Foundational.VisualBERT`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.VisionLanguage.Foundational.VisualBERT`1|Options.LearningRate=2E-05
 1	Defaults|AiDotNet.VisionLanguage.Foundational.VisualBERT`1|Options.WeightDecay=0.01
 1	Defaults|AiDotNet.VisionLanguage.Generative.BLIP3`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.VisionLanguage.Generative.BLIP3`1|Options.DropoutRate=0.1

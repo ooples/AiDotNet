@@ -107,10 +107,9 @@ public partial class VisualBERT<T> : VisionLanguageModelBase<T>, IVisionLanguage
         _options = options ?? new VisualBERTOptions();
         Options = _options;
         _useNativeMode = true;
-        // VisualBERT fine-tuning uses a maximum learning rate of 2e-5 (Li et al.,
-        // 2019, Appendix A). Honor the public options instead of AdamW's generic
-        // 1e-2 default; the previous hard-coded 2e-4 rate overshot after the model
-        // had already reached a good minimum.
+        // The options' rate: VisualBERT pre-trains at a maximum of 5e-5 (Li et al., 2019, Appendix A),
+        // and a model built here trains from scratch. Honor the public options instead of AdamW's
+        // generic default; a hard-coded 2e-4 rate overshot after the model had reached a good minimum.
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

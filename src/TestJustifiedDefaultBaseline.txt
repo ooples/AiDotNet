@@ -39,7 +39,6 @@
 1	AiDotNet.Video.FrameInterpolation.MoG`1.ctor
 1	AiDotNet.Video.FrameInterpolation.RIFE`1.DefaultNumFlowBlocks
 1	AiDotNet.VisionLanguage.Encoders.BiomedCLIP`1.ctor
-1	AiDotNet.VisionLanguage.Encoders.SigLIP2`1.ctor
 1	AiDotNet.VisionLanguage.InstructionTuned.CogVLM2Options.ctor
 1	AiDotNet.VisionLanguage.Medical.MedFlamingo`1.ctor
 1	AiDotNet.VisionLanguage.Robotics.Octo`1.ctor
