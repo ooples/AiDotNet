@@ -13640,13 +13640,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // GOT-OCR2 (Wei et al. 2024): SAM ViTDet-B (windowed + global blocks, decomposed relative positions,
                 // conv neck) -> two stride-2 convs -> a Qwen decoder whose ChatML prompt holds one <imgpad> slot per
                 // image token. The IDENTICAL architecture at CI-smoke size: a 128 px page, patch 16 (an 8x8 grid, 4x4
-                // windows, every 2nd block global) and 4 image tokens.
+                // windows, every 2nd of 3 blocks global, so that every 3rd is valid too) and 4 image tokens.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 64), " +
                     "new AiDotNet.VisionLanguage.Document.GOTOCR2Options { ImageSize = 128, PatchSize = 16, VisionDim = 16, " +
-                    "NumVisionLayers = 2, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
+                    "NumVisionLayers = 3, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
                     "DecoderDim = 16, NumDecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderFeedForwardDim = 32, " +
                     "VocabSize = 64, MaxSequenceLength = 160, " +
                     "MaxGenerationLength = 4, DropoutRate = 0.0 }) { TrainOnFirstTokenScores = true }";
