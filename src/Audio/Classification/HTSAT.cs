@@ -325,25 +325,32 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
         if (!IsPublishedNetwork) return base.PredictCore(input);
         // Several events can sound at once, so each has a probability of its own.
-        var clip = Engine.Sigmoid(Engine.ReduceMean(base.PredictCore(Images(input, out _)), new[] { 1 }, keepDims: false));
-        return input.Rank > 2 ? clip : Engine.Reshape(clip, new[] { clip.Length });
+        var spectrograms = ToSpectrograms(input);
+        var clip = Engine.Sigmoid(Engine.ReduceMean(base.PredictCore(Images(spectrograms, out _)), new[] { 1 }, keepDims: false));
+        return spectrograms.Rank > 2 ? clip : Engine.Reshape(clip, new[] { clip.Length });
     }
 
     /// <inheritdoc />
     /// <remarks>Every event's score in the clip, before the sigmoid.</remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
         => IsPublishedNetwork
-            ? Engine.ReduceMean(base.ForwardForTraining(Images(input, out _)), new[] { 1 }, keepDims: false)
+            ? Engine.ReduceMean(base.ForwardForTraining(Images(ToSpectrograms(input), out _)), new[] { 1 }, keepDims: false)
             : base.ForwardForTraining(input);
 
     /// <summary>Every event's probability at every step in time, <c>[B, steps, events]</c>.</summary>
-    internal Tensor<T> StepProbabilities(Tensor<T> input) => Engine.Sigmoid(base.PredictCore(Images(input, out _)));
+    internal Tensor<T> StepProbabilities(Tensor<T> input) => Engine.Sigmoid(base.PredictCore(Images(ToSpectrograms(input), out _)));
 
     // Layers of the caller's own take and return what they like.
     private bool IsPublishedNetwork => Layers.Count > 0 && Layers[Layers.Count - 1] is TokenSemanticLayer<T>;
 
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => IsPublishedNetwork ? _options.NumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _options.FftSize;
+
     /// <summary>
-    /// Spectrograms <c>[B, 1, T, F]</c> of themselves, <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row. One that fits into the image more than once
+    /// Spectrograms <c>[B, 1, T, F]</c> of themselves, <c>[B, T, F]</c> or <c>[T, F]</c>. One that fits into the image more than once
     /// is repeated, as the authors do.
     /// </summary>
     private Tensor<T> Images(Tensor<T> input, out int repeats)
@@ -351,10 +358,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         int bins = _options.NumMels;
         repeats = 1;
         if (input.Length == 0 || input.Length % bins != 0 || (input.Rank == 4 && (input.Shape[1] != 1 || input.Shape[3] != bins))) return input;
-        int batch = input.Rank >= 3
-            ? input.Shape[0]
-            : (input.Rank == 2 && input.Shape[1] != bins && input.Shape[1] % bins == 0 ? input.Shape[0] : 1);
-        int frames = input.Length / batch / bins;
+        int batch = input.Rank >= 3 ? input.Shape[0] : 1, frames = input.Length / batch / bins;
         var x = Engine.Reshape(input, new[] { batch, 1, frames, bins });
         repeats = Math.Max(1, bins * _options.NumSemanticGroups * _options.NumSemanticGroups / frames);
         return repeats == 1 ? x : Engine.TensorConcatenate(Enumerable.Repeat(x, repeats).ToArray(), 2);

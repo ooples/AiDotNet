@@ -298,10 +298,11 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
         // Several events can sound at once, so each has a probability of its own.
-        var output = Scores(input);
+        var clips = ToSpectrograms(input);
+        var output = Scores(clips);
         if (!IsPublishedNetwork) return Engine.Sigmoid(output);
         var probabilities = Engine.Sigmoid(FrequencyDynamicNetworkLayer<T>.Frames(output));
-        return input.Rank > 2 ? probabilities : Engine.Reshape(probabilities, new[] { probabilities.Shape[1], probabilities.Shape[2] });
+        return clips.Rank > 2 ? probabilities : Engine.Reshape(probabilities, new[] { probabilities.Shape[1], probabilities.Shape[2] });
     }
 
     /// <inheritdoc />
@@ -309,7 +310,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (!IsPublishedNetwork) return base.ForwardForTraining(input);
-        var output = base.ForwardForTraining(Clips(input));
+        var output = base.ForwardForTraining(Clips(ToSpectrograms(input)));
         return LossFunction is FDYSEDLoss<T> ? output : FrequencyDynamicNetworkLayer<T>.Frames(output);
     }
 
@@ -318,7 +319,13 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     // Layers of the caller's own take and return what they like.
     private bool IsPublishedNetwork => Layers.Count == 1 && Layers[0] is FrequencyDynamicNetworkLayer<T>;
 
-    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row.</summary>
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => IsPublishedNetwork ? _options.NumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _options.FftSize;
+
+    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c> or <c>[T, F]</c>.</summary>
     private Tensor<T> Clips(Tensor<T> input)
     {
         if (input.Rank > 3 || input.Length == 0 || input.Length % _options.NumMels != 0) return input;
@@ -381,8 +388,9 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var x = Engine.Reshape(audio, new[] { audio.Length });
-        var peak = NumOps.ToDouble(Engine.ReduceMax(Engine.TensorAbs(x), new[] { 0 }, keepDims: false).ToArray()[0]);
-        _melSpectrogram.STFT.MagnitudeAndPhase(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(1 / (peak + 1e-10))), out var magnitude, out _);
+        // The peak stays a tensor: a compiled plan has to find it again in every recording.
+        var peak = Engine.TensorAddScalar(Engine.ReduceMax(Engine.TensorAbs(x), new[] { 0 }, keepDims: true), NumOps.FromDouble(1e-10));
+        _melSpectrogram.STFT.MagnitudeAndPhase(Engine.TensorDivide(x, Engine.TensorBroadcastTo(peak, x.Shape.ToArray())), out var magnitude, out _);
         var bands = Engine.TensorMax(_melSpectrogram.FromPowerSpectrogram(magnitude), NumOps.FromDouble(LeastAmplitude));
         bands = Engine.TensorClamp(Engine.TensorMultiplyScalar(Engine.TensorLog(bands), NumOps.FromDouble(20 / Math.Log(10))),
             NumOps.FromDouble(LeastDecibels), NumOps.FromDouble(MostDecibels));

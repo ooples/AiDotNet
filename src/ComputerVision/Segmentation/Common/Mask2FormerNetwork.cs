@@ -1046,6 +1046,8 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         }
         var table = new Tensor<double>(new[] { 1, length, levels, 2 }, new Vector<double>(values)).Cast<T>();
         var result = batch == 1 ? table : _engine.TensorBroadcastTo(table, new[] { batch, length, levels, 2 });
+        // The engine reuses the memory of a prediction's tensors afterwards, so the kept points own their values.
+        result = new Tensor<T>(result.ToArray(), result.Shape.ToArray());
         if (_refPointCache.Count > 16) _refPointCache.Clear();
         _refPointCache[key] = result;
         return result;

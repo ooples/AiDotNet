@@ -57,12 +57,20 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
         => PaperSgdMomentum(0.02 / 16, 0.9);
 
+    /// <summary>
+    /// One GPU's share of the paper's batch, because the model trains on one device (Cai and Vasconcelos 2018, Sec. 5.1:
+    /// eight GPUs, "each holding one image per iteration").
+    /// </summary>
+    private protected override int SampleBatchSize => 1;
+
     [AiDotNet.Attributes.Scratch]
     private Random? _trainingRandom;
     private readonly RPN<T> _rpn;
     private readonly RoIAlign<T> _roiAlign;
     private readonly List<CascadeStage<T>> _stages;
     private readonly int _roiOutputSize;
+    // Saved under the constructor parameter's name: a reopened result rebuilds the model from its constructor's arguments.
+    [Newtonsoft.Json.JsonProperty("numStages")]
     private readonly int _numStages;
     private readonly double[] _iouThresholds;
 
@@ -219,9 +227,9 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         int width = input.Shape[3];
         var gold = targets[0].Select(target => TwoStageTargets.PixelCorners(target, width, height)).ToList();
         var goldClasses = targets[0].Select(target => target.ClassId).ToList();
-        var random = _trainingRandom ??= Options.Seed is int seed
+        var random = EvaluationRandom ?? (_trainingRandom ??= Options.Seed is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
-            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
         List<BoundingBox<T>> anchors = new();
         TrainWithTargets(input, targets,
             image => ForwardForTraining(image, gold, out anchors),

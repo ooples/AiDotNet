@@ -602,14 +602,21 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Logits(input);
 
     /// <summary>
-    /// Per-label logits of log-mel patches: <c>[frames, mels]</c> gives <c>[labels]</c>, <c>[batch, frames, mels]</c> gives
-    /// <c>[batch, labels]</c>.
+    /// Per-label logits of recordings or log-mel patches: <c>[samples]</c> or <c>[frames, mels]</c> gives <c>[labels]</c>,
+    /// <c>[batch, samples]</c> or <c>[batch, frames, mels]</c> gives <c>[batch, labels]</c>.
     /// </summary>
     private Tensor<T> Logits(Tensor<T> input)
     {
+        input = ToSpectrograms(input);
         var current = Run(input, Layers.Count);
         return input.Rank == 2 && current.Rank == 2 && current.Shape[0] == 1 ? Engine.Reshape(current, new[] { current.Shape[1] }) : current;
     }
+
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => _useNativeMode ? _options.NumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _options.FftSize;
 
     /// <summary>The convolutional trunk's output <c>[batch, channels, height, width]</c> for log-mel patches, the
     /// activations the global average pooling reduces (6 x 4 for a 96 x 64 patch).</summary>

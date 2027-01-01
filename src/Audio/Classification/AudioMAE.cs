@@ -203,7 +203,7 @@ public partial class AudioMAE<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        return EncodePoolClassify(input);
+        return EncodePoolClassify(ToSpectrograms(input));
     }
 
     /// <summary>
@@ -230,7 +230,20 @@ public partial class AudioMAE<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     }
 
     /// <summary>Training forward — the same encoder → average-pool → linear path as inference.</summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => EncodePoolClassify(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => EncodePoolClassify(ToSpectrograms(input));
+
+    // Layers of the caller's own take and return what they like.
+    private bool HasDefaultLayers => _useNativeMode && Architecture.Layers is not { Count: > 0 };
+
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => HasDefaultLayers ? _options.NumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _options.FftSize;
+
+    /// <inheritdoc />
+    /// <remarks>The tokens are mel frames, or flattened patches that the caller has cut.</remarks>
+    private protected override bool IsSpectrogramWidth(int width) => base.IsSpectrogramWidth(width) || width == _options.PatchSize * _options.PatchSize;
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
@@ -264,7 +277,7 @@ public partial class AudioMAE<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     {
         Tensor<T> output;
         if (IsOnnxMode && OnnxEncoder is not null) { output = OnnxEncoder.Run(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]])); }
-        else if (_useNativeMode) { output = Predict(AudioEventDetectionOps.Flatten(Engine, melSpec)); }
+        else if (_useNativeMode) { output = Predict(HasDefaultLayers ? melSpec : AudioEventDetectionOps.Flatten(Engine, melSpec)); }
         else { throw new InvalidOperationException("No model available for classification. Provide an ONNX model path or use native training mode."); }
         return AudioEventDetectionOps.SigmoidScores(Engine, output, ClassLabels.Count);
     }

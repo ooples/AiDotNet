@@ -22,7 +22,7 @@ public class PANNsPaperTests
         0.3979463367524307, 0.8280086828543874, 0.3327620533372943, 0.42552796199011417, 0.8377709988462209, 0.30140662428073456,
     };
 
-    private static PANNs<double> Create(params (string Option, object Value)[] changes) => new(
+    internal static PANNs<double> Create(params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 16, outputSize: 3),
         BandSplitRNNReference.Changed(new PANNsOptions
         {

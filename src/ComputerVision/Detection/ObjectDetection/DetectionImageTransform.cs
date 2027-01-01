@@ -173,6 +173,21 @@ internal readonly struct DetectionImageTransform
             Clip(x2 / gainX, _imageWidth), Clip(y2 / gainY, _imageHeight));
     }
 
+    /// <summary>Objects normalized against an image, normalized against the resized and padded input instead.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Four coordinates for each of an image's few objects.")]
+    internal static IReadOnlyList<DetectionTrainingTarget<T>> PadTargets<T>(
+        DetectionImageTransform transform, IReadOnlyList<DetectionTrainingTarget<T>> objects)
+    {
+        if (transform.Right == 0 && transform.Bottom == 0) return objects;
+        var ops = MathHelper.GetNumericOperations<T>();
+        T gainX = ops.FromDouble((double)transform.ResizedWidth / (transform.ResizedWidth + transform.Right));
+        T gainY = ops.FromDouble((double)transform.ResizedHeight / (transform.ResizedHeight + transform.Bottom));
+        return objects.Select(target => target is null
+            ? throw new ArgumentException("A list of objects cannot contain null.", nameof(objects))
+            : new DetectionTrainingTarget<T>(target.ClassId, ops.Multiply(target.CenterX, gainX), ops.Multiply(target.CenterY, gainY),
+                ops.Multiply(target.Width, gainX), ops.Multiply(target.Height, gainY))).ToList();
+    }
+
     /// <summary>A box in the model's numeric type.</summary>
     internal static BoundingBox<T> CreateBox<T>(double x1, double y1, double x2, double y2)
     {

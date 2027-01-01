@@ -113,6 +113,12 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     /// <remarks>A method, not a property: the parameter registry names components after the members that hold them.</remarks>
     internal DinoDetectionTransformer<T> GetTransformer() => _transformer;
 
+    /// <summary>
+    /// One GPU's share of the paper's batch of 16 (Zhang et al. 2022, appendix D.3), because the model trains on one device:
+    /// IDEA-Research/DINO trains the 4-scale model with 2 images on each of 8 GPUs (DINO_4scale.py: <c>batch_size = 2</c>).
+    /// </summary>
+    private protected override int SampleBatchSize => 2;
+
     /// <inheritdoc/>
     /// <remarks>
     /// One step of the reference objective: the Hungarian set loss of the final layer, of every intermediate
@@ -128,10 +134,11 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         targets.ValidateForModel(input.Shape[0], _trainingClassCount, _dino.NumQueries);
 
         var plan = ContrastiveDenoising<T>.Plan(targets, _trainingClassCount, _dino.DenoisingQueries,
-            _dino.LabelNoiseRatio, _dino.BoxNoiseScale, _denoisingRandom);
-        DetrPass<T> preStepPass;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            _dino.LabelNoiseRatio, _dino.BoxNoiseScale, EvaluationRandom ?? _denoisingRandom);
+        DetrPass<T>? preStepPass = null;
+        if (EvaluationRandom is null)
         {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             SetTrainingMode(true);
             preStepPass = _transformer.Forward(BackboneLevels(input), plan);
         }
@@ -148,7 +155,7 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
                 var current = pass ?? throw new InvalidOperationException("DINO's training forward did not run.");
                 return Objective(current, batch);
             });
-        LastTrainingRecord = DetrTrainingRecord<T>.Capture(preStepPass, NumOps.ToDouble(GetLastLoss()));
+        if (preStepPass is not null) LastTrainingRecord = DetrTrainingRecord<T>.Capture(preStepPass, NumOps.ToDouble(GetLastLoss()));
     }
 
     /// <inheritdoc/>
