@@ -457,8 +457,14 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
     private bool IsActivated(FeedForwardProjection projection)
         => projection == (_gated ? FeedForwardProjection.Gate : FeedForwardProjection.Up);
 
+    internal (int In, int Out) ProjectionShape(FeedForwardProjection projection)
+        => projection == FeedForwardProjection.Down ? (_ffnDim, _hiddenSize) : (_hiddenSize, _ffnDim);
+
+    // What the constructor builds again on its own, which includes whether there is a bias.
     private bool IsBuiltIn(FeedForwardProjection projection, LayerBase<T> layer)
-        => layer is DenseLayer<T> && !(IsActivated(projection) && _activatesProjection);
+        => layer is DenseLayer<T> dense
+            && dense.UseBias == (_ffnBiasMode != BiasMode.Never)
+            && !(IsActivated(projection) && _activatesProjection);
 
     /// <summary>
     /// One of the FFN projections as a linear layer: the layer put there with <see cref="ReplaceProjection"/>, the
@@ -487,8 +493,8 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
     {
         if (replacement is null) throw new ArgumentNullException(nameof(replacement));
         var previous = Installed(projection) ?? throw new InvalidOperationException("This block's feed-forward network has no gate projection.");
-        bool down = projection == FeedForwardProjection.Down;
-        RequireWidths(replacement, down ? _ffnDim : _hiddenSize, down ? _hiddenSize : _ffnDim);
+        var (inputs, outputs) = ProjectionShape(projection);
+        RequireWidths(replacement, inputs, outputs);
 
         if (IsActivated(projection))
         {

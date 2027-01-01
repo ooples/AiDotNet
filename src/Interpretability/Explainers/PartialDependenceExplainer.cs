@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -156,6 +157,7 @@ public class PartialDependenceExplainer<T> : IGlobalExplainer<T, PartialDependen
     /// <summary>
     /// Computes partial dependence for a single feature.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Updates a single column in-place on a reusable Matrix<T> and writes ICE curves directly without per-grid-point matrix clones or transposes.")]
     private void ComputeSingleFeaturePD(int featureIndex, PartialDependenceResult<T> result)
     {
         int n = _backgroundData.Rows;
@@ -163,32 +165,44 @@ public class PartialDependenceExplainer<T> : IGlobalExplainer<T, PartialDependen
 
         // Create grid over the range of the feature
         var gridValues = FeatureGrid(featureIndex);
-        result.GridValues[featureIndex] = gridValues.ToArray();
+        var gridArray = gridValues.ToArray();
+        result.GridValues[featureIndex] = gridArray;
 
-        // Compute PDP values
-        var pdValues = new List<T>(_gridResolution);
-        var predictionsByGrid = new List<Vector<T>>(_gridResolution);
-        foreach (T gridValue in gridValues)
+        // Reuse a single cloned matrix across all grid points
+        var modifiedData = _backgroundData.Clone();
+        var pdValues = new T[_gridResolution];
+        Matrix<T>? iceValues = _computeIce ? new Matrix<T>(n, _gridResolution) : null;
+
+        for (int g = 0; g < _gridResolution; g++)
         {
+            T gridValue = gridArray[g];
+            for (int row = 0; row < n; row++)
+            {
+                modifiedData[row, featureIndex] = gridValue;
+            }
+
             // Get predictions with the feature set to the grid value
-            var predictions = _predictFunction(WithPinnedColumns(featureIndex, gridValue));
+            var predictions = _predictFunction(modifiedData);
 
             // Validate prediction vector length matches number of samples
             if (predictions.Length != n)
                 throw new InvalidOperationException($"Prediction function returned {predictions.Length} values but expected {n} (one per sample).");
 
-            pdValues.Add(engine.Mean(predictions));
-            if (_computeIce)
-                predictionsByGrid.Add(predictions);
+            pdValues[g] = engine.Mean(predictions);
+            if (iceValues != null)
+            {
+                for (int row = 0; row < n; row++)
+                {
+                    iceValues[row, g] = predictions[row];
+                }
+            }
         }
 
-        result.PartialDependence[featureIndex] = pdValues.ToArray();
+        result.PartialDependence[featureIndex] = pdValues;
 
         if (_computeIce)
         {
-            // ICE curves: one row per sample, one column per grid value
-            var iceValues = engine.MatrixTranspose(ExplainerTensorOps<T>.Stack(predictionsByGrid).ToMatrix());
-            (result.IceCurves ?? throw new InvalidOperationException("IceCurves has not been initialized."))[featureIndex] = iceValues;
+            (result.IceCurves ?? throw new InvalidOperationException("IceCurves has not been initialized."))[featureIndex] = iceValues!;
         }
     }
 
@@ -239,6 +253,7 @@ public class PartialDependenceExplainer<T> : IGlobalExplainer<T, PartialDependen
     /// is different from their individual effects).
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Updates two columns in-place on a reusable Matrix<T> across the 2D grid without gridResolution^2 matrix clones.")]
     public PartialDependence2DResult<T> ComputeInteraction(int feature1Index, int feature2Index)
     {
         int n = _backgroundData.Rows;
@@ -250,18 +265,33 @@ public class PartialDependenceExplainer<T> : IGlobalExplainer<T, PartialDependen
             throw new ArgumentOutOfRangeException(nameof(feature2Index));
 
         // Compute grids for both features
-        var grid1 = FeatureGrid(feature1Index);
-        var grid2 = FeatureGrid(feature2Index);
+        var grid1 = FeatureGrid(feature1Index).ToArray();
+        var grid2 = FeatureGrid(feature2Index).ToArray();
 
-        // Compute 2D PDP
+        // Compute 2D PDP reusing a single cloned matrix
         var engine = AiDotNetEngine.Current;
-        var pdValues = new List<T>(_gridResolution * _gridResolution);
-        foreach (T value1 in grid1)
+        var modifiedData = _backgroundData.Clone();
+        var pd2D = new Matrix<T>(_gridResolution, _gridResolution);
+
+        for (int i = 0; i < _gridResolution; i++)
         {
-            foreach (T value2 in grid2)
+            T value1 = grid1[i];
+            for (int row = 0; row < n; row++)
             {
-                var predictions = _predictFunction(WithPinnedColumns(feature1Index, value1, feature2Index, value2));
-                pdValues.Add(engine.Mean(predictions.GetSubVector(0, n)));
+                modifiedData[row, feature1Index] = value1;
+            }
+
+            for (int j = 0; j < _gridResolution; j++)
+            {
+                T value2 = grid2[j];
+                for (int row = 0; row < n; row++)
+                {
+                    modifiedData[row, feature2Index] = value2;
+                }
+
+                var predictions = _predictFunction(modifiedData);
+                var slice = predictions.Length == n ? predictions : predictions.GetSubVector(0, n);
+                pd2D[i, j] = engine.Mean(slice);
             }
         }
 
@@ -271,9 +301,9 @@ public class PartialDependenceExplainer<T> : IGlobalExplainer<T, PartialDependen
             Feature2Index = feature2Index,
             Feature1Name = _featureNames?[feature1Index] ?? $"Feature {feature1Index}",
             Feature2Name = _featureNames?[feature2Index] ?? $"Feature {feature2Index}",
-            Grid1Values = grid1.ToArray(),
-            Grid2Values = grid2.ToArray(),
-            PartialDependence2D = new Tensor<T>(new[] { _gridResolution, _gridResolution }, new Vector<T>(pdValues)).ToMatrix()
+            Grid1Values = grid1,
+            Grid2Values = grid2,
+            PartialDependence2D = pd2D
         };
     }
 }

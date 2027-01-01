@@ -4,16 +4,20 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Configuration;
+using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Inference;
 using AiDotNet.Interfaces;
 using AiDotNet.LoRA;
 using AiDotNet.LoRA.Adapters;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using Xunit;
@@ -705,6 +709,144 @@ public class DecoderBlockLoRATests
         var before = block.Forward(x).ToArray();
         new DefaultLoRAConfiguration<double>(Rank, 4).ApplyLoRA(block);
         Assert.True(Largest(before, block.Forward(x).ToArray()) < 1e-9);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneAttentionWithoutACache_DecodesAsTheWholePrefix(bool adapted)
+    {
+        await Task.Yield();
+        var network = Decoder();
+        if (adapted) AllProjections(LoRAAdapterKind.LoRA).ApplyLoRA(network.Layers[1]);
+        else
+        {
+            var window = new GroupedQueryAttentionLayer<double>(Steps, Hidden, Heads, KeyValueHeads, useCausalMask: true, slidingWindowSize: 2);
+            network.Layers[1] = new PreLNTransformerBlock<double>(Hidden, Ffn, window, new SiLUActivation<double>(), true, 1e-5);
+        }
+
+        foreach (bool paged in new[] { false, true })
+        {
+            var configuration = new InferenceOptimizationConfig
+            {
+                EnableKVCache = true, EnablePagedKVCache = paged, EnableFlashAttention = false, AttentionMasking = AttentionMaskingMode.Causal
+            };
+            var (optimized, _) = new InferenceOptimizer<double>(configuration).OptimizeForInference(network, cloneModel: true);
+            Assert.Equal(2, optimized.Layers.OfType<PreLNTransformerBlock<double>>()
+                .Count(block => block.AttentionLayer is GroupedQueryAttentionLayer<double>));
+
+            // What the text reader does: one more token when there is a cache, the whole prefix when there is none.
+            var result = new AiModelResult<double, Tensor<double>, Tensor<double>>(new AiModelResultOptions<double, Tensor<double>, Tensor<double>>
+            {
+                OptimizationResult = new OptimizationResult<double, Tensor<double>, Tensor<double>> { BestSolution = network },
+                PreprocessingInfo = new PreprocessingInfo<double, Tensor<double>, Tensor<double>>(),
+                InferenceOptimizationConfig = configuration
+            });
+            using var session = result.BeginInferenceSession();
+            using var sequence = session.CreateSequence();
+            var tokens = Tokens().ToArray();
+            for (int length = 1; length <= Steps; length++)
+            {
+                var prefix = new Tensor<double>([1, length], new Vector<double>(tokens.Take(length).ToArray()));
+                var next = sequence.IsKvCacheActive ? new Tensor<double>([1, 1], new Vector<double>([tokens[length - 1]])) : prefix;
+                var decoded = sequence.Predict(next).ToArray();
+                var full = network.Predict(prefix).ToArray();
+                Assert.True(Largest(full.Skip(full.Length - Vocab).ToArray(), decoded.Skip(decoded.Length - Vocab).ToArray()) < 1e-9);
+            }
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ARefusedConfiguration_LeavesTheModelAsItWas()
+    {
+        // The rank fits q_proj (16 to 16) and not k_proj (16 to 8).
+        DefaultLoRAConfiguration<double> TooWide() => new(Rank * 5, 4) { TargetModules = new[] { "q_proj", "up_proj", "k_proj" } };
+        DefaultLoRAConfiguration<double> Unknown() => new(Rank, 4) { TargetModules = new[] { "q_proj" }, AdapterKind = (LoRAAdapterKind)99 };
+        foreach (var make in new Func<DefaultLoRAConfiguration<double>>[] { TooWide, Unknown })
+        {
+            var network = Decoder();
+            int trainable = TapeTrainingStep<double>.CollectParameters(network.Layers, 7).Count;
+            var before = Output(network);
+            Assert.ThrowsAny<Exception>(() => make().ApplyLoRA(network.Layers[1]));
+            await Assert.ThrowsAnyAsync<Exception>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(network)
+                .ConfigureDataLoader(DataLoaders.FromTensors(Tokens(), Targets()))
+                .ConfigureLoRA(make())
+                .BuildAsync());
+            Assert.Empty(Adapters(network));
+            Assert.Equal(trainable, TapeTrainingStep<double>.CollectParameters(network.Layers, 8).Count);
+            Assert.Equal(before, Output(network));
+
+            // Another try starts from the unchanged model.
+            new DefaultLoRAConfiguration<double>(Rank, 4) { TargetModules = new[] { "k_proj" } }.ApplyLoRA(network.Layers[1]);
+            Assert.Single(Adapters(network));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SteppingWithAnAdapter_KeepsNothingOfTheSteps()
+    {
+        await Task.Yield();
+        var attention = (GroupedQueryAttentionLayer<double>)((PreLNTransformerBlock<double>)Decoder().Layers[1]).AttentionLayer;
+        AllProjections(LoRAAdapterKind.LoRA).ApplyLoRA(attention);
+        attention.SetTrainingMode(true);
+        var state = attention.CreateStepState(1);
+        for (int s = 0; s < 3; s++) attention.Step(new Tensor<double>([1, 1, Hidden]), state);
+
+        var cache = typeof(LayerBase<double>).GetField("_preActivationCache", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(cache);
+        int Kept(ILayer<double> layer) => ((System.Collections.ICollection?)cache.GetValue(layer))?.Count + layer.GetSubLayers().Sum(Kept) ?? 0;
+        Assert.Equal(0, Kept(attention));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReplacementWithAnotherBias_Reloads(bool blockHasBias)
+    {
+        await Task.Yield();
+        NeuralNetwork<double> Network()
+        {
+            var network = Decoder();
+            network.Layers[1] = new PreLNTransformerBlock<double>(Hidden, Ffn, ((PreLNTransformerBlock<double>)network.Layers[1]).AttentionLayer,
+                new SiLUActivation<double>(), true, 1e-5, blockHasBias ? BiasMode.Always : BiasMode.Never);
+            network.Predict(Tokens());
+            return network;
+        }
+
+        var saved = Network();
+        var block = (PreLNTransformerBlock<double>)saved.Layers[1];
+        foreach (var (projection, inputs, outputs) in new[] { (FeedForwardProjection.Gate, Hidden, Ffn), (FeedForwardProjection.Down, Ffn, Hidden) })
+        {
+            var dense = new DenseLayer<double>(outputs, activationFunction: new IdentityActivation<double>(), biasMode: blockHasBias ? BiasMode.Never : BiasMode.Always);
+            dense.ResolveFromShape([inputs]);
+            var values = dense.GetParameters();
+            for (int i = 0; i < values.Length; i++) values[i] = 0.2 * Math.Cos(i + 1);
+            dense.SetParameters(values);
+            block.ReplaceProjection(projection, dense);
+        }
+
+        var expected = Output(saved);
+        var loaded = Network();
+        loaded.Deserialize(saved.Serialize());
+        Assert.Equal(expected, Output(loaded));
+        Assert.Equal(expected, Output((NeuralNetwork<double>)saved.Clone()));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("00")]
+    [InlineData("0.01")]
+    [InlineData("99999999999")]
+    [InlineData("+1")]
+    [InlineData("")]
+    public async Task AFrozenPathWrittenAnotherWay_IsRefused(string path)
+    {
+        await Task.Yield();
+        var block = new BottleneckBlock<double>(8, stride: 2);
+        var metadata = block.GetMetadata().ToDictionary(pair => pair.Key, pair => (object)pair.Value);
+        metadata[LayerBase<double>.FrozenInsideMetadataKey] = path;
+        var error = Assert.ThrowsAny<Exception>(() => DeserializationHelper.CreateLayerFromType<double>("BottleneckBlock`1", [4, 8, 8], [32, 4, 4], metadata));
+        Assert.Contains(LayerBase<double>.FrozenInsideMetadataKey, error.ToString());
     }
 
     [Fact(Timeout = 120000)]

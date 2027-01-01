@@ -453,28 +453,45 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     }
 
     /// <summary>
+    /// Refuses a configuration <see cref="ApplyLoRA"/> could not finish on <paramref name="layer"/>: an adapter type that
+    /// cannot be made or has no dropout, a rank above the width of a selected projection, or an adapter already there with
+    /// another <see cref="Dropout"/> (it stays, so it would train with a rate nobody asked for). Changes nothing, so a caller can ask about every
+    /// layer before it adapts the first one.
+    /// </summary>
+    internal void RequireAdaptable(ILayer<T> layer)
+    {
+        if (!IsLoRATarget(layer)) return;
+        // CreateAdapter calls the constructors of these two itself; any other type needs the common one.
+        var adapterType = ResolveAdapterType();
+        if (layer is not IGraphConvolutionLayer<T> && adapterType != typeof(LoRAPlusAdapter<T>) && adapterType != typeof(QLoRAAdapter<T>))
+            FindConstructor(adapterType);
+        if (_dropout > 0 && (layer is IGraphConvolutionLayer<T> || !LoRAAdapterBase<T>.IsConfigurableKind(adapterType)))
+            throw new NotSupportedException($"{adapterType.Name} has no input dropout.");
+
+        // Reading a projection copies its weights, so only a layer that has adapters is asked which ones.
+        bool hasAdapters = LoRAAdapterSlots.HasAdapters(layer);
+        foreach (var slot in LoRAAdapterSlots.In(layer))
+        {
+            if (_targetModules is not null && !_targetModules.Contains(slot.Module)) continue;
+            var installed = hasAdapters ? slot.Get() : null;
+            if (installed is LoRAAdapterBase<T> existing && existing.Dropout != _dropout)
+                throw new InvalidOperationException(FormattableString.Invariant(
+                    $"'{slot.Module}' already has an adapter with dropout {existing.Dropout}, and this configuration asks for {_dropout}. Merge it first or use the same rate."));
+            int width = Math.Min(slot.Inputs, slot.Outputs);
+            if (width > 0 && Rank > width && installed is not ILoRAAdapter<T>)
+                throw new ArgumentOutOfRangeException(nameof(Rank), Rank,
+                    $"'{slot.Module}' maps {slot.Inputs} values to {slot.Outputs}, so its rank cannot exceed {width}.");
+        }
+    }
+
+    /// <summary>
     /// Puts an adapter on each targeted projection of a decoder block or a grouped-query attention, and freezes the rest
     /// of it. A projection that already has an adapter keeps it. Attention of another kind inside a block has no such
     /// projections and gets no adapter.
     /// </summary>
-    /// <summary>
-    /// Refuses <paramref name="layer"/> when a projection this configuration adapts already has an adapter with another
-    /// <see cref="Dropout"/>: that adapter stays, so it would train with a rate nobody asked for.
-    /// </summary>
-    internal void RequireSameDropout(ILayer<T> layer)
-    {
-        foreach (var slot in LoRAAdapterSlots.In(layer))
-        {
-            if (_targetModules is not null && !_targetModules.Contains(slot.Module)) continue;
-            if (slot.Get() is LoRAAdapterBase<T> existing && existing.Dropout != _dropout)
-                throw new InvalidOperationException(FormattableString.Invariant(
-                    $"'{slot.Module}' already has an adapter with dropout {existing.Dropout}, and this configuration asks for {_dropout}. Merge it first or use the same rate."));
-        }
-    }
-
     private void AdaptProjections(LayerBase<T> layer)
     {
-        RequireSameDropout(layer);
+        RequireAdaptable(layer);
         if (FreezeBaseLayer) LoRAAdapterSlots.FreezeAllButAdapters(layer);
 
         foreach (var slot in LoRAAdapterSlots.In(layer))
@@ -729,19 +746,7 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
 
     private ILayer<T> CreateAdapterWithoutDropout(ILayer<T> layer)
     {
-        Type adapterType = AdapterKind switch
-        {
-            null => _adapterType,
-            LoRAAdapterKind.LoRA => typeof(StandardLoRAAdapter<T>),
-            LoRAAdapterKind.LoRAPlus => typeof(LoRAPlusAdapter<T>),
-            LoRAAdapterKind.DoRA => typeof(DoRAAdapter<T>),
-            LoRAAdapterKind.AdaLoRA => typeof(AdaLoRAAdapter<T>),
-            LoRAAdapterKind.VeRA => typeof(VeRAAdapter<T>),
-            LoRAAdapterKind.LoHa => typeof(LoHaAdapter<T>),
-            LoRAAdapterKind.LoKr => typeof(LoKrAdapter<T>),
-            LoRAAdapterKind.QLoRA => typeof(QLoRAAdapter<T>),
-            _ => throw new InvalidOperationException($"Unknown adapter kind '{AdapterKind}'.")
-        };
+        Type adapterType = ResolveAdapterType();
 
         if (adapterType == typeof(LoRAPlusAdapter<T>))
             return new LoRAPlusAdapter<T>(layer, Rank, Alpha, LearningRateRatio, FreezeBaseLayer);
@@ -752,59 +757,46 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
                 : new QLoRAAdapter<T>(layer, Rank, Alpha, freezeBaseLayer: FreezeBaseLayer);
         }
 
-        // Try to find a constructor matching (ILayer<T>, int, double, bool)
-        var constructors = adapterType.GetConstructors();
-
-        foreach (var ctor in constructors)
-        {
-            var parameters = ctor.GetParameters();
-            if (parameters.Length >= 4)
-            {
-                // Check first 4 parameters match expected types
-                bool firstFourMatch =
-                    typeof(ILayer<T>).IsAssignableFrom(parameters[0].ParameterType) &&
-                    parameters[1].ParameterType == typeof(int) &&
-                    parameters[2].ParameterType == typeof(double) &&
-                    parameters[3].ParameterType == typeof(bool);
-
-                if (firstFourMatch)
-                {
-                    // Check remaining parameters have defaults
-                    bool allRemainingHaveDefaults = true;
-                    for (int i = 4; i < parameters.Length; i++)
-                    {
-                        if (!parameters[i].HasDefaultValue)
-                        {
-                            allRemainingHaveDefaults = false;
-                            break;
-                        }
-                    }
-
-                    if (allRemainingHaveDefaults)
-                    {
-                        // Build parameter array with defaults for remaining parameters
-                        object?[] args = new object?[parameters.Length];
-                        args[0] = layer;
-                        args[1] = Rank;
-                        args[2] = Alpha;
-                        args[3] = FreezeBaseLayer;
-
-                        for (int i = 4; i < parameters.Length; i++)
-                        {
-                            args[i] = parameters[i].DefaultValue;
-                        }
-
-                        return (ILayer<T>)ctor.Invoke(args);
-                    }
-                }
-            }
-        }
-
-        // If no compatible constructor found, provide helpful error message
-        throw new InvalidOperationException(
-            $"Adapter type '{adapterType.Name}' does not have a compatible constructor signature. " +
-            $"Expected signature: (ILayer<T> layer, int rank, double alpha, bool freezeBaseLayer, ...) " +
-            $"where the 4th parameter is bool (freezeBaseLayer). " +
-            $"Use DefaultLoRAConfiguration with StandardLoRAAdapter (default) or pass a pre-created adapter instance.");
+        var constructor = FindConstructor(adapterType);
+        var parameters = constructor.GetParameters();
+        object?[] args = new object?[parameters.Length];
+        args[0] = layer;
+        args[1] = Rank;
+        args[2] = Alpha;
+        args[3] = FreezeBaseLayer;
+        for (int i = 4; i < parameters.Length; i++) args[i] = parameters[i].DefaultValue;
+        return (ILayer<T>)constructor.Invoke(args);
     }
+
+    private Type ResolveAdapterType() => AdapterKind switch
+    {
+        null => _adapterType,
+        LoRAAdapterKind.LoRA => typeof(StandardLoRAAdapter<T>),
+        LoRAAdapterKind.LoRAPlus => typeof(LoRAPlusAdapter<T>),
+        LoRAAdapterKind.DoRA => typeof(DoRAAdapter<T>),
+        LoRAAdapterKind.AdaLoRA => typeof(AdaLoRAAdapter<T>),
+        LoRAAdapterKind.VeRA => typeof(VeRAAdapter<T>),
+        LoRAAdapterKind.LoHa => typeof(LoHaAdapter<T>),
+        LoRAAdapterKind.LoKr => typeof(LoKrAdapter<T>),
+        LoRAAdapterKind.QLoRA => typeof(QLoRAAdapter<T>),
+        _ => throw new InvalidOperationException($"Unknown adapter kind '{AdapterKind}'.")
+    };
+
+    // The constructor taking (layer, rank, alpha, freezeBaseLayer) and, after those, only parameters with defaults.
+    private static System.Reflection.ConstructorInfo FindConstructor(Type adapterType)
+        => adapterType.GetConstructors().FirstOrDefault(constructor =>
+            {
+                var parameters = constructor.GetParameters();
+                return parameters.Length >= 4
+                    && typeof(ILayer<T>).IsAssignableFrom(parameters[0].ParameterType)
+                    && parameters[1].ParameterType == typeof(int)
+                    && parameters[2].ParameterType == typeof(double)
+                    && parameters[3].ParameterType == typeof(bool)
+                    && parameters.Skip(4).All(parameter => parameter.HasDefaultValue);
+            })
+            ?? throw new InvalidOperationException(
+                $"Adapter type '{adapterType.Name}' does not have a compatible constructor signature. " +
+                $"Expected signature: (ILayer<T> layer, int rank, double alpha, bool freezeBaseLayer, ...) " +
+                $"where the 4th parameter is bool (freezeBaseLayer). " +
+                $"Use DefaultLoRAConfiguration with StandardLoRAAdapter (default) or pass a pre-created adapter instance.");
 }

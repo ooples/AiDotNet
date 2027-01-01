@@ -1,3 +1,4 @@
+using System.Buffers;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 
@@ -40,36 +41,107 @@ public class DIoUNMS<T>
     /// </remarks>
     public List<Detection<T>> Apply(List<Detection<T>> detections, double diouThreshold)
     {
-        if (detections.Count == 0) return new List<Detection<T>>();
+        int n = detections.Count;
+        if (n == 0) return new List<Detection<T>>();
+        if (n == 1) return new List<Detection<T>>(1) { detections[0] };
 
-        // Sort by confidence (descending)
-        var sorted = detections
-            .OrderByDescending(d => _numOps.ToDouble(d.Confidence))
-            .ToList();
+        double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        int[] indices = ArrayPool<int>.Shared.Rent(n);
+        double[] x1 = ArrayPool<double>.Shared.Rent(n);
+        double[] y1 = ArrayPool<double>.Shared.Rent(n);
+        double[] x2 = ArrayPool<double>.Shared.Rent(n);
+        double[] y2 = ArrayPool<double>.Shared.Rent(n);
+        double[] areas = ArrayPool<double>.Shared.Rent(n);
+        double[] cx = ArrayPool<double>.Shared.Rent(n);
+        double[] cy = ArrayPool<double>.Shared.Rent(n);
+        bool[] suppressed = ArrayPool<bool>.Shared.Rent(n);
 
-        var kept = new List<Detection<T>>();
-        var suppressed = new bool[sorted.Count];
-
-        for (int i = 0; i < sorted.Count; i++)
+        try
         {
-            if (suppressed[i]) continue;
-
-            kept.Add(sorted[i]);
-
-            // Suppress all boxes with DIoU > threshold
-            for (int j = i + 1; j < sorted.Count; j++)
+            for (int i = 0; i < n; i++)
             {
-                if (suppressed[j]) continue;
+                var det = detections[i];
+                negScores[i] = -_numOps.ToDouble(det.Confidence);
+                indices[i] = i;
+                var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
+                x1[i] = bx1;
+                y1[i] = by1;
+                x2[i] = bx2;
+                y2[i] = by2;
+                double bw = bx2 - bx1;
+                double bh = by2 - by1;
+                areas[i] = (bw > 0 && bh > 0) ? bw * bh : 0.0;
+                cx[i] = (bx1 + bx2) * 0.5;
+                cy[i] = (by1 + by2) * 0.5;
+                suppressed[i] = false;
+            }
 
-                double diou = _nms.ComputeDIoU(sorted[i].Box, sorted[j].Box);
-                if (diou > diouThreshold)
+            Array.Sort(negScores, indices, 0, n);
+
+            var kept = new List<Detection<T>>();
+
+            for (int i = 0; i < n; i++)
+            {
+                if (suppressed[i]) continue;
+
+                int idxI = indices[i];
+                kept.Add(detections[idxI]);
+
+                double ix1 = x1[idxI];
+                double iy1 = y1[idxI];
+                double ix2 = x2[idxI];
+                double iy2 = y2[idxI];
+                double iArea = areas[idxI];
+                double icx = cx[idxI];
+                double icy = cy[idxI];
+
+                for (int j = i + 1; j < n; j++)
                 {
-                    suppressed[j] = true;
+                    if (suppressed[j]) continue;
+
+                    int idxJ = indices[j];
+                    double jx1 = x1[idxJ];
+                    double jy1 = y1[idxJ];
+                    double jx2 = x2[idxJ];
+                    double jy2 = y2[idxJ];
+
+                    double interW = Math.Min(ix2, jx2) - Math.Max(ix1, jx1);
+                    double interH = Math.Min(iy2, jy2) - Math.Max(iy1, jy1);
+                    double interArea = (interW > 0 && interH > 0) ? interW * interH : 0.0;
+                    double unionArea = iArea + areas[idxJ] - interArea;
+                    double iou = (interArea > 0 && unionArea > 0) ? interArea / unionArea : 0.0;
+
+                    double dcx = icx - cx[idxJ];
+                    double dcy = icy - cy[idxJ];
+                    double centerDistSq = dcx * dcx + dcy * dcy;
+
+                    double encW = Math.Max(ix2, jx2) - Math.Min(ix1, jx1);
+                    double encH = Math.Max(iy2, jy2) - Math.Min(iy1, jy1);
+                    double diagonalSq = encW * encW + encH * encH;
+
+                    double diou = diagonalSq > 0 ? iou - centerDistSq / diagonalSq : iou;
+                    if (diou > diouThreshold)
+                    {
+                        suppressed[j] = true;
+                    }
                 }
             }
-        }
 
-        return kept;
+            return kept;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<int>.Shared.Return(indices);
+            ArrayPool<double>.Shared.Return(x1);
+            ArrayPool<double>.Shared.Return(y1);
+            ArrayPool<double>.Shared.Return(x2);
+            ArrayPool<double>.Shared.Return(y2);
+            ArrayPool<double>.Shared.Return(areas);
+            ArrayPool<double>.Shared.Return(cx);
+            ArrayPool<double>.Shared.Return(cy);
+            ArrayPool<bool>.Shared.Return(suppressed);
+        }
     }
 
     /// <summary>
@@ -115,58 +187,128 @@ public class DIoUNMS<T>
         double baseDiouThreshold,
         double densityFactor = 0.5)
     {
-        if (detections.Count == 0) return new List<Detection<T>>();
+        int n = detections.Count;
+        if (n == 0) return new List<Detection<T>>();
+        if (n == 1) return new List<Detection<T>>(1) { detections[0] };
 
-        // Sort by confidence (descending)
-        var sorted = detections
-            .OrderByDescending(d => _numOps.ToDouble(d.Confidence))
-            .ToList();
+        double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        int[] indices = ArrayPool<int>.Shared.Rent(n);
+        double[] x1 = ArrayPool<double>.Shared.Rent(n);
+        double[] y1 = ArrayPool<double>.Shared.Rent(n);
+        double[] x2 = ArrayPool<double>.Shared.Rent(n);
+        double[] y2 = ArrayPool<double>.Shared.Rent(n);
+        double[] areas = ArrayPool<double>.Shared.Rent(n);
+        double[] cx = ArrayPool<double>.Shared.Rent(n);
+        double[] cy = ArrayPool<double>.Shared.Rent(n);
+        double[] iouRow = ArrayPool<double>.Shared.Rent(n);
+        bool[] suppressed = ArrayPool<bool>.Shared.Rent(n);
 
-        var kept = new List<Detection<T>>();
-        var suppressed = new bool[sorted.Count];
-
-        for (int i = 0; i < sorted.Count; i++)
+        try
         {
-            if (suppressed[i]) continue;
-
-            kept.Add(sorted[i]);
-
-            // Count nearby boxes to determine local density
-            int nearbyCount = 0;
-            for (int j = i + 1; j < sorted.Count; j++)
+            for (int i = 0; i < n; i++)
             {
-                if (suppressed[j]) continue;
+                var det = detections[i];
+                negScores[i] = -_numOps.ToDouble(det.Confidence);
+                indices[i] = i;
+                var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
+                x1[i] = bx1;
+                y1[i] = by1;
+                x2[i] = bx2;
+                y2[i] = by2;
+                double bw = bx2 - bx1;
+                double bh = by2 - by1;
+                areas[i] = (bw > 0 && bh > 0) ? bw * bh : 0.0;
+                cx[i] = (bx1 + bx2) * 0.5;
+                cy[i] = (by1 + by2) * 0.5;
+                suppressed[i] = false;
+            }
 
-                double iou = _nms.ComputeIoU(sorted[i].Box, sorted[j].Box);
-                if (iou > 0.1) // Low threshold to count "nearby" boxes
+            Array.Sort(negScores, indices, 0, n);
+
+            var kept = new List<Detection<T>>();
+
+            for (int i = 0; i < n; i++)
+            {
+                if (suppressed[i]) continue;
+
+                int idxI = indices[i];
+                kept.Add(detections[idxI]);
+
+                double ix1 = x1[idxI];
+                double iy1 = y1[idxI];
+                double ix2 = x2[idxI];
+                double iy2 = y2[idxI];
+                double iArea = areas[idxI];
+                double icx = cx[idxI];
+                double icy = cy[idxI];
+
+                // Compute IoU once per candidate and count nearby boxes
+                int nearbyCount = 0;
+                for (int j = i + 1; j < n; j++)
                 {
-                    nearbyCount++;
+                    if (suppressed[j]) continue;
+
+                    int idxJ = indices[j];
+                    double interW = Math.Min(ix2, x2[idxJ]) - Math.Max(ix1, x1[idxJ]);
+                    double interH = Math.Min(iy2, y2[idxJ]) - Math.Max(iy1, y1[idxJ]);
+                    double iou = 0.0;
+                    if (interW > 0 && interH > 0)
+                    {
+                        double interArea = interW * interH;
+                        double unionArea = iArea + areas[idxJ] - interArea;
+                        if (unionArea > 0) iou = interArea / unionArea;
+                    }
+                    iouRow[j] = iou;
+                    if (iou > 0.1) nearbyCount++;
+                }
+
+                // Adjust threshold based on density
+                double adaptiveThreshold = baseDiouThreshold;
+                if (nearbyCount > 0)
+                {
+                    double densityAdjustment = Math.Min(nearbyCount * 0.05 * densityFactor, 0.2);
+                    adaptiveThreshold = Math.Min(baseDiouThreshold + densityAdjustment, 0.9);
+                }
+
+                // Suppress boxes above adaptive threshold reusing cached IoU
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (suppressed[j]) continue;
+
+                    int idxJ = indices[j];
+                    double dcx = icx - cx[idxJ];
+                    double dcy = icy - cy[idxJ];
+                    double centerDistSq = dcx * dcx + dcy * dcy;
+
+                    double encW = Math.Max(ix2, x2[idxJ]) - Math.Min(ix1, x1[idxJ]);
+                    double encH = Math.Max(iy2, y2[idxJ]) - Math.Min(iy1, y1[idxJ]);
+                    double diagonalSq = encW * encW + encH * encH;
+
+                    double iou = iouRow[j];
+                    double diou = diagonalSq > 0 ? iou - centerDistSq / diagonalSq : iou;
+                    if (diou > adaptiveThreshold)
+                    {
+                        suppressed[j] = true;
+                    }
                 }
             }
 
-            // Adjust threshold based on density
-            double adaptiveThreshold = baseDiouThreshold;
-            if (nearbyCount > 0)
-            {
-                // Higher density = higher threshold (more permissive)
-                double densityAdjustment = Math.Min(nearbyCount * 0.05 * densityFactor, 0.2);
-                adaptiveThreshold = Math.Min(baseDiouThreshold + densityAdjustment, 0.9);
-            }
-
-            // Suppress boxes above adaptive threshold
-            for (int j = i + 1; j < sorted.Count; j++)
-            {
-                if (suppressed[j]) continue;
-
-                double diou = _nms.ComputeDIoU(sorted[i].Box, sorted[j].Box);
-                if (diou > adaptiveThreshold)
-                {
-                    suppressed[j] = true;
-                }
-            }
+            return kept;
         }
-
-        return kept;
+        finally
+        {
+            ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<int>.Shared.Return(indices);
+            ArrayPool<double>.Shared.Return(x1);
+            ArrayPool<double>.Shared.Return(y1);
+            ArrayPool<double>.Shared.Return(x2);
+            ArrayPool<double>.Shared.Return(y2);
+            ArrayPool<double>.Shared.Return(areas);
+            ArrayPool<double>.Shared.Return(cx);
+            ArrayPool<double>.Shared.Return(cy);
+            ArrayPool<double>.Shared.Return(iouRow);
+            ArrayPool<bool>.Shared.Return(suppressed);
+        }
     }
 
     /// <summary>

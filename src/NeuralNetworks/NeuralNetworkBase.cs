@@ -12377,9 +12377,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (System.Threading.Volatile.Read(ref _trainInFlight) == 0) _parametersReadOutsideOwnStep = true;
     }
 
+    private protected virtual Tensor<T> PrepareDefaultTrainingForwardInput(Tensor<T> input) => input;
+
     public virtual Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         MarkTrainingForwardOutsideOwnStep();
+        input = PrepareDefaultTrainingForwardInput(input);
 
         // The checkpointed forward's auxiliary term belongs to the forward that produced it and the objective after it.
         // A step that threw between the two (its loss failed) left it in the slot; a later forward that produces no

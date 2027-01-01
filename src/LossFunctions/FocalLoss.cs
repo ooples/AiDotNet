@@ -161,7 +161,7 @@ public class FocalLoss<T> : LossFunctionBase<T>
             Engine.TensorMultiplyScalar(target, _alpha),
             Engine.TensorMultiplyScalar(oneMinusT, NumOps.Subtract(NumOps.One, _alpha)));
         var weighted = Engine.TensorMultiply(Engine.TensorMultiply(focalWeight, logPt), alphaT);
-        var allAxes = Enumerable.Range(0, weighted.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(weighted.Shape.Length);
         var mean = Engine.ReduceMean(weighted, allAxes, keepDims: false);
         return Engine.TensorNegate(mean);
     }

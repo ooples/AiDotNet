@@ -99,11 +99,16 @@ public class CompositeLoss<T> : LossFunctionBase<T>
     public int TermCount => _losses.Length;
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Accumulates weighted scalar losses across composite loss terms")]
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
-        // Σ wᵢ·Lᵢ as one engine dot product over the per-term losses.
-        var termLosses = _losses.Select(loss => loss.CalculateLoss(predicted, actual)).ToArray();
-        return Engine.DotProduct(Vector<T>.Wrap(_weights), Vector<T>.Wrap(termLosses));
+        T total = NumOps.Zero;
+        for (int i = 0; i < _losses.Length; i++)
+        {
+            T termLoss = _losses[i].CalculateLoss(predicted, actual);
+            total = NumOps.Add(total, NumOps.Multiply(_weights[i], termLoss));
+        }
+        return total;
     }
 
 

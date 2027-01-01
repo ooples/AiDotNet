@@ -383,7 +383,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (loraTargetProbe is not null)
-            foreach (var layer in neuralNetForLoRA.Layers) loraTargetProbe.RequireSameDropout(layer);
+            foreach (var layer in neuralNetForLoRA.Layers) loraTargetProbe.RequireAdaptable(layer);
 
         int adaptedCount = 0;
         int skippedLazyCount = 0;

@@ -112,7 +112,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     /// </remarks>
     private void UpdatePheromoneEvaporationRate(OptimizationStepData<T, TInput, TOutput> currentStepData, OptimizationStepData<T, TInput, TOutput> previousStepData)
     {
-        double currentRate = Convert.ToDouble(_currentPheromoneEvaporationRate);
+        double currentRate = NumOps.ToDouble(_currentPheromoneEvaporationRate);
 
         if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
         {
@@ -140,7 +140,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     /// </remarks>
     private void UpdatePheromoneIntensity(OptimizationStepData<T, TInput, TOutput> currentStepData, OptimizationStepData<T, TInput, TOutput> previousStepData)
     {
-        double currentIntensity = Convert.ToDouble(_currentPheromoneIntensity);
+        double currentIntensity = NumOps.ToDouble(_currentPheromoneIntensity);
 
         if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
         {
@@ -278,44 +278,51 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     /// its solution. It uses a combination of pheromone levels (how good this path was in previous iterations)
     /// and a heuristic (a guess at how good this feature might be) to make a weighted random choice.</para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused roulette-wheel selection over per-feature pheromones and heuristics")]
     private int SelectNextFeature(int current, Matrix<T> pheromones, TInput xTrain, bool[] visited)
     {
         int dimensions = InputHelper<T, TInput>.GetInputSize(xTrain);
-        var engine = Engine;
+        double alpha = 1.0 - NumOps.ToDouble(_currentPheromoneEvaporationRate);
+        double beta = _antColonyOptions.Beta;
+        var pheromoneRow = pheromones.GetRowSpan(current);
 
         // Attractiveness of every edge out of `current`: pheromone^(1 - evaporation) * heuristic^beta, with the
         // heuristic 1 / (1 + |x_current,i|), and zero for features already visited.
-        var row = Vector<T>.FromList(Enumerable.Range(0, dimensions)
-            .Select(i => InputHelper<T, TInput>.GetElement(xTrain, current, i))
-            .ToList()).AsTensor();
-        var heuristic = engine.TensorReciprocal(engine.TensorAddScalar(engine.TensorAbs(row), NumOps.One));
-        var pheromoneRow = pheromones.GetRow(current).AsTensor();
-        var attractiveness = engine.TensorMultiply(
-            engine.TensorPower(pheromoneRow, NumOps.FromDouble(1 - Convert.ToDouble(_currentPheromoneEvaporationRate))),
-            engine.TensorPower(heuristic, NumOps.FromDouble(_antColonyOptions.Beta)));
-        var zeros = new Tensor<T>(new[] { dimensions });
-        var probabilities = engine.TensorWhere(visited, zeros, attractiveness);
-        T total = engine.TensorSum(probabilities);
+        var probabilities = new double[dimensions];
+        double total = 0.0;
+        for (int i = 0; i < dimensions; i++)
+        {
+            if (visited[i]) continue;
+            double xVal = NumOps.ToDouble(InputHelper<T, TInput>.GetElement(xTrain, current, i));
+            double heuristic = 1.0 / (1.0 + Math.Abs(xVal));
+            double pher = NumOps.ToDouble(pheromoneRow[i]);
+            double prob = Math.Pow(pher, alpha) * Math.Pow(heuristic, beta);
+            probabilities[i] = prob;
+            total += prob;
+        }
 
         // If all features are visited or total probability is zero, return -1
-        if (NumOps.Equals(total, NumOps.Zero))
+        if (total == 0.0)
         {
             return -1;
         }
 
         // Roulette wheel: the first unvisited feature whose running total reaches the draw.
-        T random = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble()), total);
-        var running = engine.TensorCumSum(probabilities, 0);
-        var reached = engine.TensorWhere(
-            visited,
-            zeros,
-            engine.TensorAddScalar(engine.TensorNegate(engine.TensorLessThan(running, random)), NumOps.One));
-        if (NumOps.Equals(engine.TensorMaxValue(reached), NumOps.Zero))
+        double target = Random.NextDouble() * total;
+        double running = 0.0;
+        int lastUnvisited = -1;
+        for (int i = 0; i < dimensions; i++)
         {
-            return -1; // This should only happen if there are no unvisited features
+            if (visited[i]) continue;
+            lastUnvisited = i;
+            running += probabilities[i];
+            if (running >= target)
+            {
+                return i;
+            }
         }
 
-        return engine.TensorArgMax(reached, 0).AsSpan()[0];
+        return lastUnvisited;
     }
 
     /// <summary>

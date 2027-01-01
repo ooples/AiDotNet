@@ -208,8 +208,13 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         => _freezeBaseLayer && ReferenceEquals(inner, _baseLayer) && HasConfigurableKind;
 
     // The adapters LoRAAdapterKind names.
-    private bool HasConfigurableKind => this is StandardLoRAAdapter<T> or LoRAPlusAdapter<T> or DoRAAdapter<T> or AdaLoRAAdapter<T>
-        or VeRAAdapter<T> or LoHaAdapter<T> or LoKrAdapter<T> or QLoRAAdapter<T>;
+    private bool HasConfigurableKind => IsConfigurableKind(GetType());
+
+    internal static bool IsConfigurableKind(Type adapterType) => new[]
+    {
+        typeof(StandardLoRAAdapter<T>), typeof(LoRAPlusAdapter<T>), typeof(DoRAAdapter<T>), typeof(AdaLoRAAdapter<T>),
+        typeof(VeRAAdapter<T>), typeof(LoHaAdapter<T>), typeof(LoKrAdapter<T>), typeof(QLoRAAdapter<T>)
+    }.Any(kind => kind.IsAssignableFrom(adapterType));
 
     /// <summary>
     /// The share of the adapter's input values that training sets to zero at random, as PEFT's <c>lora_dropout</c> does. The

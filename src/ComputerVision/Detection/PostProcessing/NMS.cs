@@ -1,3 +1,4 @@
+using System.Buffers;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 
@@ -43,36 +44,89 @@ public class NMS<T>
     /// </remarks>
     public List<Detection<T>> Apply(List<Detection<T>> detections, double iouThreshold)
     {
-        if (detections.Count == 0) return new List<Detection<T>>();
+        int n = detections.Count;
+        if (n == 0) return new List<Detection<T>>();
+        if (n == 1) return new List<Detection<T>>(1) { detections[0] };
 
-        // Sort by confidence (descending)
-        var sorted = detections
-            .OrderByDescending(d => _numOps.ToDouble(d.Confidence))
-            .ToList();
+        // Pre-extract box coordinates, areas, and negated scores (for ascending Array.Sort -> descending score)
+        double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        int[] indices = ArrayPool<int>.Shared.Rent(n);
+        double[] x1 = ArrayPool<double>.Shared.Rent(n);
+        double[] y1 = ArrayPool<double>.Shared.Rent(n);
+        double[] x2 = ArrayPool<double>.Shared.Rent(n);
+        double[] y2 = ArrayPool<double>.Shared.Rent(n);
+        double[] areas = ArrayPool<double>.Shared.Rent(n);
+        bool[] suppressed = ArrayPool<bool>.Shared.Rent(n);
 
-        var kept = new List<Detection<T>>();
-        var suppressed = new bool[sorted.Count];
-
-        for (int i = 0; i < sorted.Count; i++)
+        try
         {
-            if (suppressed[i]) continue;
-
-            kept.Add(sorted[i]);
-
-            // Suppress all boxes with IoU > threshold
-            for (int j = i + 1; j < sorted.Count; j++)
+            for (int i = 0; i < n; i++)
             {
-                if (suppressed[j]) continue;
+                var det = detections[i];
+                double conf = _numOps.ToDouble(det.Confidence);
+                negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
+                indices[i] = i;
+                var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
+                x1[i] = bx1;
+                y1[i] = by1;
+                x2[i] = bx2;
+                y2[i] = by2;
+                double bw = bx2 - bx1;
+                double bh = by2 - by1;
+                areas[i] = (bw > 0 && bh > 0) ? bw * bh : 0.0;
+                suppressed[i] = false;
+            }
 
-                double iou = ComputeIoU(sorted[i].Box, sorted[j].Box);
-                if (iou > iouThreshold)
+            Array.Sort(negScores, indices, 0, n);
+
+            var kept = new List<Detection<T>>();
+
+            for (int i = 0; i < n; i++)
+            {
+                if (suppressed[i]) continue;
+
+                int idxI = indices[i];
+                kept.Add(detections[idxI]);
+
+                double ix1 = x1[idxI];
+                double iy1 = y1[idxI];
+                double ix2 = x2[idxI];
+                double iy2 = y2[idxI];
+                double iArea = areas[idxI];
+
+                // Suppress all boxes with IoU > threshold
+                for (int j = i + 1; j < n; j++)
                 {
-                    suppressed[j] = true;
+                    if (suppressed[j]) continue;
+
+                    int idxJ = indices[j];
+                    double interW = Math.Min(ix2, x2[idxJ]) - Math.Max(ix1, x1[idxJ]);
+                    if (interW <= 0) continue;
+                    double interH = Math.Min(iy2, y2[idxJ]) - Math.Max(iy1, y1[idxJ]);
+                    if (interH <= 0) continue;
+
+                    double interArea = interW * interH;
+                    double unionArea = iArea + areas[idxJ] - interArea;
+                    if (unionArea > 0 && (interArea / unionArea) > iouThreshold)
+                    {
+                        suppressed[j] = true;
+                    }
                 }
             }
-        }
 
-        return kept;
+            return kept;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<int>.Shared.Return(indices);
+            ArrayPool<double>.Shared.Return(x1);
+            ArrayPool<double>.Shared.Return(y1);
+            ArrayPool<double>.Shared.Return(x2);
+            ArrayPool<double>.Shared.Return(y2);
+            ArrayPool<double>.Shared.Return(areas);
+            ArrayPool<bool>.Shared.Return(suppressed);
+        }
     }
 
     /// <summary>
@@ -88,22 +142,94 @@ public class NMS<T>
     /// </remarks>
     public List<Detection<T>> ApplyClassAware(List<Detection<T>> detections, double iouThreshold)
     {
-        if (detections.Count == 0) return new List<Detection<T>>();
+        int n = detections.Count;
+        if (n == 0) return new List<Detection<T>>();
+        if (n == 1) return new List<Detection<T>>(1) { detections[0] };
 
-        var result = new List<Detection<T>>();
+        // Single-pass sort by confidence descending, then suppress only same-class boxes
+        double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        int[] indices = ArrayPool<int>.Shared.Rent(n);
+        int[] classIds = ArrayPool<int>.Shared.Rent(n);
+        double[] x1 = ArrayPool<double>.Shared.Rent(n);
+        double[] y1 = ArrayPool<double>.Shared.Rent(n);
+        double[] x2 = ArrayPool<double>.Shared.Rent(n);
+        double[] y2 = ArrayPool<double>.Shared.Rent(n);
+        double[] areas = ArrayPool<double>.Shared.Rent(n);
+        bool[] suppressed = ArrayPool<bool>.Shared.Rent(n);
 
-        // Group by class
-        var byClass = detections.GroupBy(d => d.ClassId);
-
-        foreach (var classGroup in byClass)
+        try
         {
-            var classDetections = classGroup.ToList();
-            var nmsResult = Apply(classDetections, iouThreshold);
-            result.AddRange(nmsResult);
-        }
+            for (int i = 0; i < n; i++)
+            {
+                var det = detections[i];
+                double conf = _numOps.ToDouble(det.Confidence);
+                negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
+                indices[i] = i;
+                classIds[i] = det.ClassId;
+                var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
+                x1[i] = bx1;
+                y1[i] = by1;
+                x2[i] = bx2;
+                y2[i] = by2;
+                double bw = bx2 - bx1;
+                double bh = by2 - by1;
+                areas[i] = (bw > 0 && bh > 0) ? bw * bh : 0.0;
+                suppressed[i] = false;
+            }
 
-        // Sort final result by confidence
-        return result.OrderByDescending(d => _numOps.ToDouble(d.Confidence)).ToList();
+            Array.Sort(negScores, indices, 0, n);
+
+            var kept = new List<Detection<T>>();
+
+            for (int i = 0; i < n; i++)
+            {
+                if (suppressed[i]) continue;
+
+                int idxI = indices[i];
+                int clsI = classIds[idxI];
+                kept.Add(detections[idxI]);
+
+                double ix1 = x1[idxI];
+                double iy1 = y1[idxI];
+                double ix2 = x2[idxI];
+                double iy2 = y2[idxI];
+                double iArea = areas[idxI];
+
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (suppressed[j]) continue;
+
+                    int idxJ = indices[j];
+                    if (classIds[idxJ] != clsI) continue;
+
+                    double interW = Math.Min(ix2, x2[idxJ]) - Math.Max(ix1, x1[idxJ]);
+                    if (interW <= 0) continue;
+                    double interH = Math.Min(iy2, y2[idxJ]) - Math.Max(iy1, y1[idxJ]);
+                    if (interH <= 0) continue;
+
+                    double interArea = interW * interH;
+                    double unionArea = iArea + areas[idxJ] - interArea;
+                    if (unionArea > 0 && (interArea / unionArea) > iouThreshold)
+                    {
+                        suppressed[j] = true;
+                    }
+                }
+            }
+
+            return kept;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<int>.Shared.Return(indices);
+            ArrayPool<int>.Shared.Return(classIds);
+            ArrayPool<double>.Shared.Return(x1);
+            ArrayPool<double>.Shared.Return(y1);
+            ArrayPool<double>.Shared.Return(x2);
+            ArrayPool<double>.Shared.Return(y2);
+            ArrayPool<double>.Shared.Return(areas);
+            ArrayPool<bool>.Shared.Return(suppressed);
+        }
     }
 
     /// <summary>
@@ -186,40 +312,33 @@ public class NMS<T>
     /// </remarks>
     public double ComputeGIoU(BoundingBox<T> box1, BoundingBox<T> box2)
     {
-        double iou = ComputeIoU(box1, box2);
-
-        // Convert both boxes to XYXY format
         var (x1Min, y1Min, x1Max, y1Max) = box1.ToXYXY();
         var (x2Min, y2Min, x2Max, y2Max) = box2.ToXYXY();
 
-        // Get enclosing box coordinates
+        double w1 = x1Max - x1Min;
+        double h1 = y1Max - y1Min;
+        double area1 = (w1 > 0 && h1 > 0) ? w1 * h1 : 0.0;
+
+        double w2 = x2Max - x2Min;
+        double h2 = y2Max - y2Min;
+        double area2 = (w2 > 0 && h2 > 0) ? w2 * h2 : 0.0;
+
+        double interW = Math.Min(x1Max, x2Max) - Math.Max(x1Min, x2Min);
+        double interH = Math.Min(y1Max, y2Max) - Math.Max(y1Min, y2Min);
+        double intersectionArea = (interW > 0 && interH > 0) ? interW * interH : 0.0;
+
+        double unionArea = area1 + area2 - intersectionArea;
+        double iou = (intersectionArea > 0 && unionArea > 0) ? intersectionArea / unionArea : 0.0;
+
         double encX1 = Math.Min(x1Min, x2Min);
         double encY1 = Math.Min(y1Min, y2Min);
         double encX2 = Math.Max(x1Max, x2Max);
         double encY2 = Math.Max(y1Max, y2Max);
-
-        // Enclosing box area
         double enclosingArea = (encX2 - encX1) * (encY2 - encY1);
 
         if (enclosingArea <= 0) return iou;
 
-        // Union area
-        double area1 = box1.Area();
-        double area2 = box2.Area();
-
-        // Intersection area
-        double interX1 = Math.Max(x1Min, x2Min);
-        double interY1 = Math.Max(y1Min, y2Min);
-        double interX2 = Math.Min(x1Max, x2Max);
-        double interY2 = Math.Min(y1Max, y2Max);
-        double intersectionArea = Math.Max(0, interX2 - interX1) * Math.Max(0, interY2 - interY1);
-
-        double unionArea = area1 + area2 - intersectionArea;
-
-        // GIoU = IoU - (enclosing - union) / enclosing
-        double giou = iou - (enclosingArea - unionArea) / enclosingArea;
-
-        return giou;
+        return iou - (enclosingArea - unionArea) / enclosingArea;
     }
 
     /// <summary>
@@ -235,32 +354,35 @@ public class NMS<T>
     /// </remarks>
     public double ComputeDIoU(BoundingBox<T> box1, BoundingBox<T> box2)
     {
-        double iou = ComputeIoU(box1, box2);
-
-        // Get center coordinates using ToCXCYWH
-        var (cx1, cy1, _, _) = box1.ToCXCYWH();
-        var (cx2, cy2, _, _) = box2.ToCXCYWH();
-
-        double centerDistSq = (cx1 - cx2) * (cx1 - cx2) + (cy1 - cy2) * (cy1 - cy2);
-
-        // Get XYXY for enclosing box calculation
         var (x1Min, y1Min, x1Max, y1Max) = box1.ToXYXY();
         var (x2Min, y2Min, x2Max, y2Max) = box2.ToXYXY();
 
-        // Diagonal of enclosing box
-        double encX1 = Math.Min(x1Min, x2Min);
-        double encY1 = Math.Min(y1Min, y2Min);
-        double encX2 = Math.Max(x1Max, x2Max);
-        double encY2 = Math.Max(y1Max, y2Max);
+        double w1 = x1Max - x1Min;
+        double h1 = y1Max - y1Min;
+        double area1 = (w1 > 0 && h1 > 0) ? w1 * h1 : 0.0;
 
-        double diagonalSq = (encX2 - encX1) * (encX2 - encX1) + (encY2 - encY1) * (encY2 - encY1);
+        double w2 = x2Max - x2Min;
+        double h2 = y2Max - y2Min;
+        double area2 = (w2 > 0 && h2 > 0) ? w2 * h2 : 0.0;
+
+        double interW = Math.Min(x1Max, x2Max) - Math.Max(x1Min, x2Min);
+        double interH = Math.Min(y1Max, y2Max) - Math.Max(y1Min, y2Min);
+        double intersectionArea = (interW > 0 && interH > 0) ? interW * interH : 0.0;
+
+        double unionArea = area1 + area2 - intersectionArea;
+        double iou = (intersectionArea > 0 && unionArea > 0) ? intersectionArea / unionArea : 0.0;
+
+        double dcx = ((x1Min + x1Max) - (x2Min + x2Max)) * 0.5;
+        double dcy = ((y1Min + y1Max) - (y2Min + y2Max)) * 0.5;
+        double centerDistSq = dcx * dcx + dcy * dcy;
+
+        double encW = Math.Max(x1Max, x2Max) - Math.Min(x1Min, x2Min);
+        double encH = Math.Max(y1Max, y2Max) - Math.Min(y1Min, y2Min);
+        double diagonalSq = encW * encW + encH * encH;
 
         if (diagonalSq <= 0) return iou;
 
-        // DIoU = IoU - d^2 / c^2
-        double diou = iou - centerDistSq / diagonalSq;
-
-        return diou;
+        return iou - centerDistSq / diagonalSq;
     }
 
     /// <summary>
@@ -275,28 +397,41 @@ public class NMS<T>
     /// </remarks>
     public double ComputeCIoU(BoundingBox<T> box1, BoundingBox<T> box2)
     {
-        double diou = ComputeDIoU(box1, box2);
+        var (x1Min, y1Min, x1Max, y1Max) = box1.ToXYXY();
+        var (x2Min, y2Min, x2Max, y2Max) = box2.ToXYXY();
 
-        // Get dimensions using ToCXCYWH
-        var (_, _, w1, h1) = box1.ToCXCYWH();
-        var (_, _, w2, h2) = box2.ToCXCYWH();
+        double w1 = x1Max - x1Min;
+        double h1 = y1Max - y1Min;
+        double area1 = (w1 > 0 && h1 > 0) ? w1 * h1 : 0.0;
+
+        double w2 = x2Max - x2Min;
+        double h2 = y2Max - y2Min;
+        double area2 = (w2 > 0 && h2 > 0) ? w2 * h2 : 0.0;
+
+        double interW = Math.Min(x1Max, x2Max) - Math.Max(x1Min, x2Min);
+        double interH = Math.Min(y1Max, y2Max) - Math.Max(y1Min, y2Min);
+        double intersectionArea = (interW > 0 && interH > 0) ? interW * interH : 0.0;
+
+        double unionArea = area1 + area2 - intersectionArea;
+        double iou = (intersectionArea > 0 && unionArea > 0) ? intersectionArea / unionArea : 0.0;
+
+        double dcx = ((x1Min + x1Max) - (x2Min + x2Max)) * 0.5;
+        double dcy = ((y1Min + y1Max) - (y2Min + y2Max)) * 0.5;
+        double centerDistSq = dcx * dcx + dcy * dcy;
+
+        double encW = Math.Max(x1Max, x2Max) - Math.Min(x1Min, x2Min);
+        double encH = Math.Max(y1Max, y2Max) - Math.Min(y1Min, y2Min);
+        double diagonalSq = encW * encW + encH * encH;
+
+        double diou = diagonalSq > 0 ? iou - centerDistSq / diagonalSq : iou;
 
         if (h1 <= 0 || h2 <= 0) return diou;
 
-        double arctan1 = Math.Atan(w1 / h1);
-        double arctan2 = Math.Atan(w2 / h2);
+        double angleDiff = Math.Atan(w1 / h1) - Math.Atan(w2 / h2);
+        double v = (4.0 / (Math.PI * Math.PI)) * angleDiff * angleDiff;
+        double alpha = v / (1.0 - iou + v + 1e-7);
 
-        double v = (4.0 / (Math.PI * Math.PI)) * Math.Pow(arctan1 - arctan2, 2);
-
-        double iou = ComputeIoU(box1, box2);
-
-        // Alpha factor
-        double alpha = v / (1 - iou + v + 1e-7);
-
-        // CIoU = DIoU - alpha * v
-        double ciou = diou - alpha * v;
-
-        return ciou;
+        return diou - alpha * v;
     }
 }
 

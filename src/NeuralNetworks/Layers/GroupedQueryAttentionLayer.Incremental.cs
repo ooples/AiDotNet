@@ -128,18 +128,20 @@ public partial class GroupedQueryAttentionLayer<T>
     // The layer put in place of a projection (an adapter) runs instead of this layer's own weights, as in Forward.
     private Tensor<T> StepProjection(Tensor<T> rows, LayerBase<T>? replacement, Tensor<T> weights, Tensor<T> bias)
     {
-        if (replacement is not null) return replacement.Forward(rows);
+        if (replacement is not null) return WithoutCaches(() => replacement.Forward(rows));
         var projected = Engine.TensorMatMul(rows, weights);
         return bias.Length > 0 ? Engine.TensorAdd(projected, Engine.Reshape(bias, new[] { 1, bias.Length })) : projected;
     }
 
     // A step is never followed by the eager backward that drains the layer's caches, and a new layer is in training
-    // mode by default, so outside a tape the activation runs in a no-grad scope, which retains nothing. Under a tape the
-    // step stays differentiable.
-    private Tensor<T> StepActivation(Tensor<T> projected)
+    // mode by default, so outside a tape the activation and the adapters run in a no-grad scope, which retains nothing.
+    // Under a tape the step stays differentiable.
+    private Tensor<T> StepActivation(Tensor<T> projected) => WithoutCaches(() => ApplyActivation(projected));
+
+    private static Tensor<T> WithoutCaches(Func<Tensor<T>> forward)
     {
-        if (GradientTape<T>.Current is not null) return ApplyActivation(projected);
+        if (GradientTape<T>.Current is not null) return forward();
         using var noGrad = new NoGradScope<T>();
-        return ApplyActivation(projected);
+        return forward();
     }
 }

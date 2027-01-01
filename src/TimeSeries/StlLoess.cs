@@ -25,31 +25,49 @@ internal static class StlLoess
         var trend = new double[n];
         var season = new double[n];
         var rw = new double[n];
+        var detrended = new double[n];
+        var deseasonalised = new double[n];
+        var cycle = new double[n + 2 * np];
+        int ma1Len = Math.Max(0, cycle.Length - np + 1);
+        var ma1 = new double[ma1Len];
+        int ma2Len = Math.Max(0, ma1Len - np + 1);
+        var ma2 = new double[ma2Len];
+        int ma3Len = Math.Max(0, ma2Len - 3 + 1);
+        var ma3 = new double[ma3Len];
+        var lowPass = new double[ma3Len];
+        var work = new double[Math.Max(n, ma3Len)];
+        int maxSubK = n > 0 ? (n - 1) / np + 1 : 0;
+        var sub = new double[maxSubK];
+        var subWeights = new double[maxSubK];
+        var subSmoothed = new double[maxSubK];
+        var subWork = new double[maxSubK];
+        double[]? fit = robustPasses > 0 ? new double[n] : null;
+        double[]? rBuf = robustPasses > 0 ? new double[n] : null;
+        double[]? sortedBuf = robustPasses > 0 ? new double[n] : null;
+
         bool userw = false;
         for (int pass = 0; ; pass++)
         {
             for (int j = 0; j < inner; j++)
             {
-                var detrended = new double[n];
                 for (int i = 0; i < n; i++) detrended[i] = y[i] - trend[i];
-                double[] cycle = CycleSubseriesLoess(detrended, np, ns, seasonalDegree, nsjump, userw, rw);
-                double[] lowPass = LoessFit(
-                    MovingAverageValid(MovingAverageValid(MovingAverageValid(cycle, np), np), 3),
-                    nl, lowPassDegree, nljump, false, rw);
-                var deseasonalised = new double[n];
+                CycleSubseriesLoessInto(detrended, np, ns, seasonalDegree, nsjump, userw, rw, cycle, sub, subWeights, subSmoothed, subWork);
+                MovingAverageValidInto(cycle, cycle.Length, np, ma1);
+                MovingAverageValidInto(ma1, ma1Len, np, ma2);
+                MovingAverageValidInto(ma2, ma2Len, 3, ma3);
+                LoessFitInto(ma3, ma3Len, nl, lowPassDegree, nljump, false, rw, lowPass, work);
                 for (int i = 0; i < n; i++)
                 {
                     season[i] = cycle[np + i] - lowPass[i];
                     deseasonalised[i] = y[i] - season[i];
                 }
 
-                trend = LoessFit(deseasonalised, nt, trendDegree, ntjump, userw, rw);
+                LoessFitInto(deseasonalised, n, nt, trendDegree, ntjump, userw, rw, trend, work);
             }
 
             if (pass >= robustPasses) break;
-            var fit = new double[n];
-            for (int i = 0; i < n; i++) fit[i] = trend[i] + season[i];
-            rw = BisquareWeights(y, fit, robustCutoff);
+            for (int i = 0; i < n; i++) fit![i] = trend[i] + season[i];
+            BisquareWeightsInto(y, fit!, robustCutoff, rBuf!, sortedBuf!, rw);
             userw = true;
         }
 
@@ -67,30 +85,37 @@ internal static class StlLoess
     {
         int n = y.Length;
         var season = new double[n + 2 * np];
+        int maxSubK = n > 0 ? (n - 1) / np + 1 : 0;
+        CycleSubseriesLoessInto(y, np, ns, deg, jump, userw, rw, season,
+            new double[maxSubK], new double[maxSubK], new double[maxSubK], new double[maxSubK]);
+        return season;
+    }
+
+    private static void CycleSubseriesLoessInto(
+        double[] y, int np, int ns, int deg, int jump, bool userw, double[] rw,
+        double[] season, double[] sub, double[] subWeights, double[] smoothed, double[] work)
+    {
+        int n = y.Length;
         for (int j = 0; j < np && j < n; j++)
         {
             int k = (n - 1 - j) / np + 1;
-            var sub = new double[k];
-            var subWeights = new double[k];
             for (int i = 0; i < k; i++)
             {
-                sub[i] = y[i * np + j];
-                subWeights[i] = rw[i * np + j];
+                int idx = i * np + j;
+                sub[i] = y[idx];
+                subWeights[i] = rw[idx];
             }
 
-            double[] smoothed = LoessFit(sub, ns, deg, jump, userw, subWeights);
-            var work = new double[k];
-            double before = LoessAt(sub, ns, deg, -1, 0, Math.Min(ns, k) - 1, userw, subWeights, work, out bool ok);
+            LoessFitInto(sub, k, ns, deg, jump, userw, subWeights, smoothed, work);
+            double before = LoessAt(sub, k, ns, deg, -1, 0, Math.Min(ns, k) - 1, userw, subWeights, work, out bool ok);
             if (!ok) before = smoothed[0];
-            double after = LoessAt(sub, ns, deg, k, Math.Max(0, k - ns), k - 1, userw, subWeights, work, out ok);
+            double after = LoessAt(sub, k, ns, deg, k, Math.Max(0, k - ns), k - 1, userw, subWeights, work, out ok);
             if (!ok) after = smoothed[k - 1];
 
             season[j] = before;
             for (int i = 0; i < k; i++) season[(i + 1) * np + j] = smoothed[i];
             season[(k + 1) * np + j] = after;
         }
-
-        return season;
     }
 
     /// <summary>The moving average of each run of <paramref name="len"/> values: x.Length - len + 1 values.</summary>
@@ -98,17 +123,23 @@ internal static class StlLoess
     {
         int count = x.Length - len + 1;
         var ave = new double[Math.Max(0, count)];
-        if (count <= 0) return ave;
+        MovingAverageValidInto(x, x.Length, len, ave);
+        return ave;
+    }
+
+    private static void MovingAverageValidInto(double[] x, int xLen, int len, double[] ave)
+    {
+        int count = xLen - len + 1;
+        if (count <= 0) return;
+        double invLen = 1.0 / len;
         double v = 0;
         for (int i = 0; i < len; i++) v += x[i];
-        ave[0] = v / len;
+        ave[0] = v * invLen;
         for (int j = 1; j < count; j++)
         {
             v = v - x[j - 1] + x[len + j - 1];
-            ave[j] = v / len;
+            ave[j] = v * invLen;
         }
-
-        return ave;
     }
 
     /// <summary>Loess of y on 0..n-1 with span <paramref name="len"/> points, evaluated every
@@ -123,7 +154,18 @@ internal static class StlLoess
             return ys;
         }
 
-        var work = new double[n];
+        LoessFitInto(y, n, len, deg, jump, userw, rw, ys, new double[n]);
+        return ys;
+    }
+
+    private static void LoessFitInto(double[] y, int n, int len, int deg, int jump, bool userw, double[] rw, double[] ys, double[] work)
+    {
+        if (n < 2)
+        {
+            if (n == 1) ys[0] = y[0];
+            return;
+        }
+
         int newnj = Math.Min(jump, n - 1);
         int nleft = 0, nright = n - 1;
         bool ok;
@@ -131,7 +173,7 @@ internal static class StlLoess
         {
             for (int i = 0; i < n; i += newnj)
             {
-                ys[i] = LoessAt(y, len, deg, i, 0, n - 1, userw, rw, work, out ok);
+                ys[i] = LoessAt(y, n, len, deg, i, 0, n - 1, userw, rw, work, out ok);
                 if (!ok) ys[i] = y[i];
             }
         }
@@ -148,7 +190,7 @@ internal static class StlLoess
                     nright++;
                 }
 
-                ys[i] = LoessAt(y, len, deg, i, nleft, nright, userw, rw, work, out ok);
+                ys[i] = LoessAt(y, n, len, deg, i, nleft, nright, userw, rw, work, out ok);
                 if (!ok) ys[i] = y[i];
             }
         }
@@ -173,67 +215,74 @@ internal static class StlLoess
                     nright = len + i - nsh;
                 }
 
-                ys[i] = LoessAt(y, len, deg, i, nleft, nright, userw, rw, work, out ok);
+                ys[i] = LoessAt(y, n, len, deg, i, nleft, nright, userw, rw, work, out ok);
                 if (!ok) ys[i] = y[i];
             }
         }
 
         if (newnj != 1)
         {
+            double invNewnj = 1.0 / newnj;
             for (int i = 0; i < n - newnj; i += newnj)
             {
-                double delta = (ys[i + newnj] - ys[i]) / newnj;
-                for (int j = i + 1; j < i + newnj; j++) ys[j] = ys[i] + delta * (j - i);
+                double delta = (ys[i + newnj] - ys[i]) * invNewnj;
+                double baseVal = ys[i];
+                for (int j = i + 1; j < i + newnj; j++) ys[j] = baseVal + delta * (j - i);
             }
 
             int k = ((n - 1) / newnj) * newnj;
             if (k != n - 1)
             {
-                ys[n - 1] = LoessAt(y, len, deg, n - 1, nleft, nright, userw, rw, work, out ok);
+                ys[n - 1] = LoessAt(y, n, len, deg, n - 1, nleft, nright, userw, rw, work, out ok);
                 if (!ok) ys[n - 1] = y[n - 1];
                 if (k != n - 2)
                 {
                     double delta = (ys[n - 1] - ys[k]) / (n - 1 - k);
-                    for (int j = k + 1; j < n - 1; j++) ys[j] = ys[k] + delta * (j - k);
+                    double baseVal = ys[k];
+                    for (int j = k + 1; j < n - 1; j++) ys[j] = baseVal + delta * (j - k);
                 }
             }
         }
-
-        return ys;
     }
 
     /// <summary>The loess estimate at <paramref name="xs"/> from the points nleft..nright (tri-cube weights,
     /// times the robustness weights when <paramref name="userw"/>; local linear when <paramref name="deg"/> > 0).
     /// <paramref name="ok"/> is false when every weight is zero (the Fortran's stlest).</summary>
     internal static double LoessAt(double[] y, int len, int deg, double xs, int nleft, int nright, bool userw,
+        double[] rw, double[] w, out bool ok) =>
+        LoessAt(y, y.Length, len, deg, xs, nleft, nright, userw, rw, w, out ok);
+
+    private static double LoessAt(double[] y, int n, int len, int deg, double xs, int nleft, int nright, bool userw,
         double[] rw, double[] w, out bool ok)
     {
-        int n = y.Length;
         double range = n - 1;
         double h = Math.Max(xs - nleft, nright - xs);
         if (len > n) h += (len - n) / 2;
         double h9 = 0.999 * h, h1 = 0.001 * h;
+        double invH = h > 0 ? 1.0 / h : 0.0;
         double a = 0;
         for (int j = nleft; j <= nright; j++)
         {
-            w[j] = 0;
+            double wj = 0;
             double r = Math.Abs(j - xs);
             if (r <= h9)
             {
                 if (r <= h1)
                 {
-                    w[j] = 1;
+                    wj = 1;
                 }
                 else
                 {
-                    double q = r / h;
+                    double q = r * invH;
                     double t = 1 - q * q * q;
-                    w[j] = t * t * t;
+                    wj = t * t * t;
                 }
 
-                if (userw) w[j] *= rw[j];
-                a += w[j];
+                if (userw) wj *= rw[j];
+                a += wj;
             }
+
+            w[j] = wj;
         }
 
         if (a <= 0)
@@ -243,24 +292,41 @@ internal static class StlLoess
         }
 
         ok = true;
-        for (int j = nleft; j <= nright; j++) w[j] /= a;
+        double invA = 1.0 / a;
         if (h > 0 && deg > 0)
         {
-            a = 0;
-            for (int j = nleft; j <= nright; j++) a += w[j] * j;
-            double b = xs - a;
+            double meanJ = 0;
+            for (int j = nleft; j <= nright; j++)
+            {
+                double wj = w[j] * invA;
+                w[j] = wj;
+                meanJ += wj * j;
+            }
+
+            double b = xs - meanJ;
             double c = 0;
-            for (int j = nleft; j <= nright; j++) c += w[j] * (j - a) * (j - a);
+            for (int j = nleft; j <= nright; j++)
+            {
+                double d = j - meanJ;
+                c += w[j] * d * d;
+            }
+
             if (Math.Sqrt(c) > 0.001 * range)
             {
                 b /= c;
-                for (int j = nleft; j <= nright; j++) w[j] *= b * (j - a) + 1;
+                double ys = 0;
+                for (int j = nleft; j <= nright; j++) ys += w[j] * (b * (j - meanJ) + 1.0) * y[j];
+                return ys;
             }
+
+            double ys0 = 0;
+            for (int j = nleft; j <= nright; j++) ys0 += w[j] * y[j];
+            return ys0;
         }
 
-        double ys = 0;
-        for (int j = nleft; j <= nright; j++) ys += w[j] * y[j];
-        return ys;
+        double ysConst = 0;
+        for (int j = nleft; j <= nright; j++) ysConst += w[j] * y[j];
+        return ysConst * invA;
     }
 
     /// <summary>Bisquare robustness weights B(|r| / h), h = 6 median |r|; residuals within
@@ -268,26 +334,42 @@ internal static class StlLoess
     internal static double[] BisquareWeights(double[] y, double[] fit, double cutoff)
     {
         int n = y.Length;
-        var r = new double[n];
-        for (int i = 0; i < n; i++) r[i] = Math.Abs(y[i] - fit[i]);
-        var sorted = (double[])r.Clone();
-        Array.Sort(sorted);
-        double cmad = 3.0 * (sorted[n / 2] + sorted[n - 1 - n / 2]);
-        double c9 = (1 - cutoff) * cmad, c1 = cutoff * cmad;
         var rw = new double[n];
+        BisquareWeightsInto(y, fit, cutoff, new double[n], new double[n], rw);
+        return rw;
+    }
+
+    private static void BisquareWeightsInto(double[] y, double[] fit, double cutoff, double[] r, double[] sorted, double[] rw)
+    {
+        int n = y.Length;
         for (int i = 0; i < n; i++)
         {
-            if (r[i] <= c1)
+            double absR = Math.Abs(y[i] - fit[i]);
+            r[i] = absR;
+            sorted[i] = absR;
+        }
+
+        Array.Sort(sorted, 0, n);
+        double cmad = 3.0 * (sorted[n / 2] + sorted[n - 1 - n / 2]);
+        double c9 = (1 - cutoff) * cmad, c1 = cutoff * cmad;
+        double invCmad = cmad > 0 ? 1.0 / cmad : 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double ri = r[i];
+            if (ri <= c1)
             {
                 rw[i] = 1;
             }
-            else if (r[i] <= c9)
+            else if (ri <= c9)
             {
-                double u = r[i] / cmad;
-                rw[i] = (1 - u * u) * (1 - u * u);
+                double u = ri * invCmad;
+                double t = 1 - u * u;
+                rw[i] = t * t;
+            }
+            else
+            {
+                rw[i] = 0;
             }
         }
-
-        return rw;
     }
 }

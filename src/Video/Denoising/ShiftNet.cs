@@ -450,6 +450,22 @@ public partial class ShiftNet<T> : VideoDenoisingBase<T>
     {
         int frames = x.Shape[0], c = x.Shape[1], s = c / 2;
         if (frames == 1 || s == 0) return x;
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        {
+            if (!reverse)
+            {
+                var previousTail = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, c - s, s), 0, 0, frames - 1);
+                var ownHead = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, 0, c - s), 0, 1, frames - 1);
+                var shifted = Engine.TensorConcatenate(new[] { previousTail, ownHead }, 1);
+                return Engine.TensorConcatenate(new[] { Engine.TensorNarrow(x, 0, 0, 1), shifted }, 0);
+            }
+
+            var ownTail = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, s, c - s), 0, 0, frames - 1);
+            var nextHead = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, 0, s), 0, 1, frames - 1);
+            var back = Engine.TensorConcatenate(new[] { ownTail, nextHead }, 1);
+            return Engine.TensorConcatenate(new[] { back, Engine.TensorNarrow(x, 0, frames - 1, 1) }, 0);
+        }
+
         int h = x.Shape[2], w = x.Shape[3];
         int hw = h * w;
         var src = x.Contiguous();
@@ -539,6 +555,23 @@ public partial class ShiftNet<T> : VideoDenoisingBase<T>
     {
         int frames = hw.Shape[0], channels = hw.Shape[1], h = hw.Shape[2], w = hw.Shape[3];
         int number = channels / 8, n2 = (number - 1) / 2, n1 = number - 2 * n2, s = _options.ShiftStride;
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        {
+            var parts = new List<Tensor<T>>();
+            int channel = 0;
+            foreach (var (dy, dx) in OuterRing)
+            {
+                if (n2 > 0) parts.Add(Shift(Engine.TensorNarrow(hw, 1, channel, n2), dy * s, dx * s));
+                channel += n2;
+            }
+            foreach (var (dy, dx) in InnerRing)
+            {
+                parts.Add(Shift(Engine.TensorNarrow(hw, 1, channel, n1), dy * s, dx * s));
+                channel += n1;
+            }
+            return Engine.TensorConcatenate(parts.ToArray(), 1);
+        }
+
         var src = hw.Contiguous();
         var output = new Tensor<T>(new[] { frames, channels, h, w });
         ApplySpatialShift(src.Data.Span, output.Data.Span, frames, channels, h, w, n2, n1, s, adjoint: false);
@@ -550,6 +583,13 @@ public partial class ShiftNet<T> : VideoDenoisingBase<T>
             DifferentiableOps.AccumulateGrad(grads, inputs[0], gradIn, eng);
         });
         return output;
+    }
+
+    private Tensor<T> Shift(Tensor<T> x, int dy, int dx)
+    {
+        int h = x.Shape[2], w = x.Shape[3];
+        var padded = Engine.Pad(x, Math.Max(dy, 0), Math.Max(-dy, 0), Math.Max(dx, 0), Math.Max(-dx, 0), NumOps.Zero);
+        return Engine.TensorNarrow(Engine.TensorNarrow(padded, 2, Math.Max(-dy, 0), h), 3, Math.Max(-dx, 0), w);
     }
 
     private static void ApplySpatialShift(
