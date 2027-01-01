@@ -5,6 +5,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -130,9 +131,14 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
             int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
-            Layers.AddRange(LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
+            var layers = LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
                 inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: features));
+                numFeatures: features).ToList();
+            // The spatial-temporal transformer works on the encoded frames, between the encoder and the decoder
+            // (Zeng et al. 2020, Sec. 3.1).
+            layers.Insert(layers.FindIndex(layer => layer is UpsamplingLayer<T>), new STTNTransformerLayer<T>(
+                2 * features, _options.NumTransformerLayers, _options.NumHeads, _options.NumScales));
+            Layers.AddRange(layers);
         }
     }
 
@@ -159,10 +165,16 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
         // can exploit as a shortcut — so training keeps using the frame content and stays input-sensitive.
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
-        return ReconstructMasked(input, mask);
+        return ReconstructClip(input, mask);
     }
 
+    /// <inheritdoc/>
+    private protected override bool AttendsAcrossFrames => true;
+
     private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => PerTrainingClip(frames, mask, ReconstructClip);
+
+    private Tensor<T> ReconstructClip(Tensor<T> frames, Tensor<T> mask)
         => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask, blankHoles: true))), frames);
 
     // configs/youtube-vos.json ("lr": 1e-4, "niter": 15e4, "niter_steady": 30e4: a tenth after 150k iterations and again after
