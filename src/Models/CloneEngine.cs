@@ -300,7 +300,10 @@ public static partial class CloneEngine
                 // An optimizer made before the model, to be given to its constructor, names no model. The copy then holds
                 // the very object the source trains with. A copy that is no model (options that carry an optimizer) keeps it.
                 object? owner = modelProperty.GetValue(value);
-                if (!ReferenceEquals(owner, source) && !(owner is null && ReferenceEquals(field.GetValue(source), value) && TakesAsModel(value.GetType(), clone))) continue;
+                // A copy whose constructor bound the optimizer it was handed took the source's object as its own.
+                bool sharedWithSource = ReferenceEquals(field.GetValue(source), value)
+                    && (owner is null ? TakesAsModel(value.GetType(), clone) : ReferenceEquals(owner, clone));
+                if (!ReferenceEquals(owner, source) && !sharedWithSource) continue;
                 if (!rebuilt.TryGetValue(value, out var own)) rebuilt[value] = own = RebuildOptimizer(value, clone);
                 field.SetValue(clone, own);
             }
@@ -334,6 +337,10 @@ public static partial class CloneEngine
 
         object? bound = value.GetType().GetProperty("Model", BindingFlags.Instance | BindingFlags.Public)?.GetValue(value);
         if (bound is null) return false;
+        // Bound only after it was built: a caller made it and handed it to the constructor, which then bound it to the
+        // model (MobileNetV3 given Adam). Dropping it gave the copy the constructor's default optimizer (RMSProp), so a
+        // copy trained differently from the model and from a model built again the same way and loaded.
+        if (value is AiDotNet.Optimizers.IRecordsConstructionModel { ModelGivenAtConstruction: false }) return false;
         if (ReferenceEquals(bound, source)) return true;
 
         for (var current = source.GetType(); current is not null && current != typeof(object); current = current.BaseType)
