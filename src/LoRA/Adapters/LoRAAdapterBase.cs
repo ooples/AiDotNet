@@ -71,6 +71,8 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
     /// </summary>
     private readonly bool _usesStandardLoRAParameters;
 
+    private DropoutLayer<T>? _inputDropout;
+
     /// <summary>
     /// Force-resolve <see cref="_baseLayer"/>'s lazy shape using the input
     /// dim that the LoRA layer already settled on. Adapters call this
@@ -200,6 +202,43 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
     /// </summary>
     public override bool SupportsTraining => true;
 
+    // Adapters that keep nothing computed from the base layer's weights, or compute it again in OnFrozenBaseRestored, can be
+    // rebuilt before those weights are read. Others (an SVD initialization, for example) need them in the description.
+    private protected override bool ExtraStateIncludes(object inner)
+        => _freezeBaseLayer && ReferenceEquals(inner, _baseLayer) && HasConfigurableKind;
+
+    // The adapters LoRAAdapterKind names.
+    private bool HasConfigurableKind => this is StandardLoRAAdapter<T> or LoRAPlusAdapter<T> or DoRAAdapter<T> or AdaLoRAAdapter<T>
+        or VeRAAdapter<T> or LoHaAdapter<T> or LoKrAdapter<T> or QLoRAAdapter<T>;
+
+    /// <summary>
+    /// The share of the adapter's input values that training sets to zero at random, as PEFT's <c>lora_dropout</c> does. The
+    /// wrapped layer always sees the whole input, and predictions use no dropout. 0 means none.
+    /// </summary>
+    public double Dropout { get; private set; }
+
+    /// <summary>Sets <see cref="Dropout"/>, once, on a new adapter.</summary>
+    internal void UseDropout(double rate)
+    {
+        if (rate == 0) return;
+        if (!HasConfigurableKind) throw new NotSupportedException($"{GetType().Name} has no input dropout.");
+        // A child like any other: it follows the training mode, and a seeded model draws the same masks again.
+        _inputDropout = new DropoutLayer<T>(rate);
+        RegisterSubLayer(_inputDropout);
+        Dropout = rate;
+    }
+
+    /// <summary>What the adapter's own weights read: the input, with <see cref="Dropout"/> applied while training.</summary>
+    private protected Tensor<T> AdapterInput(Tensor<T> input) => _inputDropout is null ? input : _inputDropout.Forward(input);
+
+    /// <summary>Whether <see cref="AdapterInput"/> differs from the input now.</summary>
+    private protected bool DropsInput => _inputDropout is { InTrainingMode: true };
+
+    /// <summary>Called after the frozen base layer's saved weights were written back.</summary>
+    private protected virtual void OnFrozenBaseRestored()
+    {
+    }
+
     int ILayerSerializationExtras<T>.ExtraParameterCount => _freezeBaseLayer ? _baseLayer.GetParameters().Length : 0;
 
     Vector<T> ILayerSerializationExtras<T>.GetExtraParameters()
@@ -221,6 +260,7 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         }
 
         _baseLayer.SetParameters(extraParameters);
+        OnFrozenBaseRestored();
     }
 
     /// <summary>
@@ -626,7 +666,7 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
         // Forward through LoRA layer
-        Tensor<T> loraOutput = _loraLayer.Forward(input);
+        Tensor<T> loraOutput = _loraLayer.Forward(AdapterInput(input));
 
         // Sum the outputs (vectorized)
         return Engine.TensorAdd(baseOutput, loraOutput);
@@ -920,6 +960,7 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         // LayerTypes dictionary keys on (Type.Name, generic-arity suffix
         // included).
         metadata["InnerLayerTypeName"] = _baseLayer.GetType().Name;
+        if (Dropout > 0) metadata[nameof(Dropout)] = Dropout.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
 
         // Shape strings as comma-joined int lists (mirrors the format
         // used by other layer GetMetadata sites that round-trip arrays).

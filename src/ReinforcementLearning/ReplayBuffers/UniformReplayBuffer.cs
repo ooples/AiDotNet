@@ -109,7 +109,7 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
             return batch;
         }
 
-#if NETFRAMEWORK
+#if NETFRAMEWORK || NETSTANDARD2_0
         var seen = new HashSet<int>();
 #else
         var seen = new HashSet<int>(batchSize);
@@ -171,7 +171,7 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
             return (experiences, indices);
         }
 
-#if NETFRAMEWORK
+#if NETFRAMEWORK || NETSTANDARD2_0
         var seen = new HashSet<int>();
 #else
         var seen = new HashSet<int>(batchSize);
