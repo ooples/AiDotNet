@@ -1208,9 +1208,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // exactly inside its deterministic initial overshoot (0.679 -> 1.324). Its ordinary
             // six-update loss-reduction invariant is already green; ten updates keep the fixture
             // inexpensive while judging the settled trajectory instead of the warm-up transient.
+            // The memorization probe reads the evaluation loss, as for FastSpeech below.
             {
                 "MadmomBeatTracker",
-                new WarmupIterationOverride(moreDataLong: 10)
+                new WarmupIterationOverride(moreDataLong: 10, deterministicMemorizationLoss: true)
             },
             // TabDPT reads out the average of its feature tokens since #3117 (the reference's pooled head), and its
             // first Schedule-Free AdamW update at the paper's 5e-4 overshoots: replaying the generated fixture, the
@@ -1286,6 +1287,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // GetLastLoss is one draw per mask: at test scale it read 0.374 after step 1 and 0.439 after step 20.
             // Judge the same trained parameters in evaluation mode; the strict 1% decrease and 20 updates remain.
             { "Timer", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
+
+            // These six train with dropout (Matcha-TTS also draws a flow-matching timestep and noise), so the loss a step
+            // reports is one draw and two of them can come in either order. On one fixed pair, the training loss and then
+            // the evaluation loss at the same weights, from step 1:
+            //   FastSpeech         1.905, 2.156, 1.884    evaluation 1.817, 1.647, 1.422
+            //   DeepVoice3         2.712, 2.737, 2.439    evaluation 2.567, 2.477, 2.397
+            //   MadmomBeatTracker  0.942, 0.949, 0.761    evaluation 1.099, 1.011, 0.824
+            // The 1% decrease is unchanged. The next three fall on every step too, but by less than 1% a step, so they
+            // take the few steps that 1% needs:
+            //   Tacotron           1.073, 1.064, 1.055, 1.047
+            //   MatchaTTS          14.814, 14.744, 14.672, 14.608, 14.542
+            //   MelodyExtractor    0.5168, 0.5157, 0.5139, 0.5120, 0.5087, 0.5051
+            { "FastSpeech", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
+            { "DeepVoice3", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
+            { "Tacotron", new WarmupIterationOverride(memorization: 4, deterministicMemorizationLoss: true) },
+            { "MatchaTTS", new WarmupIterationOverride(memorization: 5, deterministicMemorizationLoss: true) },
+            { "MelodyExtractor", new WarmupIterationOverride(memorization: 6, deterministicMemorizationLoss: true) },
 
             // NaturalSpeech: the same shape, over a LONGER warm-up, and on every repeated-training
             // probe rather than just one. Measured evaluation loss on a fixed pair, from untrained:

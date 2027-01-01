@@ -3336,7 +3336,27 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         using var previous = TemporaryWeights();
         var uncompiled = Train(compile: false, null);
         Train(compile: false, uncompiled);
-        Train(compile: true, uncompiled);
+        var excess = new StepGap?[steps];
+        Train(compile: true, uncompiled, excess);
+        if (excess.Any(gap => gap is not null))
+        {
+            // The updates differ by more than the tolerance. Measure what rounding alone does to this network: train it
+            // uncompiled once more from weights moved by one rounding step each. A GAN's own Adam turns the rounding of a
+            // near-zero gradient into a visible step, and a click drawn from a mask jumps when one pixel changes sign; no
+            // compiled step can agree better than that. The allowance never reaches the update itself, so a compiled step
+            // that does not train still fails.
+            var rounding = new StepGap?[steps];
+            Train(compile: false, uncompiled, rounding, perturb: true);
+            for (int i = 0; i < steps; i++)
+            {
+                if (excess[i] is not { } gap) continue;
+                double allowed = Math.Min(2 * (rounding[i]?.Worst ?? 0), gap.UpdateScale / 2);
+                Assert.True(gap.Worst <= allowed,
+                    $"Step {i + 1}, parameter {gap.Index}: the uncompiled and the compiled run update the weights differently, by "
+                    + $"{gap.Worst:G6} (largest update {gap.UpdateScale:G6}; one rounding step in the starting weights moves an update "
+                    + $"by {rounding[i]?.Worst ?? 0:G6}). Compiled route: {gap.Route}.");
+            }
+        }
 
         static System.IO.FileStream TemporaryWeights() => new(
             System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName()), System.IO.FileMode.CreateNew,
@@ -3366,7 +3386,8 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         // Compares the step's update with the first run's, or records it when this is the first run, and keeps the new
         // weights for the next step.
-        void ReadUpdate(INeuralNetworkModel<T> network, int step, bool recording, long count, bool byTensor, string runs, string route)
+        void ReadUpdate(INeuralNetworkModel<T> network, int step, bool recording, long count, bool byTensor, string route,
+            StepGap?[]? excess, bool everyGap)
         {
             const int part = 1 << 16;
             var bytes = new byte[part * sizeof(double)];
@@ -3423,9 +3444,12 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 double tolerance = updateScale > absoluteFloor
                     ? Math.Max(absoluteFloor, relativeTolerance * updateScale)
                     : relativeTolerance * updateScale;
-                Assert.True(worst <= tolerance,
-                    $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
-                    + $"(largest update {updateScale:G6}). Compiled route: {route}.");
+                if (excess is null)
+                    Assert.True(worst <= tolerance,
+                        $"Step {step + 1}, parameter {worstIndex}: two uncompiled runs update the weights differently, by {worst:G6} "
+                        + $"(largest update {updateScale:G6}).");
+                else if (everyGap || !(worst <= tolerance))
+                    excess[step] = new StepGap(worst, worstIndex, updateScale, route);
             }
         }
 
@@ -3459,7 +3483,9 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                     + "Without a repeatable run there is nothing to compare the compiled one with.");
         }
 
-        CompiledTrainingRun Train(bool compile, CompiledTrainingRun? expected)
+        // With excess, the steps whose updates differ by more than the tolerance are noted there instead of failing at once;
+        // with perturb, the run starts from weights moved by one rounding step, and every step's difference is noted.
+        CompiledTrainingRun Train(bool compile, CompiledTrainingRun? expected, StepGap?[]? excess = null, bool perturb = false)
         {
             AiDotNet.Training.CompiledTapeTrainingStep<T>.Invalidate();
             using var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Push(
@@ -3480,8 +3506,9 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         MaxGradientNorm = 1.0,
                     }));
             bool byTensor = CopyExceedsMemory(network.ParameterCount);
+            if (perturb) ChangedSettingsGate.MoveWeightsByOneRoundingStep(network);
             var (count, fingerprint) = ReadStart(network, byTensor);
-            if (expected is not null)
+            if (expected is not null && !perturb)
             {
                 Assert.Equal(expected.ParameterCount, count);
                 Assert.True(expected.StartFingerprint == fingerprint,
@@ -3495,14 +3522,15 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 losses[i] = ConvertToDouble(network.GetLastLoss());
                 string route = network is NeuralNetworkBase<T> trained
                     ? (trained.LastTrainingRoute ?? "none recorded") : "not a NeuralNetworkBase";
-                if (expected is not null) AssertSameLoss(i, expected.Losses[i], losses[i], compile, route);
-                ReadUpdate(network, i, expected is null, count, byTensor,
-                    compile ? "the uncompiled and the compiled run" : "two uncompiled runs", route);
+                if (expected is not null && !perturb) AssertSameLoss(i, expected.Losses[i], losses[i], compile, route);
+                ReadUpdate(network, i, expected is null, count, byTensor, route, excess, perturb);
             }
 
             return new CompiledTrainingRun(count, fingerprint, losses);
         }
     }
+
+    private sealed record StepGap(double Worst, long Index, double UpdateScale, string Route);
 
     private sealed record CompiledTrainingRun(long ParameterCount, ulong StartFingerprint, double[] Losses);
 

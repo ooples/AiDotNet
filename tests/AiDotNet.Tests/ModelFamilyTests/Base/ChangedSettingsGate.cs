@@ -80,9 +80,10 @@ internal static class ChangedSettingsGate
         // Why a step that was to run compiled did not, during the current check.
         string? uncompiledReason = null;
 
-        List<double[]> Train(bool compile, Action<NeuralNetworkBase<T>>? change)
+        List<double[]> Train(bool compile, Action<NeuralNetworkBase<T>>? change, bool perturb = false)
         {
             using var network = create();
+            if (perturb) MoveWeightsByOneRoundingStep(network);
             network.SetTrainingMode(true);
             var saved = TensorCodecOptions.Current;
             try
@@ -125,8 +126,21 @@ internal static class ChangedSettingsGate
         {
             unchanged = Train(compile: false, change: null);
             unchangedCompiled = Train(compile: true, change: null);
-            return Disagreement(start, unchanged, unchangedCompiled, tolerance);
+            return Compared(unchanged, unchangedCompiled, change: null);
         });
+
+        // Compiled and uncompiled round differently. Where they differ by more than the tolerance, the same training from
+        // weights moved by one rounding step each, all uncompiled, shows what rounding alone does to this network: SAM's
+        // training draws its next click from the predicted mask, so one pixel that changes sign moves the click and a third
+        // of the update. A gap up to twice that is not the compiled step's, as long as it is less than half the update.
+        string? Compared(List<double[]> uncompiled, List<double[]> compiled, Action<NeuralNetworkBase<T>>? change)
+        {
+            if (Disagreement(start, uncompiled, compiled, tolerance) is not { } disagreement) return null;
+            double rounding = Distance(uncompiled, Train(compile: false, change, perturb: true));
+            double allowed = Math.Min(2 * rounding, Distance(start, uncompiled) / 2);
+            return Distance(uncompiled, compiled) <= allowed ? null
+                : string.Format(CultureInfo.InvariantCulture, "{0}; one rounding step in the starting weights moves it by {1:E2}", disagreement, rounding);
+        }
 
         if (unchanged is { } reference && unchangedCompiled is { } compiledReference)
         {
@@ -160,7 +174,7 @@ internal static class ChangedSettingsGate
                 if (Distance(reference, uncompiled) == 0) return "changing it does not change the training step";
                 var compiled = Train(compile: true, change);
                 if (Distance(compiledReference, compiled) == 0) return "changing it does not reach the compiled training step";
-                return comparable ? Disagreement(start, uncompiled, compiled, tolerance) : null;
+                return comparable ? Compared(uncompiled, compiled, change) : null;
             });
         }
 
@@ -221,6 +235,22 @@ internal static class ChangedSettingsGate
 
     private static List<double[]> Weights<T>(NeuralNetworkBase<T> network) => network.GetParameterChunks()
         .Select(chunk => chunk.ToArray().Select(value => Convert.ToDouble(value, CultureInfo.InvariantCulture)).ToArray()).ToList();
+
+    /// <summary>Moves every weight up or down by one rounding step of its precision.</summary>
+    internal static void MoveWeightsByOneRoundingStep<T>(INeuralNetworkModel<T> network)
+    {
+        double step = typeof(T) == typeof(double) ? 2.220446049250313e-16 : 1.1920928955078125e-7;
+        var random = new Random(7);
+        var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var weights = network.GetParameters().ToArray();
+        for (int i = 0; i < weights.Length; i++)
+        {
+            double weight = Convert.ToDouble(weights[i], CultureInfo.InvariantCulture);
+            weights[i] = numOps.FromDouble(weight * (random.Next(2) == 0 ? 1 + step : 1 - step));
+        }
+
+        network.SetParameters(new Vector<T>(weights));
+    }
 
     private static string? Disagreement(List<double[]> start, List<double[]> uncompiled, List<double[]> compiled, double tolerance)
     {
