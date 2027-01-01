@@ -324,6 +324,11 @@ internal sealed class SamNetwork<T>
     /// <summary>The random Fourier matrix <c>[2, PromptDim/2]</c> of the position encoding: a fixed buffer.</summary>
     private readonly double[,] _gaussian;
     private readonly Tensor<T> _gaussianTensor;
+    private Tensor<T>? _densePositionalCache;
+    private int _pixelNormChannels;
+    private Tensor<T>? _pixelMeanCache;
+    private Tensor<T>? _pixelScaleCache;
+    private static readonly Tensor<T> OneScalar = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
 
     /// <summary>The layers this network added to its owner's list, in order.</summary>
     public IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
@@ -347,7 +352,7 @@ internal sealed class SamNetwork<T>
     // ------------------------------------------------------------------ helpers
 
     private Tensor<T> Value(BiasFreeLinearLayer<T> holder)
-        => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
+        => holder.Forward(OneScalar);
 
     private Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
     {
@@ -392,15 +397,21 @@ internal sealed class SamNetwork<T>
         int b = image.Shape[0], ch = image.Shape[1], h = image.Shape[2], w = image.Shape[3];
         if (h > c.ImageSize || w > c.ImageSize)
             throw new ArgumentException($"SAM encodes images up to {c.ImageSize} pixels a side; resize the longest side to {c.ImageSize} first.");
-        var mean = new Tensor<T>(new[] { 1, ch, 1, 1 });
-        var scale = new Tensor<T>(new[] { 1, ch, 1, 1 });
-        for (int i = 0; i < ch; i++)
+        if (_pixelMeanCache is null || _pixelScaleCache is null || _pixelNormChannels != ch)
         {
-            mean[i] = NumOps.FromDouble(c.PixelMean[i % c.PixelMean.Length]);
-            scale[i] = NumOps.FromDouble(1.0 / c.PixelStd[i % c.PixelStd.Length]);
+            var mean = new Tensor<T>(new[] { 1, ch, 1, 1 });
+            var scale = new Tensor<T>(new[] { 1, ch, 1, 1 });
+            for (int i = 0; i < ch; i++)
+            {
+                mean[i] = NumOps.FromDouble(c.PixelMean[i % c.PixelMean.Length]);
+                scale[i] = NumOps.FromDouble(1.0 / c.PixelStd[i % c.PixelStd.Length]);
+            }
+            _pixelMeanCache = mean;
+            _pixelScaleCache = scale;
+            _pixelNormChannels = ch;
         }
         var shape = image.Shape.ToArray();
-        var x = _engine.TensorMultiply(_engine.TensorSubtract(image, _engine.TensorBroadcastTo(mean, shape)), _engine.TensorBroadcastTo(scale, shape));
+        var x = _engine.TensorMultiply(_engine.TensorSubtract(image, _engine.TensorBroadcastTo(_pixelMeanCache, shape)), _engine.TensorBroadcastTo(_pixelScaleCache, shape));
         if (w < c.ImageSize) x = _engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { b, ch, h, c.ImageSize - w }) }, 3);
         if (h < c.ImageSize) x = _engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { b, ch, c.ImageSize - h, c.ImageSize }) }, 2);
         return x;
@@ -440,14 +451,17 @@ internal sealed class SamNetwork<T>
     /// <summary>The dense position encoding <c>[1, PromptDim, Grid, Grid]</c> of the embedding grid (pixel centres).</summary>
     public Tensor<T> DensePositional()
     {
+        if (_densePositionalCache is not null) return _densePositionalCache;
         int g = Configuration.Grid, p = Configuration.PromptDim;
-        var pe = new Tensor<T>(new[] { 1, p, g, g });
+        var flat = new double[p * g * g];
         for (int i = 0; i < g; i++)
             for (int j = 0; j < g; j++)
             {
                 var f = Fourier((j + 0.5) / g, (i + 0.5) / g);
-                for (int k = 0; k < p; k++) pe[(k * g + i) * g + j] = NumOps.FromDouble(f[k]);
+                for (int k = 0; k < p; k++) flat[(k * g + i) * g + j] = f[k];
             }
+        var pe = new Tensor<double>(flat, new[] { 1, p, g, g }).Cast<T>();
+        _densePositionalCache = pe;
         return pe;
     }
 
@@ -764,11 +778,12 @@ internal sealed class SamNetwork<T>
                 queries = _engine.TensorAdd(queries, Attend(block.SelfAttention, qp, qp, queries, tokenValidity));
             }
             queries = Rows(block.Norm1, queries);
+            var kp = _engine.TensorAdd(keys, keyPositional);
             queries = Rows(block.Norm2, _engine.TensorAdd(queries,
-                Attend(block.TokenToImage, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
+                Attend(block.TokenToImage, _engine.TensorAdd(queries, queryPositional), kp, keys)));
             queries = Rows(block.Norm3, _engine.TensorAdd(queries, Rows(block.Mlp2, Activation(Rows(block.Mlp1, queries)))));
             keys = Rows(block.Norm4, _engine.TensorAdd(keys,
-                Attend(block.ImageToToken, _engine.TensorAdd(keys, keyPositional), _engine.TensorAdd(queries, queryPositional), queries, tokenValidity)));
+                Attend(block.ImageToToken, kp, _engine.TensorAdd(queries, queryPositional), queries, tokenValidity)));
         }
         queries = Rows(FinalNorm, _engine.TensorAdd(queries,
             Attend(FinalAttention, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
@@ -853,7 +868,8 @@ internal sealed class SamNetwork<T>
     {
         int s = Configuration.ImageSize;
         var x = SpatialResampling.Resize(_engine, logits, s, s);
-        x = _engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { x.Shape[0], x.Shape[1], inputHeight, inputWidth });
+        if (inputHeight != s || inputWidth != s)
+            x = _engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { x.Shape[0], x.Shape[1], inputHeight, inputWidth });
         return SpatialResampling.Resize(_engine, x, originalHeight, originalWidth);
     }
 
@@ -904,6 +920,7 @@ internal sealed class SamNetwork<T>
         _engine.TensorCopy(new Tensor<double>(flat, new[] { 2, half }).Cast<T>(), _gaussianTensor);
         for (int r = 0; r < 2; r++)
             for (int j = 0; j < half; j++) _gaussian[r, j] = flat[r * half + j];
+        _densePositionalCache = null;
     }
 
     /// <summary>Loads an official state dict, given a reader of a named tensor of a given shape.</summary>
@@ -941,6 +958,7 @@ internal sealed class SamNetwork<T>
         _engine.TensorCopy(new Tensor<double>(gaussian, new[] { 2, p / 2 }).Cast<T>(), _gaussianTensor);
         for (int r = 0; r < 2; r++)
             for (int j = 0; j < p / 2; j++) _gaussian[r, j] = gaussian[r * (p / 2) + j];
+        _densePositionalCache = null;
         if (efficient)
         {
             Values(NotAPoint, "prompt_encoder.invalid_points.weight", new[] { 1, p });

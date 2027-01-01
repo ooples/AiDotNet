@@ -1,7 +1,13 @@
 using System.IO;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -164,9 +170,21 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         // value: [N, S, D] -> [N, S, M, Dh]
         var projectedValue = engine.Reshape(Linear(value, _valueWeight, _valueBias), new[] { batch, tokens, heads, headDim });
 
-        // offsets: [N, Lq, M, L, P, 2]; weights: softmax over L*P per head -> [N, Lq, M, L, P]
+        // offsets: [N, Lq, M, L, P, 2]; logits: [N, Lq, M, L*P]
         var offsets = engine.Reshape(Linear(query, _offsetWeight, _offsetBias), new[] { batch, numQueries, heads, levels, points, 2 });
         var logits = engine.Reshape(Linear(query, _attentionWeight, _attentionBias), new[] { batch, numQueries, heads, levels * points });
+
+        if (CanUseDirectCpu(engine, projectedValue, offsets, logits, referencePoints))
+        {
+#if NET5_0_OR_GREATER
+            var directOut = SampleAndAggregateDirectCpu(
+                projectedValue, offsets, logits, referencePoints,
+                batch, numQueries, tokens, heads, levels, points, headDim, refDim,
+                spatialShapes, levelStarts);
+            return Linear(directOut, _outputWeight, _outputBias);
+#endif
+        }
+
         var attention = engine.Reshape(engine.Softmax(logits, 3), new[] { batch, numQueries, heads, levels, points });
 
         var locationShape = new[] { batch, numQueries, heads, levels, points, 2 };
@@ -277,9 +295,505 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         var outShape = (int[])input._shape.Clone();
         outShape[outShape.Length - 1] = outFeatures;
         var product = engine.TensorMatMul(engine.Reshape(input, new[] { rows, inFeatures }), weight);
+#if NET5_0_OR_GREATER
+        if (CanUseDirectCpu(engine, product, bias))
+        {
+            AddBiasInPlaceDirectCpu(product.AsWritableSpan(), bias.AsSpan(), rows, outFeatures);
+            return engine.Reshape(product, outShape);
+        }
+#endif
         var biased = engine.TensorAdd(product, engine.TensorBroadcastTo(engine.Reshape(bias, new[] { 1, outFeatures }), new[] { rows, outFeatures }));
         return engine.Reshape(biased, outShape);
     }
+
+    private static bool CanUseDirectCpu(IEngine engine, Tensor<T> a, Tensor<T> b)
+#if NET5_0_OR_GREATER
+        => engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            && a is not SparseTensor<T> && a.IsContiguous && !a.HasPendingGpuData
+            && b is not SparseTensor<T> && b.IsContiguous && !b.HasPendingGpuData;
+#else
+        => false;
+#endif
+
+    private static bool CanUseDirectCpu(IEngine engine, Tensor<T> a, Tensor<T> b, Tensor<T> c, Tensor<T> d)
+        => CanUseDirectCpu(engine, a, b) && CanUseDirectCpu(engine, c, d);
+
+#if NET5_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<float> AsFloatReadOnlySpan(ReadOnlySpan<T> span)
+        => MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span)), span.Length);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Span<float> AsFloatSpan(Span<T> span)
+        => MemoryMarshal.CreateSpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span)), span.Length);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<double> AsDoubleReadOnlySpan(ReadOnlySpan<T> span)
+        => MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span)), span.Length);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Span<double> AsDoubleSpan(Span<T> span)
+        => MemoryMarshal.CreateSpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span)), span.Length);
+
+    [AiDotNet.Attributes.ScalarKernel("Fused direct-CPU SIMD bias-add kernel over contiguous spans")]
+    internal static void AddBiasInPlaceDirectCpu(Span<T> dst, ReadOnlySpan<T> bias, int rows, int cols)
+    {
+        if (rows == 0 || cols == 0) return;
+        if (typeof(T) == typeof(float))
+        {
+            var dstF = AsFloatSpan(dst);
+            var biasF = AsFloatReadOnlySpan(bias);
+            int vecLen = System.Numerics.Vector<float>.Count;
+            for (int r = 0; r < rows; r++)
+            {
+                var row = dstF.Slice(r * cols, cols);
+                int c = 0;
+                for (; c <= cols - vecLen; c += vecLen)
+                {
+                    (new System.Numerics.Vector<float>(row.Slice(c)) + new System.Numerics.Vector<float>(biasF.Slice(c))).CopyTo(row.Slice(c));
+                }
+                for (; c < cols; c++) row[c] += biasF[c];
+            }
+        }
+        else
+        {
+            var dstD = AsDoubleSpan(dst);
+            var biasD = AsDoubleReadOnlySpan(bias);
+            int vecLen = System.Numerics.Vector<double>.Count;
+            for (int r = 0; r < rows; r++)
+            {
+                var row = dstD.Slice(r * cols, cols);
+                int c = 0;
+                for (; c <= cols - vecLen; c += vecLen)
+                {
+                    (new System.Numerics.Vector<double>(row.Slice(c)) + new System.Numerics.Vector<double>(biasD.Slice(c))).CopyTo(row.Slice(c));
+                }
+                for (; c < cols; c++) row[c] += biasD[c];
+            }
+        }
+    }
+
+    private static Tensor<T> SampleAndAggregateDirectCpu(
+        Tensor<T> projectedValue,
+        Tensor<T> offsets,
+        Tensor<T> logits,
+        Tensor<T> referencePoints,
+        int batch,
+        int numQueries,
+        int tokens,
+        int heads,
+        int levels,
+        int points,
+        int headDim,
+        int refDim,
+        int[][] spatialShapes,
+        int[] levelStarts)
+    {
+        int dModel = heads * headDim;
+        var output = new Tensor<T>(new[] { batch, numQueries, dModel });
+        if (batch == 0 || numQueries == 0 || dModel == 0) return output;
+
+        var levelH = new int[levels];
+        var levelW = new int[levels];
+        for (int l = 0; l < levels; l++)
+        {
+            levelH[l] = spatialShapes[l][0];
+            levelW[l] = spatialShapes[l][1];
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            SampleAndAggregateFloat(
+                projectedValue, offsets, logits, referencePoints, output,
+                batch, numQueries, tokens, heads, levels, points, headDim, refDim,
+                levelH, levelW, levelStarts);
+        }
+        else
+        {
+            SampleAndAggregateDouble(
+                projectedValue, offsets, logits, referencePoints, output,
+                batch, numQueries, tokens, heads, levels, points, headDim, refDim,
+                levelH, levelW, levelStarts);
+        }
+
+        return output;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Fused direct-CPU SIMD deformable attention sampling and aggregation over contiguous spans")]
+    private static void SampleAndAggregateFloat(
+        Tensor<T> projectedValue,
+        Tensor<T> offsets,
+        Tensor<T> logits,
+        Tensor<T> referencePoints,
+        Tensor<T> output,
+        int batch,
+        int numQueries,
+        int tokens,
+        int heads,
+        int levels,
+        int points,
+        int headDim,
+        int refDim,
+        int[] levelH,
+        int[] levelW,
+        int[] levelStarts)
+    {
+        int dModel = heads * headDim;
+        int lp = levels * points;
+        int totalQueries = batch * numQueries;
+        float boxScale = 0.5f / points;
+
+        var invH = new float[levels];
+        var invW = new float[levels];
+        for (int l = 0; l < levels; l++)
+        {
+            invH[l] = 1.0f / levelH[l];
+            invW[l] = 1.0f / levelW[l];
+        }
+
+        void ProcessQuery(int nq)
+        {
+            var valSpan = AsFloatReadOnlySpan(projectedValue.AsSpan());
+            var offSpan = AsFloatReadOnlySpan(offsets.AsSpan());
+            var logSpan = AsFloatReadOnlySpan(logits.AsSpan());
+            var refSpan = AsFloatReadOnlySpan(referencePoints.AsSpan());
+            var outSpan = AsFloatSpan(output.AsWritableSpan());
+
+            int n = nq / numQueries;
+            int valBatchBase = n * tokens * dModel;
+            int refBase = nq * levels * refDim;
+            int outQueryBase = nq * dModel;
+            int logQueryBase = nq * heads * lp;
+            int offQueryBase = logQueryBase * 2;
+
+            Span<float> attn = lp <= 64 ? stackalloc float[lp] : new float[lp];
+            int vecLen = System.Numerics.Vector<float>.Count;
+
+            for (int m = 0; m < heads; m++)
+            {
+                int logBase = logQueryBase + m * lp;
+                float maxVal = float.NegativeInfinity;
+                for (int i = 0; i < lp; i++)
+                {
+                    float v = logSpan[logBase + i];
+                    if (v > maxVal) maxVal = v;
+                }
+                float sumExp = 0f;
+                for (int i = 0; i < lp; i++)
+                {
+                    float e = (float)Math.Exp(logSpan[logBase + i] - maxVal);
+                    attn[i] = e;
+                    sumExp += e;
+                }
+                float invSum = 1.0f / sumExp;
+                for (int i = 0; i < lp; i++) attn[i] *= invSum;
+
+                int headOffset = m * headDim;
+                var outHead = outSpan.Slice(outQueryBase + headOffset, headDim);
+                int offHeadBase = offQueryBase + m * lp * 2;
+
+                for (int l = 0; l < levels; l++)
+                {
+                    int h = levelH[l];
+                    int w = levelW[l];
+                    int lStart = levelStarts[l];
+                    int refIdx = refBase + l * refDim;
+                    float rx = refSpan[refIdx];
+                    float ry = refSpan[refIdx + 1];
+                    float scaleX = refDim == 2 ? invW[l] : refSpan[refIdx + 2] * boxScale;
+                    float scaleY = refDim == 2 ? invH[l] : refSpan[refIdx + 3] * boxScale;
+                    int lpBase = l * points;
+
+                    for (int p = 0; p < points; p++)
+                    {
+                        float wAttn = attn[lpBase + p];
+                        if (wAttn == 0f) continue;
+
+                        int offIdx = offHeadBase + (lpBase + p) * 2;
+                        float locX = rx + offSpan[offIdx] * scaleX;
+                        float locY = ry + offSpan[offIdx + 1] * scaleY;
+
+                        float ix = locX * w - 0.5f;
+                        float iy = locY * h - 0.5f;
+                        int ix0 = (int)Math.Floor(ix);
+                        int iy0 = (int)Math.Floor(iy);
+                        int ix1 = ix0 + 1;
+                        int iy1 = iy0 + 1;
+
+                        float dx = ix - ix0;
+                        float dy = iy - iy0;
+                        float omx = 1.0f - dx;
+                        float omy = 1.0f - dy;
+
+                        bool y0Ok = (uint)iy0 < (uint)h;
+                        bool y1Ok = (uint)iy1 < (uint)h;
+                        bool x0Ok = (uint)ix0 < (uint)w;
+                        bool x1Ok = (uint)ix1 < (uint)w;
+
+                        if (y0Ok && y1Ok && x0Ok && x1Ok)
+                        {
+                            float c00 = wAttn * omx * omy;
+                            float c01 = wAttn * dx * omy;
+                            float c10 = wAttn * omx * dy;
+                            float c11 = wAttn * dx * dy;
+
+                            int row0 = valBatchBase + (lStart + iy0 * w + ix0) * dModel + headOffset;
+                            int row1 = valBatchBase + (lStart + iy1 * w + ix0) * dModel + headOffset;
+                            var v00 = valSpan.Slice(row0, headDim);
+                            var v01 = valSpan.Slice(row0 + dModel, headDim);
+                            var v10 = valSpan.Slice(row1, headDim);
+                            var v11 = valSpan.Slice(row1 + dModel, headDim);
+
+                            int d = 0;
+                            if (headDim >= vecLen)
+                            {
+                                var vc00 = new System.Numerics.Vector<float>(c00);
+                                var vc01 = new System.Numerics.Vector<float>(c01);
+                                var vc10 = new System.Numerics.Vector<float>(c10);
+                                var vc11 = new System.Numerics.Vector<float>(c11);
+                                for (; d <= headDim - vecLen; d += vecLen)
+                                {
+                                    var acc = new System.Numerics.Vector<float>(outHead.Slice(d))
+                                        + vc00 * new System.Numerics.Vector<float>(v00.Slice(d))
+                                        + vc01 * new System.Numerics.Vector<float>(v01.Slice(d))
+                                        + vc10 * new System.Numerics.Vector<float>(v10.Slice(d))
+                                        + vc11 * new System.Numerics.Vector<float>(v11.Slice(d));
+                                    acc.CopyTo(outHead.Slice(d));
+                                }
+                            }
+                            for (; d < headDim; d++)
+                                outHead[d] += c00 * v00[d] + c01 * v01[d] + c10 * v10[d] + c11 * v11[d];
+                        }
+                        else
+                        {
+                            if (y0Ok)
+                            {
+                                int yBase = lStart + iy0 * w;
+                                if (x0Ok) AccumulateScaledFloat(outHead, valSpan.Slice(valBatchBase + (yBase + ix0) * dModel + headOffset, headDim), wAttn * omx * omy);
+                                if (x1Ok) AccumulateScaledFloat(outHead, valSpan.Slice(valBatchBase + (yBase + ix1) * dModel + headOffset, headDim), wAttn * dx * omy);
+                            }
+                            if (y1Ok)
+                            {
+                                int yBase = lStart + iy1 * w;
+                                if (x0Ok) AccumulateScaledFloat(outHead, valSpan.Slice(valBatchBase + (yBase + ix0) * dModel + headOffset, headDim), wAttn * omx * dy);
+                                if (x1Ok) AccumulateScaledFloat(outHead, valSpan.Slice(valBatchBase + (yBase + ix1) * dModel + headOffset, headDim), wAttn * dx * dy);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (totalQueries >= 64)
+            Parallel.For(0, totalQueries, ProcessQuery);
+        else
+            for (int nq = 0; nq < totalQueries; nq++) ProcessQuery(nq);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Fused direct-CPU SIMD scaled accumulation over contiguous spans")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AccumulateScaledFloat(Span<float> dst, ReadOnlySpan<float> src, float scale)
+    {
+        int d = 0;
+        int vecLen = System.Numerics.Vector<float>.Count;
+        if (dst.Length >= vecLen)
+        {
+            var vs = new System.Numerics.Vector<float>(scale);
+            for (; d <= dst.Length - vecLen; d += vecLen)
+                (new System.Numerics.Vector<float>(dst.Slice(d)) + vs * new System.Numerics.Vector<float>(src.Slice(d))).CopyTo(dst.Slice(d));
+        }
+        for (; d < dst.Length; d++) dst[d] += scale * src[d];
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Fused direct-CPU SIMD deformable attention sampling and aggregation over contiguous spans")]
+    private static void SampleAndAggregateDouble(
+        Tensor<T> projectedValue,
+        Tensor<T> offsets,
+        Tensor<T> logits,
+        Tensor<T> referencePoints,
+        Tensor<T> output,
+        int batch,
+        int numQueries,
+        int tokens,
+        int heads,
+        int levels,
+        int points,
+        int headDim,
+        int refDim,
+        int[] levelH,
+        int[] levelW,
+        int[] levelStarts)
+    {
+        int dModel = heads * headDim;
+        int lp = levels * points;
+        int totalQueries = batch * numQueries;
+        double boxScale = 0.5 / points;
+
+        var invH = new double[levels];
+        var invW = new double[levels];
+        for (int l = 0; l < levels; l++)
+        {
+            invH[l] = 1.0 / levelH[l];
+            invW[l] = 1.0 / levelW[l];
+        }
+
+        void ProcessQuery(int nq)
+        {
+            var valSpan = AsDoubleReadOnlySpan(projectedValue.AsSpan());
+            var offSpan = AsDoubleReadOnlySpan(offsets.AsSpan());
+            var logSpan = AsDoubleReadOnlySpan(logits.AsSpan());
+            var refSpan = AsDoubleReadOnlySpan(referencePoints.AsSpan());
+            var outSpan = AsDoubleSpan(output.AsWritableSpan());
+
+            int n = nq / numQueries;
+            int valBatchBase = n * tokens * dModel;
+            int refBase = nq * levels * refDim;
+            int outQueryBase = nq * dModel;
+            int logQueryBase = nq * heads * lp;
+            int offQueryBase = logQueryBase * 2;
+
+            Span<double> attn = lp <= 64 ? stackalloc double[lp] : new double[lp];
+            int vecLen = System.Numerics.Vector<double>.Count;
+
+            for (int m = 0; m < heads; m++)
+            {
+                int logBase = logQueryBase + m * lp;
+                double maxVal = double.NegativeInfinity;
+                for (int i = 0; i < lp; i++)
+                {
+                    double v = logSpan[logBase + i];
+                    if (v > maxVal) maxVal = v;
+                }
+                double sumExp = 0.0;
+                for (int i = 0; i < lp; i++)
+                {
+                    double e = Math.Exp(logSpan[logBase + i] - maxVal);
+                    attn[i] = e;
+                    sumExp += e;
+                }
+                double invSum = 1.0 / sumExp;
+                for (int i = 0; i < lp; i++) attn[i] *= invSum;
+
+                int headOffset = m * headDim;
+                var outHead = outSpan.Slice(outQueryBase + headOffset, headDim);
+                int offHeadBase = offQueryBase + m * lp * 2;
+
+                for (int l = 0; l < levels; l++)
+                {
+                    int h = levelH[l];
+                    int w = levelW[l];
+                    int lStart = levelStarts[l];
+                    int refIdx = refBase + l * refDim;
+                    double rx = refSpan[refIdx];
+                    double ry = refSpan[refIdx + 1];
+                    double scaleX = refDim == 2 ? invW[l] : refSpan[refIdx + 2] * boxScale;
+                    double scaleY = refDim == 2 ? invH[l] : refSpan[refIdx + 3] * boxScale;
+                    int lpBase = l * points;
+
+                    for (int p = 0; p < points; p++)
+                    {
+                        double wAttn = attn[lpBase + p];
+                        if (wAttn == 0.0) continue;
+
+                        int offIdx = offHeadBase + (lpBase + p) * 2;
+                        double locX = rx + offSpan[offIdx] * scaleX;
+                        double locY = ry + offSpan[offIdx + 1] * scaleY;
+
+                        double ix = locX * w - 0.5;
+                        double iy = locY * h - 0.5;
+                        int ix0 = (int)Math.Floor(ix);
+                        int iy0 = (int)Math.Floor(iy);
+                        int ix1 = ix0 + 1;
+                        int iy1 = iy0 + 1;
+
+                        double dx = ix - ix0;
+                        double dy = iy - iy0;
+                        double omx = 1.0 - dx;
+                        double omy = 1.0 - dy;
+
+                        bool y0Ok = (uint)iy0 < (uint)h;
+                        bool y1Ok = (uint)iy1 < (uint)h;
+                        bool x0Ok = (uint)ix0 < (uint)w;
+                        bool x1Ok = (uint)ix1 < (uint)w;
+
+                        if (y0Ok && y1Ok && x0Ok && x1Ok)
+                        {
+                            double c00 = wAttn * omx * omy;
+                            double c01 = wAttn * dx * omy;
+                            double c10 = wAttn * omx * dy;
+                            double c11 = wAttn * dx * dy;
+
+                            int row0 = valBatchBase + (lStart + iy0 * w + ix0) * dModel + headOffset;
+                            int row1 = valBatchBase + (lStart + iy1 * w + ix0) * dModel + headOffset;
+                            var v00 = valSpan.Slice(row0, headDim);
+                            var v01 = valSpan.Slice(row0 + dModel, headDim);
+                            var v10 = valSpan.Slice(row1, headDim);
+                            var v11 = valSpan.Slice(row1 + dModel, headDim);
+
+                            int d = 0;
+                            if (headDim >= vecLen)
+                            {
+                                var vc00 = new System.Numerics.Vector<double>(c00);
+                                var vc01 = new System.Numerics.Vector<double>(c01);
+                                var vc10 = new System.Numerics.Vector<double>(c10);
+                                var vc11 = new System.Numerics.Vector<double>(c11);
+                                for (; d <= headDim - vecLen; d += vecLen)
+                                {
+                                    var acc = new System.Numerics.Vector<double>(outHead.Slice(d))
+                                        + vc00 * new System.Numerics.Vector<double>(v00.Slice(d))
+                                        + vc01 * new System.Numerics.Vector<double>(v01.Slice(d))
+                                        + vc10 * new System.Numerics.Vector<double>(v10.Slice(d))
+                                        + vc11 * new System.Numerics.Vector<double>(v11.Slice(d));
+                                    acc.CopyTo(outHead.Slice(d));
+                                }
+                            }
+                            for (; d < headDim; d++)
+                                outHead[d] += c00 * v00[d] + c01 * v01[d] + c10 * v10[d] + c11 * v11[d];
+                        }
+                        else
+                        {
+                            if (y0Ok)
+                            {
+                                int yBase = lStart + iy0 * w;
+                                if (x0Ok) AccumulateScaledDouble(outHead, valSpan.Slice(valBatchBase + (yBase + ix0) * dModel + headOffset, headDim), wAttn * omx * omy);
+                                if (x1Ok) AccumulateScaledDouble(outHead, valSpan.Slice(valBatchBase + (yBase + ix1) * dModel + headOffset, headDim), wAttn * dx * omy);
+                            }
+                            if (y1Ok)
+                            {
+                                int yBase = lStart + iy1 * w;
+                                if (x0Ok) AccumulateScaledDouble(outHead, valSpan.Slice(valBatchBase + (yBase + ix0) * dModel + headOffset, headDim), wAttn * omx * dy);
+                                if (x1Ok) AccumulateScaledDouble(outHead, valSpan.Slice(valBatchBase + (yBase + ix1) * dModel + headOffset, headDim), wAttn * dx * dy);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (totalQueries >= 64)
+            Parallel.For(0, totalQueries, ProcessQuery);
+        else
+            for (int nq = 0; nq < totalQueries; nq++) ProcessQuery(nq);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Fused direct-CPU SIMD scaled accumulation over contiguous spans")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AccumulateScaledDouble(Span<double> dst, ReadOnlySpan<double> src, double scale)
+    {
+        int d = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (dst.Length >= vecLen)
+        {
+            var vs = new System.Numerics.Vector<double>(scale);
+            for (; d <= dst.Length - vecLen; d += vecLen)
+                (new System.Numerics.Vector<double>(dst.Slice(d)) + vs * new System.Numerics.Vector<double>(src.Slice(d))).CopyTo(dst.Slice(d));
+        }
+        for (; d < dst.Length; d++) dst[d] += scale * src[d];
+    }
+#endif
 
     private void XavierUniform(Tensor<T> weight, Random random)
     {

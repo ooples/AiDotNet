@@ -317,22 +317,125 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         // A soft forest places every input row in each leaf with its gate weight; a hard one in one leaf with weight 1.
         bool soft = UseSoftTree;
         int observations = _trainY.Length;
-        var leafTasks = _trees.Select((tree, t) => new Func<(int[] Train, List<(int Leaf, double Weight)>[] Input, int Leaves)>(() =>
-        {
-            var numbers = tree.NumberLeaves();
-            var train = new int[observations];
-            Array.Copy(_trainLeaves, t * observations, train, 0, observations);
-            var rows = soft
-                ? tree.SoftLeafWeights(input, numbers)
-                : tree.ApplyLeaves(input, numbers)
-                    .Select(leaf => new List<(int Leaf, double Weight)> { (leaf, 1.0) }).ToArray();
-            return (train, rows, numbers.Count);
-        }));
-        var leaves = await ParallelProcessingHelper.ProcessTasksInParallel(leafTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-
         var targets = DecisionTreeRegression<T>.ToDoubles(_trainY);
-        var order = Enumerable.Range(0, targets.Length).OrderBy(i => targets[i]).ToArray();
-        return new Vector<T>(MeinshausenQuantiles(leaves, targets, order, input.Rows, quantile).Select(NumOps.FromDouble));
+        var order = new int[targets.Length];
+        var sortKeys = new double[targets.Length];
+        for (int i = 0; i < targets.Length; i++)
+        {
+            order[i] = i;
+            sortKeys[i] = targets[i];
+        }
+        Array.Sort(sortKeys, order);
+
+        double[] rawQuantiles;
+        if (!soft)
+        {
+            var hardTasks = _trees.Select(tree => new Func<(int[] Input, int Leaves)>(() =>
+            {
+                var numbers = tree.NumberLeaves();
+                return (tree.ApplyLeaves(input, numbers), numbers.Count);
+            }));
+            var hardLeaves = await ParallelProcessingHelper.ProcessTasksInParallel(hardTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+            rawQuantiles = MeinshausenQuantilesHard(_trainLeaves, observations, hardLeaves, targets, order, input.Rows, quantile);
+        }
+        else
+        {
+            var leafTasks = _trees.Select((tree, t) => new Func<(int[] Train, List<(int Leaf, double Weight)>[] Input, int Leaves)>(() =>
+            {
+                var numbers = tree.NumberLeaves();
+                var train = new int[observations];
+                Array.Copy(_trainLeaves, t * observations, train, 0, observations);
+                var rows = tree.SoftLeafWeights(input, numbers);
+                return (train, rows, numbers.Count);
+            }));
+            var leaves = await ParallelProcessingHelper.ProcessTasksInParallel(leafTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+            rawQuantiles = MeinshausenQuantiles(leaves, targets, order, input.Rows, quantile);
+        }
+
+        return rawQuantiles.Length == 0
+            ? new Vector<T>(0)
+            : new Vector<double>(rawQuantiles).AsTensor().Cast<T>().ToVector();
+    }
+
+    /// <summary>
+    /// Zero-list CSR fast path for hard-tree Meinshausen quantiles: avoids per-row List allocations and per-tree train-leaf copies.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Flat CSR leaf co-membership sweep over integer leaf ids followed by a cumulative quantile scan.")]
+    private static double[] MeinshausenQuantilesHard(
+        int[] trainLeaves, int observations, List<(int[] Input, int Leaves)> hardLeaves, double[] targets, int[] order,
+        int rows, double quantile)
+    {
+        int n = targets.Length;
+        int treeCount = hardLeaves.Count;
+        double invTreeCount = 1.0 / treeCount;
+
+        // Build flat CSR (offsets + members) per tree instead of List<int>[] per tree.
+        var leafOffsets = new int[treeCount][];
+        var leafMembers = new int[treeCount][];
+        for (int t = 0; t < treeCount; t++)
+        {
+            int numLeaves = hardLeaves[t].Leaves;
+            var offsets = new int[numLeaves + 1];
+            int baseIdx = t * observations;
+            for (int i = 0; i < observations; i++)
+            {
+                int leaf = trainLeaves[baseIdx + i];
+                if (leaf >= 0) offsets[leaf + 1]++;
+            }
+            for (int l = 0; l < numLeaves; l++) offsets[l + 1] += offsets[l];
+
+            var members = new int[offsets[numLeaves]];
+            var cursor = new int[numLeaves];
+            Array.Copy(offsets, cursor, numLeaves);
+            for (int i = 0; i < observations; i++)
+            {
+                int leaf = trainLeaves[baseIdx + i];
+                if (leaf >= 0) members[cursor[leaf]++] = i;
+            }
+            leafOffsets[t] = offsets;
+            leafMembers[t] = members;
+        }
+
+        var result = new double[rows];
+        var weights = new double[n];
+        double lastTarget = targets[order[n - 1]];
+        for (int row = 0; row < rows; row++)
+        {
+            Array.Clear(weights, 0, n);
+            for (int t = 0; t < treeCount; t++)
+            {
+                int leaf = hardLeaves[t].Input[row];
+                if (leaf < 0) continue;
+                var offsets = leafOffsets[t];
+                int start = offsets[leaf];
+                int end = offsets[leaf + 1];
+                int count = end - start;
+                if (count == 0) continue;
+                double share = invTreeCount / count;
+                var members = leafMembers[t];
+                for (int k = start; k < end; k++)
+                {
+                    weights[members[k]] += share;
+                }
+            }
+
+            double cumulative = 0.0;
+            double value = lastTarget;
+            for (int j = 0; j < n; j++)
+            {
+                int idx = order[j];
+                cumulative += weights[idx];
+                if (cumulative >= quantile)
+                {
+                    value = targets[idx];
+                    break;
+                }
+            }
+
+            result[row] = value;
+        }
+
+        return result;
     }
 
     /// <summary>

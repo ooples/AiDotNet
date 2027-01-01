@@ -4,6 +4,8 @@ using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -87,6 +89,18 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
         var outShape = (int[])input._shape.Clone();
         outShape[outShape.Length - 1] = OutFeatures;
         var product = engine.TensorMatMul(engine.Reshape(input, new[] { rows, InFeatures }), Weight);
+#if NET5_0_OR_GREATER
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            && product is not SparseTensor<T> && product.IsContiguous && !product.HasPendingGpuData
+            && Bias is not SparseTensor<T> && Bias.IsContiguous && !Bias.HasPendingGpuData)
+        {
+            MultiScaleDeformableAttention<T>.AddBiasInPlaceDirectCpu(product.AsWritableSpan(), Bias.AsSpan(), rows, OutFeatures);
+            return engine.Reshape(product, outShape);
+        }
+#endif
         var biased = engine.TensorAdd(product, engine.TensorBroadcastTo(engine.Reshape(Bias, new[] { 1, OutFeatures }), new[] { rows, OutFeatures }));
         return engine.Reshape(biased, outShape);
     }

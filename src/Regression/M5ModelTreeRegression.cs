@@ -251,7 +251,9 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         var models = _leafModels.Select(model => DecisionTreeRegression<T>.ToDoubles(model)).ToArray();
         var columns = DecisionTreeRegression<T>.ToColumns(input);
         var result = PredictRows(columns, input.Rows, leafNumbers, models);
-        return Task.FromResult(new Vector<T>(result.Select(NumOps.FromDouble)));
+        return Task.FromResult(result.Length == 0
+            ? new Vector<T>(0)
+            : new Vector<double>(result).AsTensor().Cast<T>().ToVector());
     }
 
     [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level per row, then evaluates one small linear model; there is no array operation to vectorize.")]
@@ -304,16 +306,29 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
 
     private static double Deviation(double[] y, int[] rows)
     {
-        if (rows.Length == 0) return 0.0;
-        double mean = rows.Average(r => y[r]);
-        return Math.Sqrt(rows.Sum(r => (y[r] - mean) * (y[r] - mean)) / rows.Length);
+        int n = rows.Length;
+        if (n == 0) return 0.0;
+        double sum = 0.0;
+        for (int i = 0; i < n; i++) sum += y[rows[i]];
+        double mean = sum / n;
+        double sq = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double d = y[rows[i]] - mean;
+            sq += d * d;
+        }
+        return Math.Sqrt(sq / n);
     }
 
     private DecisionTreeNode<T> GrowTree(
         double[][] columns, double[] y, int[] allRows, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
     {
+        // Reusable sort scratch buffers for BestSdrSplit across all nodes and features.
+        var sortKeys = new double[allRows.Length];
+        var sortOrder = new int[allRows.Length];
+
         // The open nodes are kept here and not on the thread's stack, which a tree without a depth limit can outgrow.
-        var root = Grow(columns, y, allRows, 0, rootDeviation, info);
+        var root = Grow(columns, y, allRows, 0, rootDeviation, info, sortKeys, sortOrder);
         var pending = new Stack<(DecisionTreeNode<T> Node, int Depth)>();
         pending.Push((root, 0));
         while (pending.Count > 0)
@@ -323,8 +338,19 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
             var column = columns[node.FeatureIndex];
             double threshold = info[node].Threshold;
             int[] rows = info[node].Rows;
-            node.Left = Grow(columns, y, rows.Where(r => column[r] <= threshold).ToArray(), depth + 1, rootDeviation, info);
-            node.Right = Grow(columns, y, rows.Where(r => column[r] > threshold).ToArray(), depth + 1, rootDeviation, info);
+            int leftCount = 0;
+            for (int i = 0; i < rows.Length; i++) if (column[rows[i]] <= threshold) leftCount++;
+            var leftRows = new int[leftCount];
+            var rightRows = new int[rows.Length - leftCount];
+            int li = 0, ri = 0;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                int r = rows[i];
+                if (column[r] <= threshold) leftRows[li++] = r;
+                else rightRows[ri++] = r;
+            }
+            node.Left = Grow(columns, y, leftRows, depth + 1, rootDeviation, info, sortKeys, sortOrder);
+            node.Right = Grow(columns, y, rightRows, depth + 1, rootDeviation, info, sortKeys, sortOrder);
             pending.Push((node.Right, depth + 1));
             pending.Push((node.Left, depth + 1));
         }
@@ -344,7 +370,8 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
 
     // One node, without its children.
     private DecisionTreeNode<T> Grow(
-        double[][] columns, double[] y, int[] rows, int depth, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
+        double[][] columns, double[] y, int[] rows, int depth, double rootDeviation,
+        Dictionary<DecisionTreeNode<T>, M5NodeInfo> info, double[] sortKeys, int[] sortOrder)
     {
         BuildCancellation.ThrowIfRequested();
         var nodeInfo = new M5NodeInfo { Rows = rows };
@@ -356,7 +383,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         {
             for (int f = 0; f < columns.Length; f++)
             {
-                var (sdr, split) = BestSdrSplit(columns[f], y, rows, deviation, minLeaf);
+                var (sdr, split) = BestSdrSplit(columns[f], y, rows, deviation, minLeaf, sortKeys, sortOrder);
                 if (sdr > best)
                 {
                     best = sdr;
@@ -369,7 +396,10 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         DecisionTreeNode<T> node;
         if (feature < 0)
         {
-            node = new DecisionTreeNode<T>(NumOps.FromDouble(rows.Average(r => y[r]))) { IsLeaf = true };
+            double mean = 0.0;
+            for (int i = 0; i < rows.Length; i++) mean += y[rows[i]];
+            if (rows.Length > 0) mean /= rows.Length;
+            node = new DecisionTreeNode<T>(NumOps.FromDouble(mean)) { IsLeaf = true };
         }
         else
         {
@@ -382,28 +412,40 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>The largest standard deviation reduction over one feature's admissible midpoint splits (first on ties).</summary>
-    private static (double Sdr, double Threshold) BestSdrSplit(double[] column, double[] y, int[] rows, double deviation, int minLeaf)
+    private static (double Sdr, double Threshold) BestSdrSplit(
+        double[] column, double[] y, int[] rows, double deviation, int minLeaf, double[] sortKeys, int[] sortOrder)
     {
         int n = rows.Length;
-        var order = rows.OrderBy(r => column[r]).ToArray();
         double totalSum = 0.0, totalSq = 0.0;
-        foreach (int r in order) { totalSum += y[r]; totalSq += y[r] * y[r]; }
+        for (int i = 0; i < n; i++)
+        {
+            int r = rows[i];
+            sortKeys[i] = column[r];
+            sortOrder[i] = r;
+            double v = y[r];
+            totalSum += v;
+            totalSq += v * v;
+        }
+        Array.Sort(sortKeys, sortOrder, 0, n);
         double leftSum = 0.0, leftSq = 0.0, best = 0.0, threshold = 0.0;
+        double invN = 1.0 / n;
         for (int k = 1; k < n; k++)
         {
-            double v = y[order[k - 1]];
+            double v = y[sortOrder[k - 1]];
             leftSum += v;
             leftSq += v * v;
-            double a = column[order[k - 1]], b = column[order[k]];
+            double a = sortKeys[k - 1], b = sortKeys[k];
             if (!(a < b) || k < minLeaf || n - k < minLeaf) continue;
-            double leftDev = Math.Sqrt(Math.Max(0.0, leftSq / k - (leftSum / k) * (leftSum / k)));
+            double leftMean = leftSum / k;
+            double leftDev = Math.Sqrt(Math.Max(0.0, leftSq / k - leftMean * leftMean));
             double rightN = n - k, rightSum = totalSum - leftSum, rightSq = totalSq - leftSq;
-            double rightDev = Math.Sqrt(Math.Max(0.0, rightSq / rightN - (rightSum / rightN) * (rightSum / rightN)));
-            double sdr = deviation - (k / (double)n) * leftDev - (rightN / n) * rightDev;
+            double rightMean = rightSum / rightN;
+            double rightDev = Math.Sqrt(Math.Max(0.0, rightSq / rightN - rightMean * rightMean));
+            double sdr = deviation - (k * invN) * leftDev - (rightN * invN) * rightDev;
             if (sdr > best)
             {
                 best = sdr;
-                threshold = a + (b - a) / 2.0;
+                threshold = a + (b - a) * 0.5;
             }
         }
 
@@ -481,6 +523,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         var r = (double[,])a.Clone();
         var q = (double[])b.Clone();
         int columnsUsed = Math.Min(n, v);
+        var u = new double[n];
         for (int k = 0; k < columnsUsed; k++)
         {
             double norm = 0.0;
@@ -488,7 +531,6 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
             norm = Math.Sqrt(norm);
             if (norm == 0.0) continue;
             double alpha = r[k, k] > 0 ? -norm : norm;
-            var u = new double[n];
             for (int i = k; i < n; i++) u[i] = r[i, k];
             u[k] -= alpha;
             double uu = 0.0;

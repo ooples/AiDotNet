@@ -1,5 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Regression;
 
@@ -213,6 +218,12 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
     /// neither the algorithm nor its failure modes.
     /// </para>
     /// </remarks>
+    private static bool CanUseDirectHostPath()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         RegressionTrainingRows.Validate(x, y);
@@ -221,6 +232,12 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
         int n = x.Rows;
         int p = x.Columns;
         int components = Math.Max(1, Math.Min(_options.NumComponents, Math.Min(n - 1, p)));
+
+        if (CanUseDirectHostPath())
+        {
+            TrainDirect(x, y, n, p, components);
+            return;
+        }
 
         // Centre X and y. PLS is defined on centred data: the components are directions of
         // covariance, and an uncentred mean would dominate the first one.
@@ -309,6 +326,312 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
         Coefficients = Engine.Divide(beta, _xStd);
 
         Intercept = NumOps.Subtract(_yMean, Engine.DotProduct(Coefficients, _xMean));
+    }
+
+    private void TrainDirect(Matrix<T> x, Vector<T> y, int n, int p, int maxComponents)
+    {
+        var e = new double[n * p];
+        var f = new double[n];
+        var xMean = new double[p];
+        var xStd = new double[p];
+
+        ReadOnlySpan<T> xSpan = x.AsSpan();
+        ReadOnlySpan<T> ySpan = y.AsSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref e[0]),
+                ref Unsafe.As<double, byte>(ref xRef),
+                (uint)(e.Length * sizeof(double)));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref f[0]),
+                ref Unsafe.As<double, byte>(ref yRef),
+                (uint)(f.Length * sizeof(double)));
+        }
+        else
+        {
+            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+            for (int i = 0; i < e.Length; i++) e[i] = Unsafe.Add(ref xRef, i);
+            for (int i = 0; i < n; i++) f[i] = Unsafe.Add(ref yRef, i);
+        }
+
+        double ySum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            ySum += f[i];
+            int rowOff = i * p;
+            for (int j = 0; j < p; j++)
+            {
+                xMean[j] += e[rowOff + j];
+            }
+        }
+
+        double invN = 1.0 / n;
+        double yMeanVal = ySum * invN;
+        for (int j = 0; j < p; j++) xMean[j] *= invN;
+
+        for (int i = 0; i < n; i++)
+        {
+            f[i] -= yMeanVal;
+            int rowOff = i * p;
+            for (int j = 0; j < p; j++)
+            {
+                double centered = e[rowOff + j] - xMean[j];
+                e[rowOff + j] = centered;
+                xStd[j] += centered * centered;
+            }
+        }
+
+        double invNm1 = 1.0 / Math.Max(1, n - 1);
+        for (int j = 0; j < p; j++)
+        {
+            double sd = Math.Sqrt(xStd[j] * invNm1);
+            xStd[j] = sd <= 1e-12 ? 1.0 : sd;
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * p;
+            for (int j = 0; j < p; j++)
+            {
+                e[rowOff + j] /= xStd[j];
+            }
+        }
+
+        var wCols = new double[maxComponents * p];
+        var tCols = new double[maxComponents * n];
+        var pCols = new double[maxComponents * p];
+        var cVals = new double[maxComponents];
+
+        var wk = new double[p];
+        var tk = new double[n];
+        var pk = new double[p];
+        int actualComponents = 0;
+
+        for (int k = 0; k < maxComponents; k++)
+        {
+            Array.Clear(wk, 0, p);
+            for (int i = 0; i < n; i++)
+            {
+                double fi = f[i];
+                int rowOff = i * p;
+                for (int j = 0; j < p; j++)
+                {
+                    wk[j] += e[rowOff + j] * fi;
+                }
+            }
+
+            double normSq = 0.0;
+            for (int j = 0; j < p; j++) normSq += wk[j] * wk[j];
+            double norm = Math.Sqrt(normSq);
+            if (norm <= 1e-12)
+            {
+                break;
+            }
+
+            double invNorm = 1.0 / norm;
+            for (int j = 0; j < p; j++) wk[j] *= invNorm;
+
+            double tt = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double dot = 0.0;
+                int rowOff = i * p;
+                for (int j = 0; j < p; j++)
+                {
+                    dot += e[rowOff + j] * wk[j];
+                }
+                tk[i] = dot;
+                tt += dot * dot;
+            }
+
+            if (tt <= 1e-12)
+            {
+                break;
+            }
+
+            Array.Clear(pk, 0, p);
+            double ft = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double ti = tk[i];
+                ft += f[i] * ti;
+                int rowOff = i * p;
+                for (int j = 0; j < p; j++)
+                {
+                    pk[j] += e[rowOff + j] * ti;
+                }
+            }
+
+            double invTt = 1.0 / tt;
+            for (int j = 0; j < p; j++) pk[j] *= invTt;
+            double ck = ft * invTt;
+
+            // Deflate in-place
+            for (int i = 0; i < n; i++)
+            {
+                double ti = tk[i];
+                f[i] -= ti * ck;
+                int rowOff = i * p;
+                for (int j = 0; j < p; j++)
+                {
+                    e[rowOff + j] -= ti * pk[j];
+                }
+            }
+
+            Array.Copy(wk, 0, wCols, k * p, p);
+            Array.Copy(tk, 0, tCols, k * n, n);
+            Array.Copy(pk, 0, pCols, k * p, p);
+            cVals[k] = ck;
+            actualComponents++;
+        }
+
+        _xMean = VectorFromDouble(xMean, p);
+        _xStd = VectorFromDouble(xStd, p);
+        _yMean = NumOps.FromDouble(yMeanVal);
+        _yStd = NumOps.One;
+
+        var wMat = MatrixFromColumnsDouble(wCols, p, actualComponents);
+        var pMat = MatrixFromColumnsDouble(pCols, p, actualComponents);
+        var tMat = MatrixFromColumnsDouble(tCols, n, actualComponents);
+        _weights = Tensor<T>.FromMatrix(wMat);
+        _loadings = pMat;
+        _scores = tMat;
+        _yLoadings = VectorFromDouble(cVals, actualComponents);
+
+        var beta = new double[p];
+        if (actualComponents == 0)
+        {
+            SolveSystem(new Matrix<T>(0, 0), _yLoadings);
+        }
+        else
+        {
+            var ptwDouble = new double[actualComponents * actualComponents];
+            for (int r = 0; r < actualComponents; r++)
+            {
+                int pOff = r * p;
+                for (int c = 0; c < actualComponents; c++)
+                {
+                    int wOff = c * p;
+                    double dot = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        dot += pCols[pOff + j] * wCols[wOff + j];
+                    }
+                    if (r == c) dot += 1e-12;
+                    ptwDouble[r * actualComponents + c] = dot;
+                }
+            }
+
+            var ptw = new Matrix<T>(actualComponents, actualComponents);
+            Span<T> ptwSpan = ptw.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ptwSpan));
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref dst),
+                    ref Unsafe.As<double, byte>(ref ptwDouble[0]),
+                    (uint)(ptwDouble.Length * sizeof(double)));
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ptwSpan));
+                for (int i = 0; i < ptwDouble.Length; i++) Unsafe.Add(ref dst, i) = (float)ptwDouble[i];
+            }
+
+            var alphaVec = SolveSystem(ptw, _yLoadings);
+            var alpha = new double[actualComponents];
+            ReadOnlySpan<T> alphaSpan = alphaVec.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(alphaSpan));
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref alpha[0]),
+                    ref Unsafe.As<double, byte>(ref aRef),
+                    (uint)(actualComponents * sizeof(double)));
+            }
+            else
+            {
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(alphaSpan));
+                for (int k = 0; k < actualComponents; k++) alpha[k] = Unsafe.Add(ref aRef, k);
+            }
+
+            for (int k = 0; k < actualComponents; k++)
+            {
+                double ak = alpha[k];
+                int wOff = k * p;
+                for (int j = 0; j < p; j++)
+                {
+                    beta[j] += wCols[wOff + j] * ak;
+                }
+            }
+        }
+
+        double dotCoeffMean = 0.0;
+        for (int j = 0; j < p; j++)
+        {
+            beta[j] /= xStd[j];
+            dotCoeffMean += beta[j] * xMean[j];
+        }
+
+        Coefficients = VectorFromDouble(beta, p);
+        Intercept = NumOps.FromDouble(yMeanVal - dotCoeffMean);
+    }
+
+    private static Vector<T> VectorFromDouble(double[] src, int len)
+    {
+        var v = new Vector<T>(len);
+        if (len == 0) return v;
+        Span<T> span = v.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref dst),
+                ref Unsafe.As<double, byte>(ref src[0]),
+                (uint)(len * sizeof(double)));
+        }
+        else
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dst, i) = (float)src[i];
+        }
+        return v;
+    }
+
+    private static Matrix<T> MatrixFromColumnsDouble(double[] colMajor, int rows, int cols)
+    {
+        var m = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return m;
+        Span<T> span = m.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = colMajor[c * rows + r];
+                }
+            }
+        }
+        else
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = (float)colMajor[c * rows + r];
+                }
+            }
+        }
+        return m;
     }
 
     /// <summary>

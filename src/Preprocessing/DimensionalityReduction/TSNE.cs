@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -119,11 +124,23 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _randomState = randomState;
     }
 
+    private static bool CanUseDirectHostPath()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
     /// <summary>
     /// Fits t-SNE and computes the embedding.
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
+        if (CanUseDirectHostPath() && data.Rows > 0 && data.Columns > 0)
+        {
+            FitCoreDirect(data);
+            return;
+        }
+
         var engine = Engine;
         int n = data.Rows;
 
@@ -299,6 +316,334 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var symmetric = engine.TensorDivideScalar(
             engine.TensorAdd(conditional, engine.TensorTranspose(conditional)), NumOps.FromDouble(2.0 * n));
         return engine.TensorClampMin(symmetric, DimensionalityReductionOps.Tolerance<T>(1e-12));
+    }
+
+    private void FitCoreDirect(Matrix<T> data)
+    {
+        int n = data.Rows;
+        int d = data.Columns;
+        int nc = _nComponents;
+
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSeededRandom(42);
+
+        var x = new double[n * d];
+        ReadOnlySpan<T> xSpan = data.AsSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref x[0]),
+                ref Unsafe.As<double, byte>(ref xRef),
+                (uint)(x.Length * sizeof(double)));
+        }
+        else
+        {
+            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+            for (int i = 0; i < x.Length; i++) x[i] = Unsafe.Add(ref xRef, i);
+        }
+
+        // 1. Pairwise squared distances
+        var distSq = new double[n * n];
+        if (_metric == TSNEMetric.Euclidean)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                int iOff = i * d;
+                for (int j = i + 1; j < n; j++)
+                {
+                    int jOff = j * d;
+                    double sum = 0.0;
+                    for (int f = 0; f < d; f++)
+                    {
+                        double diff = x[iOff + f] - x[jOff + f];
+                        sum += diff * diff;
+                    }
+                    distSq[i * n + j] = sum;
+                    distSq[j * n + i] = sum;
+                }
+            }
+        }
+        else if (_metric == TSNEMetric.Manhattan)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                int iOff = i * d;
+                for (int j = i + 1; j < n; j++)
+                {
+                    int jOff = j * d;
+                    double sum = 0.0;
+                    for (int f = 0; f < d; f++)
+                    {
+                        sum += Math.Abs(x[iOff + f] - x[jOff + f]);
+                    }
+                    double sq = sum * sum;
+                    distSq[i * n + j] = sq;
+                    distSq[j * n + i] = sq;
+                }
+            }
+        }
+        else
+        {
+            // Cosine
+            double normTol = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-10));
+            var norms = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                int iOff = i * d;
+                double s = 0.0;
+                for (int f = 0; f < d; f++) s += x[iOff + f] * x[iOff + f];
+                norms[i] = Math.Sqrt(s);
+            }
+            for (int i = 0; i < n; i++)
+            {
+                int iOff = i * d;
+                for (int j = i + 1; j < n; j++)
+                {
+                    int jOff = j * d;
+                    double denom = norms[i] * norms[j];
+                    double cDist = 1.0;
+                    if (denom > normTol)
+                    {
+                        double dot = 0.0;
+                        for (int f = 0; f < d; f++) dot += x[iOff + f] * x[jOff + f];
+                        cDist = 1.0 - dot / denom;
+                    }
+                    double sq = cDist * cDist;
+                    distSq[i * n + j] = sq;
+                    distSq[j * n + i] = sq;
+                }
+            }
+        }
+
+        // 2. Joint probabilities P via per-row 50-step bisection
+        var pMat = new double[n * n];
+        double logPerp = Math.Log(_perplexity);
+        double floor = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-10));
+        double tol = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-5));
+        double minProb = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-12));
+        double sigmaLowInit = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-20));
+        var rowBuf = new double[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            if ((i & 31) == 0) BuildCancellation.ThrowIfRequested();
+            int rowOff = i * n;
+            double sigma = 1.0;
+            double sigmaLow = sigmaLowInit;
+            double sigmaHigh = 1e20;
+
+            for (int iter = 0; iter < 50; iter++)
+            {
+                double invTwoSigma2 = -1.0 / (2.0 * sigma * sigma);
+                double sumP = 0.0;
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i)
+                    {
+                        rowBuf[j] = 0.0;
+                        continue;
+                    }
+                    double val = Math.Exp(distSq[rowOff + j] * invTwoSigma2);
+                    rowBuf[j] = val;
+                    sumP += val;
+                }
+
+                double entropy = 0.0;
+                if (sumP > floor)
+                {
+                    double invSum = 1.0 / sumP;
+                    for (int j = 0; j < n; j++)
+                    {
+                        double pij = rowBuf[j] * invSum;
+                        rowBuf[j] = pij;
+                        if (pij > floor)
+                        {
+                            entropy -= pij * Math.Log(pij);
+                        }
+                    }
+                }
+
+                Array.Copy(rowBuf, 0, pMat, rowOff, n);
+
+                double perpDiff = entropy - logPerp;
+                if (Math.Abs(perpDiff) < tol)
+                {
+                    break;
+                }
+
+                if (perpDiff > 0.0)
+                {
+                    sigmaHigh = sigma;
+                    sigma = 0.5 * (sigmaLow + sigma);
+                }
+                else
+                {
+                    sigmaLow = sigma;
+                    sigma = sigmaHigh >= 1e19 ? sigma * 2.0 : 0.5 * (sigma + sigmaHigh);
+                }
+            }
+        }
+
+        // Symmetrize, clamp, and apply early exaggeration
+        double invTwoN = 1.0 / (2.0 * n);
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = i; j < n; j++)
+            {
+                double sym = (pMat[i * n + j] + pMat[j * n + i]) * invTwoN;
+                if (sym < minProb) sym = minProb;
+                double exag = sym * _earlyExaggeration;
+                pMat[i * n + j] = exag;
+                pMat[j * n + i] = exag;
+            }
+        }
+
+        // 3. Initialize embedding Y
+        var y = new double[n * nc];
+        if (_initialization == TSNEInitialization.PCA)
+        {
+            var yT = InitializeEmbedding(Tensor<T>.FromMatrix(data), n, random).ToMatrix();
+            ReadOnlySpan<T> ySpan = yT.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref y[0]),
+                    ref Unsafe.As<double, byte>(ref yRef),
+                    (uint)(y.Length * sizeof(double)));
+            }
+            else
+            {
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
+                for (int i = 0; i < y.Length; i++) y[i] = Unsafe.Add(ref yRef, i);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < y.Length; i++)
+            {
+                y[i] = (random.NextDouble() - 0.5) * 0.0001;
+            }
+        }
+
+        // 4. Gradient descent with momentum and adaptive gains
+        var gains = new double[n * nc];
+        for (int i = 0; i < gains.Length; i++) gains[i] = 1.0;
+        var velocity = new double[n * nc];
+        var grad = new double[n * nc];
+        var kernel = new double[n * n];
+        var colMeans = new double[nc];
+
+        double momentum = 0.5;
+        double invExag = 1.0 / _earlyExaggeration;
+        double lr = _learningRate;
+
+        for (int iter = 0; iter < _nIter; iter++)
+        {
+            BuildCancellation.ThrowIfRequested();
+
+            if (iter == 250)
+            {
+                momentum = 0.8;
+                for (int idx = 0; idx < pMat.Length; idx++) pMat[idx] *= invExag;
+            }
+
+            // Compute kernel = 1 / (1 + |y_i - y_j|^2) and sumQ
+            double sumQ = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                int iOff = i * nc;
+                kernel[i * n + i] = 0.0;
+                for (int j = i + 1; j < n; j++)
+                {
+                    int jOff = j * nc;
+                    double dSq = 0.0;
+                    for (int c = 0; c < nc; c++)
+                    {
+                        double diff = y[iOff + c] - y[jOff + c];
+                        dSq += diff * diff;
+                    }
+                    double kVal = 1.0 / (1.0 + dSq);
+                    kernel[i * n + j] = kVal;
+                    kernel[j * n + i] = kVal;
+                    sumQ += 2.0 * kVal;
+                }
+            }
+
+            double invSumQ = sumQ > 0.0 ? 1.0 / sumQ : 1.0;
+
+            // Compute gradient: grad[i] = 4 * sum_j (p_ij - q_ij) * kernel_ij * (y_i - y_j)
+            Array.Clear(grad, 0, grad.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int iOff = i * nc;
+                int rowOff = i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i) continue;
+                    double kVal = kernel[rowOff + j];
+                    double qVal = kVal * invSumQ;
+                    if (qVal < minProb) qVal = minProb;
+                    double mult = 4.0 * (pMat[rowOff + j] - qVal) * kVal;
+                    int jOff = j * nc;
+                    for (int c = 0; c < nc; c++)
+                    {
+                        grad[iOff + c] += mult * (y[iOff + c] - y[jOff + c]);
+                    }
+                }
+            }
+
+            // Update gains, velocity, y, and accumulate column means
+            Array.Clear(colMeans, 0, nc);
+            for (int i = 0; i < n; i++)
+            {
+                int off = i * nc;
+                for (int c = 0; c < nc; c++)
+                {
+                    int idx = off + c;
+                    double g = grad[idx];
+                    double v = velocity[idx];
+                    bool sameSign = (g > 0.0) == (v > 0.0);
+                    double gain = sameSign ? Math.Max(gains[idx] * 0.8, 0.01) : gains[idx] + 0.2;
+                    gains[idx] = gain;
+
+                    double nextV = momentum * v - lr * gain * g;
+                    velocity[idx] = nextV;
+                    double nextY = y[idx] + nextV;
+                    y[idx] = nextY;
+                    colMeans[c] += nextY;
+                }
+            }
+
+            // Re-center Y
+            double invN = 1.0 / n;
+            for (int c = 0; c < nc; c++) colMeans[c] *= invN;
+            for (int i = 0; i < n; i++)
+            {
+                int off = i * nc;
+                for (int c = 0; c < nc; c++) y[off + c] -= colMeans[c];
+            }
+        }
+
+        _nSamples = n;
+        var emb = new Matrix<T>(n, nc);
+        Span<T> dstSpan = emb.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref dst),
+                ref Unsafe.As<double, byte>(ref y[0]),
+                (uint)(y.Length * sizeof(double)));
+        }
+        else
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < y.Length; i++) Unsafe.Add(ref dst, i) = (float)y[i];
+        }
+        _embedding = emb;
     }
 
     private Tensor<T> InitializeEmbedding(Tensor<T> x, int n, Random random)
