@@ -331,7 +331,12 @@ public partial class SeedTTS<T> : TtsModelBase<T>, ICodecTts<T>
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (_tokenLanguageModel is not null)
-            return _tokenLanguageModel.TextConditionLogits(IdsOf(input, _options.VocabSize));
+        {
+            // Traced, the input contract checks the IDs on every replay and the IDs stay engine values; eagerly they are
+            // checked here first, with Seed-TTS's message.
+            if (AiDotNet.Tensors.Engines.Compilation.GraphMode.Current is null) IdsOf(input, _options.VocabSize);
+            return _tokenLanguageModel.TextConditionLogits(input);
+        }
         var current = input;
         foreach (var layer in Layers) current = layer.Forward(current);
         return current;

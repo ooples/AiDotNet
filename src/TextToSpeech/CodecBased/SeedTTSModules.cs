@@ -165,6 +165,20 @@ internal sealed class SeedTTSTokenLanguageModel<T>
         return SpeechHead.Forward(hidden);
     }
 
+    /// <summary>
+    /// <see cref="TextConditionLogits(IReadOnlyList{int})"/> for text IDs held in a tensor whose values the caller has
+    /// checked as token IDs of the vocabulary. The IDs stay engine values, so a compiled plan embeds each call's text.
+    /// </summary>
+    public Tensor<T> TextConditionLogits(Tensor<T> text)
+    {
+        var flat = _engine.Reshape(text, new[] { text.Length });
+        if (text.Length > _options.MaxTextLength) flat = _engine.TensorNarrow(flat, 0, 0, _options.MaxTextLength);
+        var textIds = _engine.Reshape(flat, new[] { 1, flat.Length });
+        var prepared = Prepare(TextEmbedding.Forward(textIds), flat.Length, null, new[] { _speechBos });
+        var hidden = _transformer.Forward(prepared.Embeddings).Hidden;
+        return SpeechHead.Forward(hidden);
+    }
+
     private (Tensor<T> Embeddings, int SpeechStart) Prepare(
         IReadOnlyList<int> text,
         IReadOnlyList<int>? promptSpeech,
@@ -172,12 +186,21 @@ internal sealed class SeedTTSTokenLanguageModel<T>
     {
         int[] textIds = text.Count == 0 ? new[] { 0 } : text.Take(_options.MaxTextLength)
             .Select(id => MathPolyfill.Clamp(id, 0, _options.VocabSize - 1)).ToArray();
+        return Prepare(TextEmbedding.Forward(IdTensor(textIds)), textIds.Length, promptSpeech, speechInput);
+    }
+
+    private (Tensor<T> Embeddings, int SpeechStart) Prepare(
+        Tensor<T> textEmbeddings,
+        int textLength,
+        IReadOnlyList<int>? promptSpeech,
+        IReadOnlyList<int> speechInput)
+    {
         int[] prompt = promptSpeech is null ? Array.Empty<int>() : promptSpeech
             .Skip(Math.Max(0, promptSpeech.Count - _options.MaxPromptCodecFrames)).Select(CheckedSpeech).ToArray();
         var parts = new List<Tensor<T>>();
         if (prompt.Length > 0) parts.Add(SpeechEmbedding.Forward(IdTensor(prompt)));
-        parts.Add(TextEmbedding.Forward(IdTensor(textIds)));
-        int speechStart = prompt.Length + textIds.Length;
+        parts.Add(textEmbeddings);
+        int speechStart = prompt.Length + textLength;
         parts.Add(SpeechEmbedding.Forward(IdTensor(speechInput.Select(CheckedSpecialSpeech).ToArray())));
         return (_engine.TensorConcatenate(parts.ToArray(), axis: 1), speechStart);
     }
