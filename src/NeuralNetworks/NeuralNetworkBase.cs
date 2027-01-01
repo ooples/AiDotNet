@@ -68,6 +68,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
+        state.DeclareString("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
         state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
         if (this is IInternalStateRegistrant registrant)
@@ -29213,6 +29214,59 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// seed-wired), so it never introduces determinism the source did not already have.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Writes the per-layer random seeds and the seed-wiring latch, in the order
+    /// <see cref="CopyLayerRandomSeedsTo"/> walks the layers, so a saved model carries what a deep copy carries.
+    /// </summary>
+    /// <remarks>
+    /// A loaded model is built fresh, and its stochastic non-trainable layers (dropout) took seeds of their own. Those
+    /// layers hold no weights, so the file did not restore them: training a loaded model further drew other dropout
+    /// masks than training a copy of the same model, and the two ended with different weights.
+    /// </remarks>
+    private string? CaptureLayerRandomSeeds()
+    {
+        var seeds = new List<string>();
+        foreach (var layer in _layers) CollectLayerRandomSeeds(layer, seeds);
+        var sb = new System.Text.StringBuilder();
+        sb.Append(_layerRandomSeedsWired ? '1' : '0').Append('|');
+        sb.Append(_wiredLayerRandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+        sb.Append(string.Join(",", seeds));
+        return sb.ToString();
+    }
+
+    private static void CollectLayerRandomSeeds(ILayer<T> layer, List<string> seeds)
+    {
+        if (layer is not Layers.LayerBase<T> baseLayer) return;
+        seeds.Add(baseLayer.RandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+        foreach (var sub in baseLayer.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
+    }
+
+    private void RestoreLayerRandomSeeds(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        var parts = text.Split('|');
+        if (parts.Length != 3) return;
+        var seeds = parts[2].Length == 0 ? Array.Empty<string>() : parts[2].Split(',');
+        // A model whose layers are not the ones saved keeps its own seeds rather than taking shifted ones.
+        var current = new List<string>();
+        foreach (var layer in _layers) CollectLayerRandomSeeds(layer, current);
+        if (current.Count != seeds.Length) return;
+        int index = 0;
+        foreach (var layer in _layers) ApplyLayerRandomSeeds(layer, seeds, ref index);
+        _layerRandomSeedsWired = parts[0] == "1";
+        _wiredLayerRandomSeed = int.TryParse(parts[1], System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int wired) ? wired : null;
+    }
+
+    private static void ApplyLayerRandomSeeds(ILayer<T> layer, string[] seeds, ref int index)
+    {
+        if (layer is not Layers.LayerBase<T> baseLayer || index >= seeds.Length) return;
+        string entry = seeds[index++];
+        baseLayer.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int seed) ? seed : null;
+        foreach (var sub in baseLayer.GetSubLayers()) ApplyLayerRandomSeeds(sub, seeds, ref index);
+    }
+
     private void CopyLayerRandomSeedsTo(NeuralNetworkBase<T> destination)
     {
         var srcLayers = _layers;
