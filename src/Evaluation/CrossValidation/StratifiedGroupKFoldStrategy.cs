@@ -77,86 +77,111 @@ public class StratifiedGroupKFoldStrategy<T> : ICrossValidationStrategy<T>
             ? RandomHelper.CreateSeededRandom(_randomSeed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        // Get unique groups and their class distributions
+        // Get unique groups and their sample indices in a single pass
         var groups = _groups ?? throw new InvalidOperationException("_groups has not been initialized.");
-        var uniqueGroups = groups.Distinct().ToList();
-        var groupClasses = new Dictionary<int, int>();
         var groupSamples = new Dictionary<int, List<int>>();
-
-        foreach (var group in uniqueGroups)
-        {
-            groupSamples[group] = new List<int>();
-        }
+        var uniqueGroups = new List<int>();
 
         for (int i = 0; i < dataSize; i++)
         {
             int group = groups[i];
-            groupSamples[group].Add(i);
+            if (!groupSamples.TryGetValue(group, out var list))
+            {
+                list = new List<int>();
+                groupSamples[group] = list;
+                uniqueGroups.Add(group);
+            }
+            list.Add(i);
         }
 
-        // Assign majority class to each group
+        int numGroups = uniqueGroups.Count;
+        var groupClasses = new int[numGroups];
+
+        // Assign majority class to each group (binary: 1 if label == One, else 0)
         if (labelsArray != null)
         {
-            // Class 1 where the label equals one (Compare semantics), class 0 otherwise
-            var sampleClasses = EvaluationTensorOps<T>.EqualMask(
-                new Tensor<T>(labelsArray, new[] { labelsArray.Length }), NumOps.One).Cast<int>().ToArray();
-            foreach (var group in uniqueGroups)
+            T one = NumOps.One;
+            for (int gIdx = 0; gIdx < numGroups; gIdx++)
             {
-                var samples = groupSamples[group];
-                var classVotes = new Dictionary<int, int>();
-
-                foreach (var idx in samples)
+                var samples = groupSamples[uniqueGroups[gIdx]];
+                int zeros = 0;
+                int ones = 0;
+                int firstClass = 0;
+                for (int s = 0; s < samples.Count; s++)
                 {
-                    int cls = sampleClasses[idx];
-                    classVotes[cls] = classVotes.GetValueOrDefault(cls, 0) + 1;
+                    int cls = EqualityComparer<T>.Default.Equals(labelsArray[samples[s]], one) ? 1 : 0;
+                    if (s == 0) firstClass = cls;
+                    if (cls == 1) ones++;
+                    else zeros++;
                 }
 
-                groupClasses[group] = classVotes.OrderByDescending(kv => kv.Value).First().Key;
-            }
-        }
-        else
-        {
-            foreach (var group in uniqueGroups)
-            {
-                groupClasses[group] = 0; // Default class if no labels
+                // Match Dictionary + OrderByDescending tie-break (first-inserted key wins on tie)
+                groupClasses[gIdx] = ones > zeros ? 1 : (zeros > ones ? 0 : firstClass);
             }
         }
 
         // Separate groups by class
-        var class0Groups = uniqueGroups.Where(g => groupClasses[g] == 0).OrderBy(_ => random.Next()).ToList();
-        var class1Groups = uniqueGroups.Where(g => groupClasses[g] == 1).OrderBy(_ => random.Next()).ToList();
+        var class0Groups = new List<int>();
+        var class1Groups = new List<int>();
+        for (int gIdx = 0; gIdx < numGroups; gIdx++)
+        {
+            if (groupClasses[gIdx] == 0)
+                class0Groups.Add(uniqueGroups[gIdx]);
+            else
+                class1Groups.Add(uniqueGroups[gIdx]);
+        }
+
+        var shuffledClass0 = class0Groups.OrderBy(_ => random.Next()).ToList();
+        var shuffledClass1 = class1Groups.OrderBy(_ => random.Next()).ToList();
 
         // Assign groups to folds while maintaining stratification
-        var foldAssignments = new int[uniqueGroups.Count];
-        var groupToFold = new Dictionary<int, int>();
+        var groupToFold = new Dictionary<int, int>(numGroups);
+        var foldValCounts = new int[_nFolds];
 
         // Distribute class 0 groups
-        for (int i = 0; i < class0Groups.Count; i++)
+        for (int i = 0; i < shuffledClass0.Count; i++)
         {
-            groupToFold[class0Groups[i]] = i % _nFolds;
+            int fold = i % _nFolds;
+            int g = shuffledClass0[i];
+            groupToFold[g] = fold;
+            foldValCounts[fold] += groupSamples[g].Count;
         }
 
         // Distribute class 1 groups
-        for (int i = 0; i < class1Groups.Count; i++)
+        for (int i = 0; i < shuffledClass1.Count; i++)
         {
-            groupToFold[class1Groups[i]] = i % _nFolds;
+            int fold = i % _nFolds;
+            int g = shuffledClass1[i];
+            groupToFold[g] = fold;
+            foldValCounts[fold] += groupSamples[g].Count;
         }
 
-        // Generate folds
+        // Generate folds with exact array allocations
         for (int fold = 0; fold < _nFolds; fold++)
         {
-            var trainIndices = new List<int>();
-            var valIndices = new List<int>();
+            int valCount = foldValCounts[fold];
+            var valIndices = new int[valCount];
+            var trainIndices = new int[dataSize - valCount];
+            int valPos = 0;
+            int trainPos = 0;
 
-            foreach (var group in uniqueGroups)
+            for (int gIdx = 0; gIdx < numGroups; gIdx++)
             {
+                int group = uniqueGroups[gIdx];
+                var samples = groupSamples[group];
                 if (groupToFold[group] == fold)
-                    valIndices.AddRange(groupSamples[group]);
+                {
+                    samples.CopyTo(valIndices, valPos);
+                    valPos += samples.Count;
+                }
                 else
-                    trainIndices.AddRange(groupSamples[group]);
+                {
+                    samples.CopyTo(trainIndices, trainPos);
+                    trainPos += samples.Count;
+                }
             }
 
-            yield return (trainIndices.ToArray(), valIndices.ToArray());
+            yield return (trainIndices, valIndices);
         }
     }
 }

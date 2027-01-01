@@ -104,38 +104,79 @@ public sealed class DDPMScheduler<T> : NoiseSchedulerBase<T>
         T beta = NumOps.Subtract(NumOps.One, alpha);
 
         // Compute useful quantities
+        T oneMinusAlphaCumprod = NumOps.Subtract(NumOps.One, alphaCumprod);
+        T oneMinusAlphaCumprodPrev = NumOps.Subtract(NumOps.One, alphaCumprodPrev);
         T sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
-        T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
+        T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(oneMinusAlphaCumprod);
+
+        // Posterior mean coefficients:
+        // mu = coeff1 * x_0 + coeff2 * x_t
+        T coeff1 = NumOps.Divide(
+            NumOps.Multiply(NumOps.Sqrt(alphaCumprodPrev), beta),
+            oneMinusAlphaCumprod);
+        T coeff2 = NumOps.Divide(
+            NumOps.Multiply(NumOps.Sqrt(alpha), oneMinusAlphaCumprodPrev),
+            oneMinusAlphaCumprod);
+
+        // Posterior noise scale (except on the final step to the clean sample)
+        bool addNoise = prevT >= 0 && noise != null;
+        T sigma = NumOps.Zero;
+        if (addNoise)
+        {
+            T variance = NumOps.Divide(
+                NumOps.Multiply(beta, oneMinusAlphaCumprodPrev),
+                oneMinusAlphaCumprod);
+
+            T minVariance = NumOps.FromDouble(1e-20);
+            if (NumOps.LessThan(variance, minVariance))
+                variance = minVariance;
+
+            sigma = NumOps.Sqrt(variance);
+        }
+
+        // Fused single-pass path when sample clipping is not active (1 allocation instead of 7-9).
+        if (!Config.ClipSample && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            T cSample;
+            T cModel;
+            switch (Config.PredictionType)
+            {
+                case DiffusionPredictionType.Sample:
+                    cSample = coeff2;
+                    cModel = coeff1;
+                    break;
+
+                case DiffusionPredictionType.VPrediction:
+                    cSample = NumOps.Add(coeff2, NumOps.Multiply(coeff1, sqrtAlphaCumprod));
+                    cModel = NumOps.Negate(NumOps.Multiply(coeff1, sqrtOneMinusAlphaCumprod));
+                    break;
+
+                default: // Epsilon
+                    cSample = NumOps.Add(coeff2, NumOps.Divide(coeff1, sqrtAlphaCumprod));
+                    cModel = NumOps.Negate(NumOps.Divide(NumOps.Multiply(coeff1, sqrtOneMinusAlphaCumprod), sqrtAlphaCumprod));
+                    break;
+            }
+
+            return addNoise
+                ? SchedulerTensorOps.LinearCombine3(sample, cSample, modelOutput, cModel, noise!, sigma)
+                : SchedulerTensorOps.LinearCombine2(sample, cSample, modelOutput, cModel);
+        }
 
         // Step 1: Predict x_0 based on prediction type
         Vector<T> predictedOriginal;
-        Vector<T> epsilon;
-
         switch (Config.PredictionType)
         {
             case DiffusionPredictionType.Sample:
-                // Model directly predicts x_0
                 predictedOriginal = modelOutput;
-                // Back-compute epsilon: eps = (x_t - sqrt(alpha_cumprod) * x_0) / sqrt(1-alpha_cumprod)
-                var scaledPred = Engine.Multiply(modelOutput, sqrtAlphaCumprod);
-                var diff = Engine.Subtract(sample, scaledPred);
-                epsilon = Engine.Divide(diff, sqrtOneMinusAlphaCumprod);
                 break;
 
             case DiffusionPredictionType.VPrediction:
-                // v = sqrt(alpha_cumprod) * eps - sqrt(1-alpha_cumprod) * x_0
                 // x_0 = sqrt(alpha_cumprod) * x_t - sqrt(1-alpha_cumprod) * v
-                var x0Term = Engine.Multiply(sample, sqrtAlphaCumprod);
-                var vTerm = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprod);
-                predictedOriginal = Engine.Subtract(x0Term, vTerm);
-                // eps = sqrt(alpha_cumprod) * v + sqrt(1-alpha_cumprod) * x_t
-                var epsTermA = Engine.Multiply(modelOutput, sqrtAlphaCumprod);
-                var epsTermB = Engine.Multiply(sample, sqrtOneMinusAlphaCumprod);
-                epsilon = Engine.Add(epsTermA, epsTermB);
+                predictedOriginal = SchedulerTensorOps.LinearCombine2(
+                    sample, sqrtAlphaCumprod, modelOutput, NumOps.Negate(sqrtOneMinusAlphaCumprod));
                 break;
 
             default: // Epsilon prediction
-                epsilon = modelOutput;
                 // x_0 = (x_t - sqrt(1-alpha_cumprod) * eps) / sqrt(alpha_cumprod)
                 var noiseTerm = Engine.Multiply(modelOutput, sqrtOneMinusAlphaCumprod);
                 var numerator = Engine.Subtract(sample, noiseTerm);
@@ -146,41 +187,9 @@ public sealed class DDPMScheduler<T> : NoiseSchedulerBase<T>
         // Optionally clip predicted original
         predictedOriginal = ClipSampleIfNeeded(predictedOriginal);
 
-        // Step 2: Compute the mean of p(x_{t-1} | x_t)
-        // mu = (sqrt(alpha_cumprod_prev) * beta_t / (1-alpha_cumprod_t)) * x_0
-        //    + (sqrt(alpha_t) * (1-alpha_cumprod_prev) / (1-alpha_cumprod_t)) * x_t
-        T oneMinusAlphaCumprod = NumOps.Subtract(NumOps.One, alphaCumprod);
-        T oneMinusAlphaCumprodPrev = NumOps.Subtract(NumOps.One, alphaCumprodPrev);
-
-        T coeff1 = NumOps.Divide(
-            NumOps.Multiply(NumOps.Sqrt(alphaCumprodPrev), beta),
-            oneMinusAlphaCumprod);
-        T coeff2 = NumOps.Divide(
-            NumOps.Multiply(NumOps.Sqrt(alpha), oneMinusAlphaCumprodPrev),
-            oneMinusAlphaCumprod);
-
-        var meanTerm1 = Engine.Multiply(predictedOriginal, coeff1);
-        var meanTerm2 = Engine.Multiply(sample, coeff2);
-        var prevMean = Engine.Add(meanTerm1, meanTerm2);
-
-        // Step 3: Compute variance and add noise (except on the final step to the clean sample)
-        if (prevT >= 0 && noise != null)
-        {
-            // Posterior variance: beta_tilde = beta_t * (1 - alpha_cumprod_prev) / (1 - alpha_cumprod_t)
-            T variance = NumOps.Divide(
-                NumOps.Multiply(beta, oneMinusAlphaCumprodPrev),
-                oneMinusAlphaCumprod);
-
-            // Clamp for numerical stability
-            T minVariance = NumOps.FromDouble(1e-20);
-            if (NumOps.LessThan(variance, minVariance))
-                variance = minVariance;
-
-            T sigma = NumOps.Sqrt(variance);
-            var noisyTerm = Engine.Multiply(noise, sigma);
-            prevMean = Engine.Add(prevMean, noisyTerm);
-        }
-
-        return prevMean;
+        // Step 2 & 3: Compute posterior mean and optionally add noise
+        return addNoise
+            ? SchedulerTensorOps.LinearCombine3(predictedOriginal, coeff1, sample, coeff2, noise!, sigma)
+            : SchedulerTensorOps.LinearCombine2(predictedOriginal, coeff1, sample, coeff2);
     }
 }

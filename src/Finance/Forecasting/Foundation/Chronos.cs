@@ -62,7 +62,6 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     private readonly ChronosFinanceOptions<T>? _options;
     private ChronosT5<T>? _core;
     private Random? _trainingRandom;
-    private IReadOnlyList<Tensor<T>>? _cachedParameters;
 
     private Random TrainingRandom => _trainingRandom ?? throw new InvalidOperationException("The Chronos network is not built.");
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -103,7 +102,6 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         _core.InitializeLikeReference(RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         _trainingRandom = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1000);
         Layers.AddRange(layers);
-        _cachedParameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers);
     }
 
     /// <summary>
@@ -326,7 +324,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var windows = Windows(input, target);
         var optimizer = _optimizer ?? throw new InvalidOperationException("The Chronos optimizer is not built.");
         var random = TrainingRandom;
-        var parameters = _cachedParameters ?? AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
+        var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
         LastLoss = Core.TrainStep(windows, parameters, ResolveCustomStepOptimizer(optimizer), random,
             onGradients: gradients => PublishParameterGradients(gradients));
         return true;

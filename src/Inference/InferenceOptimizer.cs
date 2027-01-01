@@ -616,6 +616,32 @@ internal class InferenceOptimizer<T>
         // KV-cache is only beneficial for incremental decoding patterns; default to enabling it only when causal masking applies.
         bool enableKVCache = _config.EnableKVCache && useCausalMask;
         bool enablePagedKVCache = enableKVCache && _config.EnablePagedKVCache;
+
+        // Decoding with a cache feeds one token at a time, so every grouped-query attention must get one: an attention
+        // left uncached would see only the newest token. The replacements are built first and used only if all of them
+        // can be (an adapted projection, a sliding window, a length-dependent rope scaling, ... cannot).
+        var gqaReplacements = new Dictionary<GroupedQueryAttentionLayer<T>, LayerBase<T>>();
+        if (enableKVCache)
+        {
+            foreach (var gqa in EnumerateAttentionHosts(model).OfType<GroupedQueryAttentionLayer<T>>())
+            {
+                LayerBase<T>? replacement = enablePagedKVCache ? BuildPagedGqaReplacement(gqa, useCausalMask) : null;
+                replacement ??= BuildCachedGqaReplacement(gqa, enableFlashAttention: _config.EnableFlashAttention, useCausalMask);
+                if (replacement is null)
+                {
+                    enableKVCache = false;
+                    enablePagedKVCache = false;
+                    gqaReplacements.Clear();
+                    InferenceDiagnostics.RecordDecision(area: "InferenceOptimizer", feature: "KVCache", enabled: false,
+                        reason: gqa.HasReplacedProjections
+                            ? "AdaptersOnAttentionProjections(merge them first)"
+                            : "AttentionWithoutKVCacheSupport");
+                    break;
+                }
+
+                gqaReplacements[gqa] = replacement;
+            }
+        }
         bool enableFlashAttention = _config.EnableFlashAttention;
 
         bool anyRewritten = false;
@@ -760,11 +786,7 @@ internal class InferenceOptimizer<T>
             // paged layer cannot represent the source (e.g. Qwen2-style Q/K/V projection bias).
             if (layer is GroupedQueryAttentionLayer<T> gqa && enableKVCache)
             {
-                LayerBase<T>? replacement = enablePagedKVCache
-                    ? BuildPagedGqaReplacement(gqa, useCausalMask)
-                    : null;
-                replacement ??= BuildCachedGqaReplacement(gqa, enableFlashAttention, useCausalMask);
-                if (replacement is not null)
+                if (gqaReplacements.TryGetValue(gqa, out var replacement))
                 {
                     model.Layers[i] = replacement;
                     anyRewritten = true;
@@ -778,11 +800,7 @@ internal class InferenceOptimizer<T>
             if (layer is PreLNTransformerBlock<T> preLnBlock && enableKVCache
                 && preLnBlock.AttentionLayer is GroupedQueryAttentionLayer<T> blockGqa)
             {
-                LayerBase<T>? replacement = enablePagedKVCache
-                    ? BuildPagedGqaReplacement(blockGqa, useCausalMask)
-                    : null;
-                replacement ??= BuildCachedGqaReplacement(blockGqa, enableFlashAttention, useCausalMask);
-                if (replacement is not null)
+                if (gqaReplacements.TryGetValue(blockGqa, out var replacement))
                 {
                     preLnBlock.ReplaceAttention(replacement);
                     anyRewritten = true;
@@ -805,6 +823,10 @@ internal class InferenceOptimizer<T>
         // The cached layer has no query/key projection norm (OLMoE) and no attention-sink-free output gate;
         // rebuilding would drop either.
         if (gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
+            return null;
+
+        // The cached layer copies raw weights, and an adapted projection keeps its weights in the adapter.
+        if (gqa.HasReplacedProjections)
             return null;
 
         // The cached layer has no per-layer local-attention mask; replacing a sliding-window layer would let
@@ -877,7 +899,7 @@ internal class InferenceOptimizer<T>
     {
         // The paged layer stores only an output bias; it cannot carry Q/K/V projection biases, and the source's
         // flattened parameter vector would not line up. Let the caller use the contiguous cache in that case.
-        if (gqa.UsesProjectionBias || gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
+        if (gqa.UsesProjectionBias || gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate || gqa.HasReplacedProjections)
         {
             return null;
         }
@@ -1088,7 +1110,7 @@ internal class InferenceOptimizer<T>
                     quantDecBlock.FfnDownLayer, quantDecBlock.FfnDim, quantDecBlock.ReplaceFfnDown, mode);
             }
             // Quantize GroupedQueryAttentionLayer (supports INT8, FP8, NF4)
-            else if (model.Layers[i] is GroupedQueryAttentionLayer<float> gqa)
+            else if (model.Layers[i] is GroupedQueryAttentionLayer<float> { HasReplacedProjections: false } gqa)
             {
                 try
                 {

@@ -675,4 +675,310 @@ internal static class SchedulerTensorOps
         T denominator = ops.Sqrt(ops.Add(ops.Multiply(sigma, sigma), ops.One));
         return AiDotNetEngine.Current.TensorMultiplyScalar(sample, ops.Divide(ops.One, denominator));
     }
+
+    internal static bool CanUseFusedLinearCombine<T>()
+        => CanUseCpuFastPath<T>() && (typeof(T) == typeof(float) || typeof(T) == typeof(double));
+
+    /// <summary>
+    /// Fused single-pass <c>ca * a + cb * b</c> with a single output allocation on the CPU fast path.
+    /// </summary>
+    internal static Vector<T> LinearCombine2<T>(Vector<T> a, T ca, Vector<T> b, T cb)
+    {
+        int n = a.Length;
+        if (b.Length == n && CanUseFusedLinearCombine<T>())
+        {
+            var result = new Vector<T>(n);
+            if (n > 0)
+            {
+                LinearCombine2Into(a.AsSpan(), ca, b.AsSpan(), cb, result.AsWritableSpan());
+            }
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        return engine.Add(engine.Multiply(a, ca), engine.Multiply(b, cb));
+    }
+
+    /// <summary>
+    /// Zero-allocation in-place <c>dst[i] = ca * a[i] + cb * b[i]</c> for float/double spans.
+    /// </summary>
+    internal static void LinearCombine2Into<T>(ReadOnlySpan<T> a, T ca, ReadOnlySpan<T> b, T cb, Span<T> dst)
+    {
+        int n = dst.Length;
+        if (n == 0) return;
+
+        if (typeof(T) == typeof(float))
+        {
+            float c0 = Unsafe.As<T, float>(ref ca);
+            float c1 = Unsafe.As<T, float>(ref cb);
+            ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a));
+            ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b));
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecSize = System.Numerics.Vector<float>.Count;
+                var vc0 = new System.Numerics.Vector<float>(c0);
+                var vc1 = new System.Numerics.Vector<float>(c1);
+                int limit = n - vecSize;
+                for (; i <= limit; i += vecSize)
+                {
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref aRef, i)));
+                    var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bRef, i)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dRef, i)), (va * vc0) + (vb * vc1));
+                }
+            }
+            for (; i < n; i++)
+            {
+                Unsafe.Add(ref dRef, i) = Unsafe.Add(ref aRef, i) * c0 + Unsafe.Add(ref bRef, i) * c1;
+            }
+        }
+        else
+        {
+            double c0 = Unsafe.As<T, double>(ref ca);
+            double c1 = Unsafe.As<T, double>(ref cb);
+            ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a));
+            ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b));
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecSize = System.Numerics.Vector<double>.Count;
+                var vc0 = new System.Numerics.Vector<double>(c0);
+                var vc1 = new System.Numerics.Vector<double>(c1);
+                int limit = n - vecSize;
+                for (; i <= limit; i += vecSize)
+                {
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, i)));
+                    var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, i)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, i)), (va * vc0) + (vb * vc1));
+                }
+            }
+            for (; i < n; i++)
+            {
+                Unsafe.Add(ref dRef, i) = Unsafe.Add(ref aRef, i) * c0 + Unsafe.Add(ref bRef, i) * c1;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fused single-pass <c>ca * a + cb * b + cc * c</c> with a single output allocation on the CPU fast path.
+    /// </summary>
+    internal static Vector<T> LinearCombine3<T>(Vector<T> a, T ca, Vector<T> b, T cb, Vector<T> c, T cc)
+    {
+        int n = a.Length;
+        if (b.Length == n && c.Length == n && CanUseFusedLinearCombine<T>())
+        {
+            var result = new Vector<T>(n);
+            if (n == 0) return result;
+
+            if (typeof(T) == typeof(float))
+            {
+                float c0 = Unsafe.As<T, float>(ref ca);
+                float c1 = Unsafe.As<T, float>(ref cb);
+                float c2 = Unsafe.As<T, float>(ref cc);
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(c.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+                {
+                    int vecSize = System.Numerics.Vector<float>.Count;
+                    var vc0 = new System.Numerics.Vector<float>(c0);
+                    var vc1 = new System.Numerics.Vector<float>(c1);
+                    var vc2 = new System.Numerics.Vector<float>(c2);
+                    int limit = n - vecSize;
+                    for (; i <= limit; i += vecSize)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref aRef, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bRef, i)));
+                        var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref cRef, i)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dRef, i)), (va * vc0) + (vb * vc1) + (vc * vc2));
+                    }
+                }
+                for (; i < n; i++)
+                {
+                    Unsafe.Add(ref dRef, i) = Unsafe.Add(ref aRef, i) * c0 + Unsafe.Add(ref bRef, i) * c1 + Unsafe.Add(ref cRef, i) * c2;
+                }
+            }
+            else
+            {
+                double c0 = Unsafe.As<T, double>(ref ca);
+                double c1 = Unsafe.As<T, double>(ref cb);
+                double c2 = Unsafe.As<T, double>(ref cc);
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(c.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                {
+                    int vecSize = System.Numerics.Vector<double>.Count;
+                    var vc0 = new System.Numerics.Vector<double>(c0);
+                    var vc1 = new System.Numerics.Vector<double>(c1);
+                    var vc2 = new System.Numerics.Vector<double>(c2);
+                    int limit = n - vecSize;
+                    for (; i <= limit; i += vecSize)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, i)));
+                        var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cRef, i)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, i)), (va * vc0) + (vb * vc1) + (vc * vc2));
+                    }
+                }
+                for (; i < n; i++)
+                {
+                    Unsafe.Add(ref dRef, i) = Unsafe.Add(ref aRef, i) * c0 + Unsafe.Add(ref bRef, i) * c1 + Unsafe.Add(ref cRef, i) * c2;
+                }
+            }
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        return engine.Add(engine.Add(engine.Multiply(a, ca), engine.Multiply(b, cb)), engine.Multiply(c, cc));
+    }
+
+    /// <summary>
+    /// Fused single-pass <c>ca * a + cb * b + cc * c + cd * d</c> with a single output allocation on the CPU fast path.
+    /// </summary>
+    internal static Vector<T> LinearCombine4<T>(Vector<T> a, T ca, Vector<T> b, T cb, Vector<T> c, T cc, Vector<T> d, T cd)
+    {
+        int n = a.Length;
+        if (b.Length == n && c.Length == n && d.Length == n && CanUseFusedLinearCombine<T>())
+        {
+            var result = new Vector<T>(n);
+            if (n == 0) return result;
+
+            if (typeof(T) == typeof(float))
+            {
+                float c0 = Unsafe.As<T, float>(ref ca);
+                float c1 = Unsafe.As<T, float>(ref cb);
+                float c2 = Unsafe.As<T, float>(ref cc);
+                float c3 = Unsafe.As<T, float>(ref cd);
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(c.AsSpan()));
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(d.AsSpan()));
+                ref float oRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+                {
+                    int vecSize = System.Numerics.Vector<float>.Count;
+                    var vc0 = new System.Numerics.Vector<float>(c0);
+                    var vc1 = new System.Numerics.Vector<float>(c1);
+                    var vc2 = new System.Numerics.Vector<float>(c2);
+                    var vc3 = new System.Numerics.Vector<float>(c3);
+                    int limit = n - vecSize;
+                    for (; i <= limit; i += vecSize)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref aRef, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bRef, i)));
+                        var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref cRef, i)));
+                        var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dRef, i)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref oRef, i)), (va * vc0) + (vb * vc1) + (vc * vc2) + (vd * vc3));
+                    }
+                }
+                for (; i < n; i++)
+                {
+                    Unsafe.Add(ref oRef, i) = Unsafe.Add(ref aRef, i) * c0 + Unsafe.Add(ref bRef, i) * c1 + Unsafe.Add(ref cRef, i) * c2 + Unsafe.Add(ref dRef, i) * c3;
+                }
+            }
+            else
+            {
+                double c0 = Unsafe.As<T, double>(ref ca);
+                double c1 = Unsafe.As<T, double>(ref cb);
+                double c2 = Unsafe.As<T, double>(ref cc);
+                double c3 = Unsafe.As<T, double>(ref cd);
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b.AsSpan()));
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(c.AsSpan()));
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(d.AsSpan()));
+                ref double oRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                {
+                    int vecSize = System.Numerics.Vector<double>.Count;
+                    var vc0 = new System.Numerics.Vector<double>(c0);
+                    var vc1 = new System.Numerics.Vector<double>(c1);
+                    var vc2 = new System.Numerics.Vector<double>(c2);
+                    var vc3 = new System.Numerics.Vector<double>(c3);
+                    int limit = n - vecSize;
+                    for (; i <= limit; i += vecSize)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, i)));
+                        var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cRef, i)));
+                        var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, i)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref oRef, i)), (va * vc0) + (vb * vc1) + (vc * vc2) + (vd * vc3));
+                    }
+                }
+                for (; i < n; i++)
+                {
+                    Unsafe.Add(ref oRef, i) = Unsafe.Add(ref aRef, i) * c0 + Unsafe.Add(ref bRef, i) * c1 + Unsafe.Add(ref cRef, i) * c2 + Unsafe.Add(ref dRef, i) * c3;
+                }
+            }
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        return engine.Add(
+            engine.Add(engine.Multiply(a, ca), engine.Multiply(b, cb)),
+            engine.Add(engine.Multiply(c, cc), engine.Multiply(d, cd)));
+    }
+
+    /// <summary>
+    /// Fused zero-intermediate-allocation batched forward diffusion for float/double tensors.
+    /// </summary>
+    internal static void AddNoiseBatchedFast<T>(
+        Vector<T> alphasCumprod,
+        ReadOnlySpan<T> cleanSpan,
+        ReadOnlySpan<T> noiseSpan,
+        Span<T> resultSpan,
+        int[] timesteps,
+        int perElement)
+    {
+        int tableLen = alphasCumprod.Length;
+        int batchSize = timesteps.Length;
+        ReadOnlySpan<T> alphaSpan = alphasCumprod.AsSpan();
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float alphaRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(alphaSpan));
+            for (int b = 0; b < batchSize; b++)
+            {
+                int ts = timesteps[b];
+                if ((uint)ts >= (uint)tableLen)
+                    throw new ArgumentOutOfRangeException(nameof(timesteps));
+
+                float a = Unsafe.Add(ref alphaRef, ts);
+                float c0 = (float)Math.Sqrt(a);
+                float c1 = (float)Math.Sqrt(1.0f - a);
+                int offset = b * perElement;
+                LinearCombine2Into(
+                    cleanSpan.Slice(offset, perElement), Unsafe.As<float, T>(ref c0),
+                    noiseSpan.Slice(offset, perElement), Unsafe.As<float, T>(ref c1),
+                    resultSpan.Slice(offset, perElement));
+            }
+        }
+        else
+        {
+            ref double alphaRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(alphaSpan));
+            for (int b = 0; b < batchSize; b++)
+            {
+                int ts = timesteps[b];
+                if ((uint)ts >= (uint)tableLen)
+                    throw new ArgumentOutOfRangeException(nameof(timesteps));
+
+                double a = Unsafe.Add(ref alphaRef, ts);
+                double c0 = Math.Sqrt(a);
+                double c1 = Math.Sqrt(1.0 - a);
+                int offset = b * perElement;
+                LinearCombine2Into(
+                    cleanSpan.Slice(offset, perElement), Unsafe.As<double, T>(ref c0),
+                    noiseSpan.Slice(offset, perElement), Unsafe.As<double, T>(ref c1),
+                    resultSpan.Slice(offset, perElement));
+            }
+        }
+    }
 }

@@ -397,7 +397,9 @@ internal class Dense<T> : IParameterSource<T>, IParameterChunkSource<T>, IParame
 /// </summary>
 /// <remarks>
 /// Batch statistics are used while the owning model is in training mode and the running statistics
-/// otherwise, so the owner must forward <see cref="SetTrainingMode"/>. The running statistics are not
+/// otherwise, so the owner must forward <see cref="SetTrainingMode"/>. A new one predicts, as a new model does: a layer
+/// starts in training mode, so a rebuilt (reopened, copied) DBNet or EAST normalized each picture by itself and moved its
+/// restored statistics. The running statistics are not
 /// trainable, but they are part of the model and are saved and restored with it.
 /// </remarks>
 internal class BatchNorm2D<T> : IParameterSource<T>, IParameterChunkSource<T>, IParameterLayoutSource
@@ -410,6 +412,7 @@ internal class BatchNorm2D<T> : IParameterSource<T>, IParameterChunkSource<T>, I
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
         _channels = channels;
         _layer = new BatchNormalizationLayer<T>(channels);
+        _layer.SetTrainingMode(false);
     }
 
     /// <summary>The wrapped layer.</summary>

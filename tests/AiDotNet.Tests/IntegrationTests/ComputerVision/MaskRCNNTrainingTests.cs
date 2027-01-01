@@ -104,6 +104,31 @@ public class MaskRCNNTrainingTests
         }
     }
 
+    [Fact(Timeout = 900000)]
+    public async Task BuildSamples_TrainsOnPicturesWithAndWithoutObjects()
+    {
+        await Task.Yield();
+        var model = new MaskRCNN<double>(Options());
+        var samples = new List<(Tensor<double> Image, IReadOnlyList<InstanceSegmentationTrainingTarget<double>> Objects)>
+        {
+            (Image(), Square()),
+            (Image(), Array.Empty<InstanceSegmentationTrainingTarget<double>>()),
+        };
+
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 2, ValidationFraction = 0 })
+            .Build(samples);
+
+        var losses = result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>();
+        Assert.Equal(2, losses.Count);
+        Assert.All(losses, loss => Assert.True(loss > 0 && !double.IsNaN(loss) && !double.IsInfinity(loss), $"loss {loss}"));
+        var objective = Assert.IsAssignableFrom<ISampleObjectiveModel<double,
+            (Tensor<double> Image, IReadOnlyList<InstanceSegmentationTrainingTarget<double>> Objects)>>(model);
+        double first = objective.EvaluateTrainingObjective(samples[0]);
+        Assert.Equal(first, objective.EvaluateTrainingObjective(samples[0]));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task TrainInstances_RejectsAClassBeyondTheModelAtTheEntryPoint()
     {

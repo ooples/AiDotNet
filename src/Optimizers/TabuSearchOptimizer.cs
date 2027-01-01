@@ -132,8 +132,9 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
         var currentSolution = SpawnIndividual(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        // Use a HashSet for faster tabu list lookups, with a custom comparer
+        // Use a HashSet + Queue for O(1) tabu list lookups and FIFO eviction
         var tabuList = new HashSet<string>();
+        var tabuQueue = new Queue<string>();
 
         for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
         {
@@ -142,6 +143,7 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
 
             // Find the best non-tabu neighbor
             IFullModel<T, TInput, TOutput>? bestNeighbor = null;
+            string? bestNeighborHash = null;
             OptimizationStepData<T, TInput, TOutput> bestNeighborStepData = new OptimizationStepData<T, TInput, TOutput>();
 
             foreach (var neighbor in neighbors)
@@ -157,6 +159,7 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
                         FitnessCalculator.IsBetterFitness(neighborStepData.FitnessScore, bestNeighborStepData.FitnessScore))
                     {
                         bestNeighbor = neighbor;
+                        bestNeighborHash = solutionHash;
                         bestNeighborStepData = neighborStepData;
                     }
                 }
@@ -183,9 +186,9 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
             {
                 currentSolution = bestNeighbor;
 
-                // Add current solution to tabu list
-                string solutionHash = GetSolutionHash(currentSolution);
-                UpdateTabuList(tabuList, solutionHash);
+                // Add current solution to tabu list (reuse hash computed above if available)
+                string solutionHash = bestNeighborHash ?? GetSolutionHash(currentSolution);
+                UpdateTabuList(tabuList, tabuQueue, solutionHash);
 
                 // Update best solution if needed
                 UpdateBestSolution(bestNeighborStepData, ref bestStepData);
@@ -207,20 +210,30 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
     /// </summary>
     /// <param name="solution">The solution to hash.</param>
     /// <returns>A string hash representation of the solution.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Byte-packing parameter values for MD5 solution hashing")]
     private string GetSolutionHash(IFullModel<T, TInput, TOutput> solution)
     {
         var parameters = InterfaceGuard.Parameterizable(solution).GetParameters();
+        var paramSpan = parameters.AsSpan();
+        int len = paramSpan.Length;
 
-        // Create a MD5 hash of the parameters
+        // Create a MD5 hash of the parameters without per-element byte[] or boxing allocations
         using System.Security.Cryptography.MD5 md5 = System.Security.Cryptography.MD5.Create();
 
-        byte[] data = new byte[parameters.Length * sizeof(double)];
+        byte[] data = new byte[len * sizeof(double)];
 
-        for (int i = 0; i < parameters.Length; i++)
+        for (int i = 0; i < len; i++)
         {
-            double value = Convert.ToDouble(parameters[i]);
-            byte[] bytes = BitConverter.GetBytes(value);
-            Array.Copy(bytes, 0, data, i * sizeof(double), sizeof(double));
+            long bits = BitConverter.DoubleToInt64Bits(NumOps.ToDouble(paramSpan[i]));
+            int offset = i * sizeof(double);
+            data[offset] = (byte)bits;
+            data[offset + 1] = (byte)(bits >> 8);
+            data[offset + 2] = (byte)(bits >> 16);
+            data[offset + 3] = (byte)(bits >> 24);
+            data[offset + 4] = (byte)(bits >> 32);
+            data[offset + 5] = (byte)(bits >> 40);
+            data[offset + 6] = (byte)(bits >> 48);
+            data[offset + 7] = (byte)(bits >> 56);
         }
 
         byte[] hashBytes = md5.ComputeHash(data);
@@ -261,11 +274,11 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
         IFullModel<T, TInput, TOutput> currentSolution,
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        var neighbors = new List<IFullModel<T, TInput, TOutput>>();
+        var neighbors = new List<IFullModel<T, TInput, TOutput>>(_currentNeighborhoodSize);
 
         // Convert the current solution to a ModelIndividual
         var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var genes = new List<ModelParameterGene<T>>();
+        var genes = new List<ModelParameterGene<T>>(parameters.Length);
 
         int geneIndex = 0;
         foreach (T value in parameters.AsSpan())
@@ -280,7 +293,7 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
                 var model = currentSolution.DeepCopy();
 
                 var newParams = new Vector<T>(g.Count);
-                foreach (var gene in g.OrderBy(gene => gene.Index))
+                foreach (var gene in g)
                 {
                     newParams[gene.Index] = gene.Value;
                 }
@@ -312,15 +325,16 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
     /// </summary>
     /// <param name="tabuList">The current tabu list to update.</param>
     /// <param name="solutionHash">The solution hash to add to the tabu list.</param>
-    private void UpdateTabuList(HashSet<string> tabuList, string solutionHash)
+    private void UpdateTabuList(HashSet<string> tabuList, Queue<string> tabuQueue, string solutionHash)
     {
-        // If the tabu list is at capacity, remove a random item
-        if (tabuList.Count >= _currentTabuListSize)
+        if (tabuList.Add(solutionHash))
         {
-            tabuList.Remove(tabuList.First());
+            tabuQueue.Enqueue(solutionHash);
+            while (tabuList.Count > _currentTabuListSize && tabuQueue.Count > 0)
+            {
+                tabuList.Remove(tabuQueue.Dequeue());
+            }
         }
-
-        tabuList.Add(solutionHash);
     }
 
 

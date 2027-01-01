@@ -55,6 +55,25 @@ public abstract partial class NeckBase<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     /// </summary>
     public virtual IReadOnlyList<int> LevelChannels => Enumerable.Repeat(OutputChannels, NumLevels).ToArray();
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Files from before the running statistics of every batch norm were saved hold fewer values. Opening one would answer
+    /// with statistics the model never learned, so it is refused.
+    /// </remarks>
+    private protected override void RestoreCheckpointParameters(Vector<T> parameters)
+    {
+        try
+        {
+            base.RestoreCheckpointParameters(parameters);
+        }
+        catch (ArgumentException mismatch)
+        {
+            throw new System.IO.InvalidDataException(
+                $"This file's {parameters.Length} values do not fit {Name}. It was saved with other options, or by a version that did "
+                + "not save the running statistics of the model's batch normalization. Train the model again and save it.", mismatch);
+        }
+    }
+
     /// <summary>
     /// Creates a new neck module.
     /// </summary>

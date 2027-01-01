@@ -1,3 +1,4 @@
+using System.Buffers;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 
@@ -85,79 +86,151 @@ public class SoftNMS<T>
         DecayMethod method,
         double sigma)
     {
-        if (detections.Count == 0) return new List<Detection<T>>();
+        int n = detections.Count;
+        if (n == 0) return new List<Detection<T>>();
 
-        // Create mutable copies with score tracking
-        var boxes = new List<(Detection<T> det, double score)>();
-        foreach (var det in detections)
+        // Pre-extract box coordinates, areas, scores, and original indices into pooled arrays
+        int[] indices = ArrayPool<int>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(n);
+        double[] x1 = ArrayPool<double>.Shared.Rent(n);
+        double[] y1 = ArrayPool<double>.Shared.Rent(n);
+        double[] x2 = ArrayPool<double>.Shared.Rent(n);
+        double[] y2 = ArrayPool<double>.Shared.Rent(n);
+        double[] areas = ArrayPool<double>.Shared.Rent(n);
+
+        try
         {
-            boxes.Add((det, _numOps.ToDouble(det.Confidence)));
-        }
-
-        var kept = new List<Detection<T>>();
-
-        while (boxes.Count > 0)
-        {
-            // Find detection with max score
-            int maxIdx = 0;
-            double maxScore = boxes[0].score;
-            for (int i = 1; i < boxes.Count; i++)
+            for (int i = 0; i < n; i++)
             {
-                if (boxes[i].score > maxScore)
-                {
-                    maxScore = boxes[i].score;
-                    maxIdx = i;
-                }
+                var det = detections[i];
+                indices[i] = i;
+                scores[i] = _numOps.ToDouble(det.Confidence);
+                var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
+                x1[i] = bx1;
+                y1[i] = by1;
+                x2[i] = bx2;
+                y2[i] = by2;
+                double bw = bx2 - bx1;
+                double bh = by2 - by1;
+                areas[i] = (bw > 0 && bh > 0) ? bw * bh : 0.0;
             }
 
-            // Extract the max detection
-            var (maxDet, _) = boxes[maxIdx];
-            boxes.RemoveAt(maxIdx);
+            var kept = new List<Detection<T>>();
+            int remaining = n;
+            double negInvSigma = -1.0 / sigma;
+            bool isLinear = method == DecayMethod.Linear;
 
-            // Keep this detection if above threshold
-            if (maxScore >= scoreThreshold)
+            while (remaining > 0)
             {
-                // Create new detection with updated confidence
-                var keptDet = new Detection<T>(
-                    maxDet.Box,
-                    maxDet.ClassId,
-                    _numOps.FromDouble(maxScore),
-                    maxDet.ClassName)
+                // Find detection with max score
+                int maxPos = 0;
+                double maxScore = scores[0];
+                for (int i = 1; i < remaining; i++)
                 {
-                    Mask = maxDet.Mask,
-                    Keypoints = maxDet.Keypoints,
-                    TrackId = maxDet.TrackId
-                };
-                kept.Add(keptDet);
-            }
-
-            // Decay scores of remaining boxes based on IoU with max
-            for (int i = 0; i < boxes.Count; i++)
-            {
-                var (det, score) = boxes[i];
-                double iou = _nms.ComputeIoU(maxDet.Box, det.Box);
-
-                double newScore = score;
-                if (method == DecayMethod.Linear)
-                {
-                    if (iou > iouThreshold)
+                    if (scores[i] > maxScore)
                     {
-                        newScore = score * (1.0 - iou);
+                        maxScore = scores[i];
+                        maxPos = i;
                     }
                 }
-                else // Gaussian
+
+                int maxIdx = indices[maxPos];
+                double mx1 = x1[maxPos];
+                double my1 = y1[maxPos];
+                double mx2 = x2[maxPos];
+                double my2 = y2[maxPos];
+                double mArea = areas[maxPos];
+
+                // Remove maxPos in O(1) by swapping with last element
+                int last = --remaining;
+                if (maxPos != last)
                 {
-                    newScore = score * Math.Exp(-(iou * iou) / sigma);
+                    indices[maxPos] = indices[last];
+                    scores[maxPos] = scores[last];
+                    x1[maxPos] = x1[last];
+                    y1[maxPos] = y1[last];
+                    x2[maxPos] = x2[last];
+                    y2[maxPos] = y2[last];
+                    areas[maxPos] = areas[last];
                 }
 
-                boxes[i] = (det, newScore);
+                if (maxScore >= scoreThreshold)
+                {
+                    var maxDet = detections[maxIdx];
+                    var keptDet = new Detection<T>(
+                        maxDet.Box,
+                        maxDet.ClassId,
+                        _numOps.FromDouble(maxScore),
+                        maxDet.ClassName)
+                    {
+                        Mask = maxDet.Mask,
+                        Keypoints = maxDet.Keypoints,
+                        TrackId = maxDet.TrackId
+                    };
+                    kept.Add(keptDet);
+                }
+
+                // Decay remaining scores and compact out any below scoreThreshold in a single pass
+                int write = 0;
+                for (int i = 0; i < remaining; i++)
+                {
+                    double score = scores[i];
+                    double interW = Math.Min(mx2, x2[i]) - Math.Max(mx1, x1[i]);
+                    if (interW > 0)
+                    {
+                        double interH = Math.Min(my2, y2[i]) - Math.Max(my1, y1[i]);
+                        if (interH > 0)
+                        {
+                            double interArea = interW * interH;
+                            double unionArea = mArea + areas[i] - interArea;
+                            if (unionArea > 0)
+                            {
+                                double iou = interArea / unionArea;
+                                if (isLinear)
+                                {
+                                    if (iou > iouThreshold)
+                                    {
+                                        score *= (1.0 - iou);
+                                    }
+                                }
+                                else
+                                {
+                                    score *= Math.Exp((iou * iou) * negInvSigma);
+                                }
+                            }
+                        }
+                    }
+
+                    if (score >= scoreThreshold)
+                    {
+                        if (write != i)
+                        {
+                            indices[write] = indices[i];
+                            x1[write] = x1[i];
+                            y1[write] = y1[i];
+                            x2[write] = x2[i];
+                            y2[write] = y2[i];
+                            areas[write] = areas[i];
+                        }
+                        scores[write] = score;
+                        write++;
+                    }
+                }
+                remaining = write;
             }
 
-            // Remove boxes below score threshold
-            boxes.RemoveAll(b => b.score < scoreThreshold);
+            return kept;
         }
-
-        return kept;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<double>.Shared.Return(x1);
+            ArrayPool<double>.Shared.Return(y1);
+            ArrayPool<double>.Shared.Return(x2);
+            ArrayPool<double>.Shared.Return(y2);
+            ArrayPool<double>.Shared.Return(areas);
+        }
     }
 
     /// <summary>

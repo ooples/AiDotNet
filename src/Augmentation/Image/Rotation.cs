@@ -1,4 +1,7 @@
 
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Augmentation.Image;
 
 /// <summary>
@@ -122,7 +125,7 @@ public class Rotation<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         double angleDegrees = context.GetRandomDouble(MinAngle, MaxAngle);
         double angleRadians = angleDegrees * Math.PI / 180.0;
 
-        var result = data.Clone();
+        var result = data.CreateEmptyLike();
         int height = data.Height;
         int width = data.Width;
         int channels = data.Channels;
@@ -136,26 +139,179 @@ public class Rotation<T> : SpatialAugmentationBase<T, ImageTensor<T>>
         double cos = SnapUnit(Math.Cos(angleRadians));
         double sin = SnapUnit(Math.Sin(angleRadians));
 
-        // For each pixel in the output, find the corresponding input pixel
+        var src = data.Data.Contiguous().AsSpan();
+        var dst = result.Data.AsWritableSpan();
+        bool channelsLast = data.ChannelOrder == ChannelOrder.HWC || data.ChannelOrder == ChannelOrder.BHWC;
+        int planeStride = height * width;
+        int rowStride = width * channels;
+        bool isNearest = Interpolation == InterpolationMode.Nearest;
+
+        // For each pixel in the output, find the corresponding input pixel once and sample all channels
         for (int y = 0; y < height; y++)
         {
+            double dy = y + 0.5 - centerY;
+            double rowSrcXBase = sin * dy + centerX - 0.5;
+            double rowSrcYBase = cos * dy + centerY - 0.5;
+
             for (int x = 0; x < width; x++)
             {
-                // Rotate the pixel center (x + 0.5, y + 0.5) about the image center, then go back to
-                // pixel-index space. This pivots on ((width - 1) / 2, (height - 1) / 2) in index space,
-                // so 180 degrees equals flipping both axes and 90 degrees permutes a square exactly.
                 double dx = x + 0.5 - centerX;
-                double dy = y + 0.5 - centerY;
+                double srcX = cos * dx + rowSrcXBase;
+                double srcY = -sin * dx + rowSrcYBase;
 
-                // Inverse rotation to find source pixel
-                double srcX = cos * dx + sin * dy + centerX - 0.5;
-                double srcY = -sin * dx + cos * dy + centerY - 0.5;
-
-                // Sample the source pixel
-                for (int c = 0; c < channels; c++)
+                if (srcX < 0 || srcX >= width || srcY < 0 || srcY >= height)
                 {
-                    T value = SamplePixel(data, srcX, srcY, c);
-                    result.SetPixel(y, x, c, value);
+                    if (BorderMode == BorderMode.Constant)
+                    {
+                        if (!channelsLast)
+                        {
+                            int pixOff = y * width + x;
+                            for (int c = 0; c < channels; c++)
+                                dst[c * planeStride + pixOff] = BorderValue;
+                        }
+                        else
+                        {
+                            int pixOff = y * rowStride + x * channels;
+                            for (int c = 0; c < channels; c++)
+                                dst[pixOff + c] = BorderValue;
+                        }
+                        continue;
+                    }
+
+                    switch (BorderMode)
+                    {
+                        case BorderMode.Reflect:
+                            srcX = ReflectCoordinate(srcX, width);
+                            srcY = ReflectCoordinate(srcY, height);
+                            break;
+                        case BorderMode.Wrap:
+                            srcX = WrapCoordinate(srcX, width);
+                            srcY = WrapCoordinate(srcY, height);
+                            break;
+                        case BorderMode.Clamp:
+                        default:
+                            srcX = Math.Max(0, Math.Min(width - 1, srcX));
+                            srcY = Math.Max(0, Math.Min(height - 1, srcY));
+                            break;
+                    }
+                }
+
+                if (isNearest)
+                {
+                    int ix = Math.Max(0, Math.Min(width - 1, (int)Math.Round(srcX)));
+                    int iy = Math.Max(0, Math.Min(height - 1, (int)Math.Round(srcY)));
+                    if (!channelsLast)
+                    {
+                        int srcPix = iy * width + ix;
+                        int dstPix = y * width + x;
+                        for (int c = 0; c < channels; c++)
+                        {
+                            int cOff = c * planeStride;
+                            dst[cOff + dstPix] = src[cOff + srcPix];
+                        }
+                    }
+                    else
+                    {
+                        int srcPix = iy * rowStride + ix * channels;
+                        int dstPix = y * rowStride + x * channels;
+                        for (int c = 0; c < channels; c++)
+                            dst[dstPix + c] = src[srcPix + c];
+                    }
+                }
+                else
+                {
+                    double fxFloor = Math.Floor(srcX);
+                    double fyFloor = Math.Floor(srcY);
+                    int x0 = (int)fxFloor;
+                    int x1 = x0 + 1;
+                    int y0 = (int)fyFloor;
+                    int y1 = y0 + 1;
+
+                    x0 = Math.Max(0, Math.Min(width - 1, x0));
+                    x1 = Math.Max(0, Math.Min(width - 1, x1));
+                    y0 = Math.Max(0, Math.Min(height - 1, y0));
+                    y1 = Math.Max(0, Math.Min(height - 1, y1));
+
+                    double xFrac = srcX - fxFloor;
+                    double yFrac = srcY - fyFloor;
+                    double oneMinusX = 1.0 - xFrac;
+                    double oneMinusY = 1.0 - yFrac;
+
+                    if (typeof(T) == typeof(float))
+                    {
+                        ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src));
+                        ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+                        if (!channelsLast)
+                        {
+                            int p00 = y0 * width + x0;
+                            int p01 = y0 * width + x1;
+                            int p10 = y1 * width + x0;
+                            int p11 = y1 * width + x1;
+                            int dstPix = y * width + x;
+                            for (int c = 0; c < channels; c++)
+                            {
+                                int cOff = c * planeStride;
+                                double v0 = Unsafe.Add(ref s, cOff + p00) * oneMinusX + Unsafe.Add(ref s, cOff + p01) * xFrac;
+                                double v1 = Unsafe.Add(ref s, cOff + p10) * oneMinusX + Unsafe.Add(ref s, cOff + p11) * xFrac;
+                                Unsafe.Add(ref d, cOff + dstPix) = (float)(v0 * oneMinusY + v1 * yFrac);
+                            }
+                        }
+                        else
+                        {
+                            int p00 = y0 * rowStride + x0 * channels;
+                            int p01 = y0 * rowStride + x1 * channels;
+                            int p10 = y1 * rowStride + x0 * channels;
+                            int p11 = y1 * rowStride + x1 * channels;
+                            int dstPix = y * rowStride + x * channels;
+                            for (int c = 0; c < channels; c++)
+                            {
+                                double v0 = Unsafe.Add(ref s, p00 + c) * oneMinusX + Unsafe.Add(ref s, p01 + c) * xFrac;
+                                double v1 = Unsafe.Add(ref s, p10 + c) * oneMinusX + Unsafe.Add(ref s, p11 + c) * xFrac;
+                                Unsafe.Add(ref d, dstPix + c) = (float)(v0 * oneMinusY + v1 * yFrac);
+                            }
+                        }
+                    }
+                    else if (typeof(T) == typeof(double))
+                    {
+                        ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src));
+                        ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+                        if (!channelsLast)
+                        {
+                            int p00 = y0 * width + x0;
+                            int p01 = y0 * width + x1;
+                            int p10 = y1 * width + x0;
+                            int p11 = y1 * width + x1;
+                            int dstPix = y * width + x;
+                            for (int c = 0; c < channels; c++)
+                            {
+                                int cOff = c * planeStride;
+                                double v0 = Unsafe.Add(ref s, cOff + p00) * oneMinusX + Unsafe.Add(ref s, cOff + p01) * xFrac;
+                                double v1 = Unsafe.Add(ref s, cOff + p10) * oneMinusX + Unsafe.Add(ref s, cOff + p11) * xFrac;
+                                Unsafe.Add(ref d, cOff + dstPix) = v0 * oneMinusY + v1 * yFrac;
+                            }
+                        }
+                        else
+                        {
+                            int p00 = y0 * rowStride + x0 * channels;
+                            int p01 = y0 * rowStride + x1 * channels;
+                            int p10 = y1 * rowStride + x0 * channels;
+                            int p11 = y1 * rowStride + x1 * channels;
+                            int dstPix = y * rowStride + x * channels;
+                            for (int c = 0; c < channels; c++)
+                            {
+                                double v0 = Unsafe.Add(ref s, p00 + c) * oneMinusX + Unsafe.Add(ref s, p01 + c) * xFrac;
+                                double v1 = Unsafe.Add(ref s, p10 + c) * oneMinusX + Unsafe.Add(ref s, p11 + c) * xFrac;
+                                Unsafe.Add(ref d, dstPix + c) = v0 * oneMinusY + v1 * yFrac;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int c = 0; c < channels; c++)
+                        {
+                            result.SetPixel(y, x, c, BilinearInterpolate(data, srcX, srcY, c));
+                        }
+                    }
                 }
             }
         }

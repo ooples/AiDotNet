@@ -204,19 +204,45 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     /// from a multivariate normal distribution centered around the current mean.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused lower-triangular Cholesky sampling per population member")]
     private Matrix<T> GeneratePopulation()
     {
         int dimensions = _mean.Length;
-        var population = new Matrix<T>(_options.PopulationSize, dimensions);
+        int popSize = _options.PopulationSize;
+        var population = new Matrix<T>(popSize, dimensions);
 
-        for (int i = 0; i < _options.PopulationSize; i++)
+        // Compute Cholesky decomposition ONCE per generation instead of once per individual
+        if (!_C.IsPositiveDefiniteMatrix())
         {
-            // === Vectorized Population Generation using IEngine (Phase B: US-GPU-015) ===
-            // population[i] = mean + sigma * sample
-            var sample = GenerateMultivariateNormalSample(dimensions);
-            var scaledSample = (Vector<T>)Engine.Multiply(sample, _sigma);
-            var individual = (Vector<T>)Engine.Add(_mean, scaledSample);
-            individual.AsSpan().Slice(0, dimensions).CopyTo(population.GetRowSpan(i));
+            var epsilon = NumOps.FromDouble(1e-6);
+            _C = Engine.MatrixAdd(_C, Engine.MatrixMultiplyScalar(Matrix<T>.CreateIdentity(dimensions), epsilon));
+        }
+
+        var choleskyDecomposition = new CholeskyDecomposition<T>(_C);
+        var lowerTriangular = choleskyDecomposition.L;
+
+        var standardNormal = new double[dimensions];
+        var meanSpan = _mean.AsSpan();
+        double sigma = NumOps.ToDouble(_sigma);
+
+        for (int i = 0; i < popSize; i++)
+        {
+            for (int j = 0; j < dimensions; j++)
+            {
+                standardNormal[j] = GenerateStandardNormal();
+            }
+
+            var rowSpan = population.GetRowSpan(i);
+            for (int r = 0; r < dimensions; r++)
+            {
+                double sum = 0.0;
+                var lRow = lowerTriangular.GetRowSpan(r);
+                for (int c = 0; c <= r; c++)
+                {
+                    sum += NumOps.ToDouble(lRow[c]) * standardNormal[c];
+                }
+                rowSpan[r] = NumOps.Add(meanSpan[r], NumOps.FromDouble(sigma * sum));
+            }
         }
 
         return population;
@@ -327,6 +353,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     /// adapt its search strategy as it progresses, focusing on more promising areas of the solution space.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused rank-weight normalization for CMA-ES distribution update")]
     private void UpdateDistribution(Matrix<T> population, Vector<T> fitnessValues)
     {
         int dimensions = _mean.Length;
@@ -335,39 +362,43 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
 
         // Sort and select the best individuals
         // Create index-fitness pairs and sort by fitness descending
-        var indexedFitness = new List<(int index, T fitness)>();
+        var indexedFitness = new (int index, T fitness)[lambda];
         for (int i = 0; i < lambda; i++)
         {
-            indexedFitness.Add((i, fitnessValues[i]));
+            indexedFitness[i] = (i, fitnessValues[i]);
         }
 
         // Sort descending by fitness (best first)
-        indexedFitness.Sort((a, b) => CompareFitnessDescending(a.fitness, b.fitness));
+        Array.Sort(indexedFitness, (a, b) => CompareFitnessDescending(a.fitness, b.fitness));
         var selectedPopulation = new Matrix<T>(mu, dimensions);
         for (int i = 0; i < mu; i++)
         {
             population.GetRowSpan(indexedFitness[i].index).Slice(0, dimensions).CopyTo(selectedPopulation.GetRowSpan(i));
         }
 
-        // Calculate weights - vectorized
-        // Create vector of indices [0, 1, 2, ..., mu-1]
-        var indices = Engine.TensorArange<T>(0, mu).AsVector();
+        // Calculate weights directly without intermediate tensor allocations
+        var rawWeights = new double[mu];
+        double muPlusHalf = mu + 0.5;
+        double sumWeightsDouble = 0.0;
+        for (int i = 0; i < mu; i++)
+        {
+            double w = muPlusHalf - Math.Log(muPlusHalf + i);
+            rawWeights[i] = w;
+            sumWeightsDouble += w;
+        }
 
-        // weights[i] = (mu + 0.5) - log(mu + 0.5 + i)
-        var muPlusHalf = Engine.Fill<T>(mu, NumOps.FromDouble(mu + 0.5));
-        var indexPlusMu = (Vector<T>)Engine.Add(indices, muPlusHalf);
-        var logValues = (Vector<T>)Engine.Log(indexPlusMu);
-        var weights = (Vector<T>)Engine.Subtract(muPlusHalf, logValues);
+        var weights = new Vector<T>(mu);
+        var weightsSpan = weights.AsWritableSpan();
+        double invSum = 1.0 / sumWeightsDouble;
+        double sumSqDouble = 0.0;
+        for (int i = 0; i < mu; i++)
+        {
+            double nw = rawWeights[i] * invSum;
+            weightsSpan[i] = NumOps.FromDouble(nw);
+            sumSqDouble += nw * nw;
+        }
 
-        // Normalize weights
-        T sumWeights = Engine.Sum(weights);
-        weights = weights.Divide(sumWeights);
-
-        // Calculate effective mu - vectorized
-        // muEff = 1 / sum(weights^2)
-        var weightsSquared = (Vector<T>)Engine.Multiply(weights, weights);
-        T sumSquaredWeights = Engine.Sum(weightsSquared);
-        T muEff = NumOps.Divide(NumOps.One, sumSquaredWeights);
+        T muEff = NumOps.FromDouble(1.0 / sumSqDouble);
 
         // Update mean
         var oldMean = _mean;

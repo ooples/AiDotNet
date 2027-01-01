@@ -1,4 +1,7 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
@@ -298,6 +301,11 @@ public class NmfDecomposition<T> : MatrixDecompositionBase<T>
     /// <summary>Runs the multiplicative-update loop from a supplied starting pair.</summary>
     private (Matrix<T> W, Matrix<T> H) RunNmfTrialFrom(Matrix<T> V, Matrix<T> startW, Matrix<T> startH, int m, int n, int k, int maxIterations, double tolerance)
     {
+        if (typeof(T) == typeof(double))
+        {
+            return RunNmfTrialFromDouble(V, startW, startH, m, n, k, maxIterations, tolerance);
+        }
+
         var v = Tensor<T>.FromMatrix(V);
         var w = Tensor<T>.FromMatrix(startW);
         var h = Tensor<T>.FromMatrix(startH);
@@ -315,10 +323,10 @@ public class NmfDecomposition<T> : MatrixDecompositionBase<T>
             var denominatorH = Engine.TensorAddScalar(Engine.TensorMatMul(Engine.TensorMatMul(wT, w), h), epsilon);
             h = Engine.TensorMultiply(h, Engine.TensorDivide(numeratorH, denominatorH));
 
-            // W <- W .* (V H^T + eps) ./ (W H H^T + eps)
+            // W <- W .* (V H^T + eps) ./ (W (H H^T) + eps)
             var hT = Engine.TensorTranspose(h);
             var numeratorW = Engine.TensorAddScalar(Engine.TensorMatMul(v, hT), epsilon);
-            var denominatorW = Engine.TensorAddScalar(Engine.TensorMatMul(Engine.TensorMatMul(w, h), hT), epsilon);
+            var denominatorW = Engine.TensorAddScalar(Engine.TensorMatMul(w, Engine.TensorMatMul(h, hT)), epsilon);
             w = Engine.TensorMultiply(w, Engine.TensorDivide(numeratorW, denominatorW));
 
             // Check convergence every 10 iterations
@@ -337,6 +345,256 @@ public class NmfDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         return (w.ToMatrix(), h.ToMatrix());
+    }
+
+    private static (Matrix<T> W, Matrix<T> H) RunNmfTrialFromDouble(
+        Matrix<T> V, Matrix<T> startW, Matrix<T> startH, int m, int n, int k, int maxIterations, double tolerance)
+    {
+        int mn = m * n;
+        int mk = m * k;
+        int kn = k * n;
+        int kk = k * k;
+
+        var pool = ArrayPool<double>.Shared;
+        double[] vBuf = pool.Rent(mn);
+        double[] wBuf = pool.Rent(mk);
+        double[] hBuf = pool.Rent(kn);
+        double[] wtv = pool.Rent(kn);
+        double[] wtw = pool.Rent(kk);
+        double[] denomH = pool.Rent(kn);
+        double[] vht = pool.Rent(mk);
+        double[] hht = pool.Rent(kk);
+        double[] denomW = pool.Rent(mk);
+
+        try
+        {
+            ref double vSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(V.AsSpan()));
+            ref double wSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(startW.AsSpan()));
+            ref double hSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(startH.AsSpan()));
+            for (int i = 0; i < mn; i++) vBuf[i] = Unsafe.Add(ref vSrc, i);
+            for (int i = 0; i < mk; i++) wBuf[i] = Unsafe.Add(ref wSrc, i);
+            for (int i = 0; i < kn; i++) hBuf[i] = Unsafe.Add(ref hSrc, i);
+
+            double previousError = double.MaxValue;
+            const double epsilon = 1e-10;
+            int simdWidth = System.Numerics.Vector<double>.Count;
+
+            for (int iteration = 0; iteration < maxIterations; iteration++)
+            {
+                // 1. wtv = W^T * V  [k x m] * [m x n] -> [k x n]
+                Array.Clear(wtv, 0, kn);
+                for (int i = 0; i < m; i++)
+                {
+                    int wRow = i * k;
+                    int vRow = i * n;
+                    for (int a = 0; a < k; a++)
+                    {
+                        double wia = wBuf[wRow + a];
+                        int outRow = a * n;
+                        int j = 0;
+                        if (n >= simdWidth)
+                        {
+                            var vWia = new System.Numerics.Vector<double>(wia);
+                            for (; j <= n - simdWidth; j += simdWidth)
+                            {
+                                var cur = new System.Numerics.Vector<double>(wtv, outRow + j);
+                                var vv = new System.Numerics.Vector<double>(vBuf, vRow + j);
+                                (cur + vWia * vv).CopyTo(wtv, outRow + j);
+                            }
+                        }
+                        for (; j < n; j++)
+                        {
+                            wtv[outRow + j] += wia * vBuf[vRow + j];
+                        }
+                    }
+                }
+
+                // 2. wtw = W^T * W  [k x k] (symmetric)
+                Array.Clear(wtw, 0, kk);
+                for (int i = 0; i < m; i++)
+                {
+                    int wRow = i * k;
+                    for (int a = 0; a < k; a++)
+                    {
+                        double wia = wBuf[wRow + a];
+                        int outRow = a * k;
+                        for (int b = a; b < k; b++)
+                        {
+                            wtw[outRow + b] += wia * wBuf[wRow + b];
+                        }
+                    }
+                }
+                for (int a = 0; a < k; a++)
+                {
+                    for (int b = a + 1; b < k; b++)
+                    {
+                        wtw[b * k + a] = wtw[a * k + b];
+                    }
+                }
+
+                // 3. denomH = (W^T * W) * H  [k x k] * [k x n] -> [k x n]
+                Array.Clear(denomH, 0, kn);
+                for (int a = 0; a < k; a++)
+                {
+                    int outRow = a * n;
+                    int wtwRow = a * k;
+                    for (int b = 0; b < k; b++)
+                    {
+                        double cab = wtw[wtwRow + b];
+                        int hRow = b * n;
+                        int j = 0;
+                        if (n >= simdWidth)
+                        {
+                            var vCab = new System.Numerics.Vector<double>(cab);
+                            for (; j <= n - simdWidth; j += simdWidth)
+                            {
+                                var cur = new System.Numerics.Vector<double>(denomH, outRow + j);
+                                var hv = new System.Numerics.Vector<double>(hBuf, hRow + j);
+                                (cur + vCab * hv).CopyTo(denomH, outRow + j);
+                            }
+                        }
+                        for (; j < n; j++)
+                        {
+                            denomH[outRow + j] += cab * hBuf[hRow + j];
+                        }
+                    }
+                }
+
+                // 4. H <- H .* (wtv + eps) ./ (denomH + eps)
+                for (int idx = 0; idx < kn; idx++)
+                {
+                    hBuf[idx] *= (wtv[idx] + epsilon) / (denomH[idx] + epsilon);
+                }
+
+                // 5. vht = V * H^T  [m x n] * [n x k] -> [m x k]
+                for (int i = 0; i < m; i++)
+                {
+                    int vRow = i * n;
+                    int outRow = i * k;
+                    for (int b = 0; b < k; b++)
+                    {
+                        int hRow = b * n;
+                        double sum = 0.0;
+                        int j = 0;
+                        if (n >= simdWidth)
+                        {
+                            var vSum = System.Numerics.Vector<double>.Zero;
+                            for (; j <= n - simdWidth; j += simdWidth)
+                            {
+                                var vv = new System.Numerics.Vector<double>(vBuf, vRow + j);
+                                var hv = new System.Numerics.Vector<double>(hBuf, hRow + j);
+                                vSum += vv * hv;
+                            }
+                            for (int lane = 0; lane < simdWidth; lane++) sum += vSum[lane];
+                        }
+                        for (; j < n; j++)
+                        {
+                            sum += vBuf[vRow + j] * hBuf[hRow + j];
+                        }
+                        vht[outRow + b] = sum;
+                    }
+                }
+
+                // 6. hht = H * H^T  [k x k] (symmetric)
+                for (int a = 0; a < k; a++)
+                {
+                    int haRow = a * n;
+                    for (int b = a; b < k; b++)
+                    {
+                        int hbRow = b * n;
+                        double sum = 0.0;
+                        int j = 0;
+                        if (n >= simdWidth)
+                        {
+                            var vSum = System.Numerics.Vector<double>.Zero;
+                            for (; j <= n - simdWidth; j += simdWidth)
+                            {
+                                var va = new System.Numerics.Vector<double>(hBuf, haRow + j);
+                                var vb = new System.Numerics.Vector<double>(hBuf, hbRow + j);
+                                vSum += va * vb;
+                            }
+                            for (int lane = 0; lane < simdWidth; lane++) sum += vSum[lane];
+                        }
+                        for (; j < n; j++)
+                        {
+                            sum += hBuf[haRow + j] * hBuf[hbRow + j];
+                        }
+                        hht[a * k + b] = sum;
+                        hht[b * k + a] = sum;
+                    }
+                }
+
+                // 7. denomW = W * (H * H^T)  [m x k] * [k x k] -> [m x k]
+                for (int i = 0; i < m; i++)
+                {
+                    int wRow = i * k;
+                    int outRow = i * k;
+                    for (int b = 0; b < k; b++)
+                    {
+                        double sum = 0.0;
+                        for (int a = 0; a < k; a++)
+                        {
+                            sum += wBuf[wRow + a] * hht[a * k + b];
+                        }
+                        denomW[outRow + b] = sum;
+                    }
+                }
+
+                // 8. W <- W .* (vht + eps) ./ (denomW + eps)
+                for (int idx = 0; idx < mk; idx++)
+                {
+                    wBuf[idx] *= (vht[idx] + epsilon) / (denomW[idx] + epsilon);
+                }
+
+                // 9. Check convergence every 10 iterations without allocating [m x n]
+                if (iteration % 10 == 0)
+                {
+                    double sumSq = 0.0;
+                    for (int i = 0; i < m; i++)
+                    {
+                        int vRow = i * n;
+                        int wRow = i * k;
+                        for (int j = 0; j < n; j++)
+                        {
+                            double pred = 0.0;
+                            for (int a = 0; a < k; a++)
+                            {
+                                pred += wBuf[wRow + a] * hBuf[a * n + j];
+                            }
+                            double diff = vBuf[vRow + j] - pred;
+                            sumSq += diff * diff;
+                        }
+                    }
+
+                    double error = Math.Sqrt(sumSq);
+                    if (Math.Abs(previousError - error) < tolerance)
+                    {
+                        break;
+                    }
+                    previousError = error;
+                }
+            }
+
+            var resW = new Matrix<T>(m, k);
+            var resH = new Matrix<T>(k, n);
+            ref double wDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resW.AsWritableSpan()));
+            ref double hDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(resH.AsWritableSpan()));
+            for (int i = 0; i < mk; i++) Unsafe.Add(ref wDst, i) = wBuf[i];
+            for (int i = 0; i < kn; i++) Unsafe.Add(ref hDst, i) = hBuf[i];
+            return (resW, resH);
+        }
+        finally
+        {
+            pool.Return(vBuf);
+            pool.Return(wBuf);
+            pool.Return(hBuf);
+            pool.Return(wtv);
+            pool.Return(wtw);
+            pool.Return(denomH);
+            pool.Return(vht);
+            pool.Return(hht);
+            pool.Return(denomW);
+        }
     }
 
     /// <summary>
@@ -423,6 +681,7 @@ public class NmfDecomposition<T> : MatrixDecompositionBase<T>
     /// <param name="A">Coefficient matrix.</param>
     /// <param name="b">Right-hand side vector.</param>
     /// <returns>Solution vector.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Gaussian elimination with partial pivoting and back substitution on small k x k NMF normal equations")]
     private Vector<T> SolveLinearSystem(Matrix<T> A, Vector<T> b)
     {
         int n = A.Rows;
@@ -480,21 +739,10 @@ public class NmfDecomposition<T> : MatrixDecompositionBase<T>
         Vector<T> x = new Vector<T>(n);
         for (int i = n - 1; i >= 0; i--)
         {
-            // VECTORIZED: Use dot product for sum computation
             T sum = NumOps.Zero;
-            if (i < n - 1)
+            for (int j = i + 1; j < n; j++)
             {
-                int remaining = n - i - 1;
-                var rowSlice = new T[remaining];
-                var xSlice = new T[remaining];
-                for (int k = 0; k < remaining; k++)
-                {
-                    rowSlice[k] = augmented[i, i + 1 + k];
-                    xSlice[k] = x[i + 1 + k];
-                }
-                var rowVec = new Vector<T>(rowSlice);
-                var xVec = new Vector<T>(xSlice);
-                sum = rowVec.DotProduct(xVec);
+                sum = NumOps.Add(sum, NumOps.Multiply(augmented[i, j], x[j]));
             }
 
             if (!NumOps.Equals(augmented[i, i], NumOps.Zero))

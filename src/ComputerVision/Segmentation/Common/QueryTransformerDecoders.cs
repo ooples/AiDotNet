@@ -880,7 +880,8 @@ internal static class Mask2FormerTransformerDecoder
             var perHead = engine.Reshape(
                 engine.TensorBroadcastTo(engine.Reshape(blocked, new[] { b, 1, n, m }), new[] { b, heads, n, m }),
                 new[] { b * heads, n, m });
-            scores = engine.TensorWhere(perHead, Tensor<T>.CreateDefault(new[] { b * heads, n, m }, ops.FromDouble(BlockedScore)), scores);
+            var blockedFill = StaticTensorCache<T>.GetBlockedFill(b * heads, n, m, ops.FromDouble(BlockedScore));
+            scores = engine.TensorWhere(perHead, blockedFill, scores);
         }
 
         var weights = engine.TensorSoftmax(scores, 2);
@@ -899,6 +900,11 @@ internal static class Mask2FormerTransformerDecoder
     {
         internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int D, int H, int W), Tensor<T>> SinePos = new();
         internal static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>> Identity = new();
+
+        internal static Tensor<T> GetBlockedFill(int bh, int n, int m, T value)
+        {
+            return Tensor<T>.CreateDefault(new[] { bh, n, m }, value);
+        }
     }
 
     internal static Tensor<T> GetIdentity<T>(IEngine engine, int n)

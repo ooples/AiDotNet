@@ -350,7 +350,22 @@ internal sealed class MusicalSurfaceFeatures
         };
     }
 
-    private double[] GeneralizedAutocorrelation(double[] frame)
+    internal double[] GeneralizedAutocorrelation(double[] frame) =>
+        // The engine's transform takes powers of two, which the paper's 512 samples are.
+        (frame.Length & (frame.Length - 1)) == 0 ? FastAutocorrelation(frame) : DirectAutocorrelation(frame);
+
+    private static double[] FastAutocorrelation(double[] frame)
+    {
+        int n = frame.Length;
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var spectrum = engine.NativeComplexFFT(new Tensor<double>(new[] { n }, new Vector<double>(frame))).ToArray();
+        var compressed = Array.ConvertAll(spectrum, bin => Math.Pow(bin.Real * bin.Real + bin.Imaginary * bin.Imaginary, 0.67 / 2));
+        // The compressed spectrum is real and even, so its inverse transform is real.
+        return engine.NativeComplexIFFTReal(engine.TensorComplex(
+            new Tensor<double>(new[] { n }, new Vector<double>(compressed)), new Tensor<double>(new[] { n }))).ToArray();
+    }
+
+    private double[] DirectAutocorrelation(double[] frame)
     {
         int n = frame.Length;
         var re = new double[n];

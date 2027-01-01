@@ -20,7 +20,7 @@ public class NHiTSModelTests : TimeSeriesModelTestBase
             PoolingKernelSizes = new[] { 4, 1 },
             PoolingModes = new[] { NHiTSPoolingMode.MaxPool, NHiTSPoolingMode.AvgPool },
             InterpolationModes = new[] { NHiTSInterpolationMode.Linear, NHiTSInterpolationMode.Linear },
-            MaxTrainingTimeSeconds = 5
+            Epochs = 25
         });
 
     public override ReferenceExemption? ReferenceExemption => new(

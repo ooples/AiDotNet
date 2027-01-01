@@ -58,6 +58,74 @@ internal sealed class SlaneyLogMelFrontEnd<T>
         engine.STFT(waveforms, _nFft, _hopLength, _window, center: true, out var magnitude, out _);
         int bins = _nFft / 2 + 1;
         int frames = magnitude.Length / (batch * bins);
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            var framesFirstFast = new Tensor<T>(new[] { batch * frames, bins });
+            if (typeof(T) == typeof(float))
+            {
+                var mSpan = ((Tensor<float>)(object)magnitude).Data.Span;
+                var dSpan = ((Tensor<float>)(object)framesFirstFast).Data.Span;
+                int batchStride = bins * frames;
+                for (int b = 0; b < batch; b++)
+                {
+                    int bSrcBase = b * batchStride;
+                    int bDstBase = b * frames * bins;
+                    for (int k = 0; k < bins; k++)
+                    {
+                        int kSrcBase = bSrcBase + k * frames;
+                        for (int f = 0; f < frames; f++)
+                        {
+                            float v = mSpan[kSrcBase + f];
+                            dSpan[bDstBase + f * bins + k] = v * v;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var mSpan = ((Tensor<double>)(object)magnitude).Data.Span;
+                var dSpan = ((Tensor<double>)(object)framesFirstFast).Data.Span;
+                int batchStride = bins * frames;
+                for (int b = 0; b < batch; b++)
+                {
+                    int bSrcBase = b * batchStride;
+                    int bDstBase = b * frames * bins;
+                    for (int k = 0; k < bins; k++)
+                    {
+                        int kSrcBase = bSrcBase + k * frames;
+                        for (int f = 0; f < frames; f++)
+                        {
+                            double v = mSpan[kSrcBase + f];
+                            dSpan[bDstBase + f * bins + k] = v * v;
+                        }
+                    }
+                }
+            }
+
+            var melFast = engine.TensorMatMul(framesFirstFast, _filterbank);
+            double scale = 10.0 / Math.Log(10.0);
+            if (typeof(T) == typeof(float))
+            {
+                float aminF = (float)_amin;
+                var eSpan = ((Tensor<float>)(object)melFast).Data.Span;
+                for (int i = 0; i < eSpan.Length; i++)
+                {
+                    float v = eSpan[i];
+                    eSpan[i] = (float)(Math.Log(v < aminF ? aminF : v) * scale);
+                }
+            }
+            else
+            {
+                var eSpan = ((Tensor<double>)(object)melFast).Data.Span;
+                for (int i = 0; i < eSpan.Length; i++)
+                {
+                    double v = eSpan[i];
+                    eSpan[i] = Math.Log(v < _amin ? _amin : v) * scale;
+                }
+            }
+            return engine.Reshape(melFast, new[] { batch, frames, _numMels });
+        }
+
         var power = engine.TensorMultiply(magnitude, magnitude);
         var framesFirst = engine.Reshape(engine.TensorPermute(engine.Reshape(power, new[] { batch, bins, frames }), new[] { 0, 2, 1 }),
             new[] { batch * frames, bins });

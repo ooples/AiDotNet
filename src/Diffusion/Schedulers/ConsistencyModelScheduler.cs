@@ -44,6 +44,8 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
+    /// <inheritdoc />
+    private protected override bool UsesStandardForwardDiffusion => false;
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
     private readonly Random _random;

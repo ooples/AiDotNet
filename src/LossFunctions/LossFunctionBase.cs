@@ -26,6 +26,37 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     internal virtual long? CountMeanReductionElements(Tensor<T> target, object? reductionLayout)
         => CountMeanReductionElements(target);
 
+    private static readonly int[][] CachedAllAxes =
+    {
+        Array.Empty<int>(),
+        new[] { 0 },
+        new[] { 0, 1 },
+        new[] { 0, 1, 2 },
+        new[] { 0, 1, 2, 3 },
+        new[] { 0, 1, 2, 3, 4 },
+        new[] { 0, 1, 2, 3, 4, 5 },
+        new[] { 0, 1, 2, 3, 4, 5, 6 },
+        new[] { 0, 1, 2, 3, 4, 5, 6, 7 }
+    };
+
+    /// <summary>
+    /// Returns a read-only axis array <c>[0, 1, ..., rank - 1]</c> without allocating for common tensor ranks (0..8).
+    /// </summary>
+    internal static int[] GetAllAxes(int rank)
+    {
+        if ((uint)rank < (uint)CachedAllAxes.Length)
+        {
+            return CachedAllAxes[rank];
+        }
+
+        var axes = new int[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            axes[i] = i;
+        }
+        return axes;
+    }
+
     /// <summary>
     /// Provides operations for the numeric type T.
     /// </summary>

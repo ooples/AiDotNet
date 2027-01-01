@@ -49,6 +49,9 @@ namespace AiDotNet.Diffusion.Schedulers;
 public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerTrainingTarget<T>,
     IImageSequenceLengthAware, IContinuousModelTimesteps
 {
+    /// <inheritdoc />
+    private protected override bool UsesStandardForwardDiffusion => false;
+
     /// <summary>
     /// Sigma values for each timestep (optional noise scaling for stochastic sampling).
     /// </summary>
@@ -341,19 +344,47 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         // dt = t_prev - t_current (negative because we go from t=1 to t=0)
         T dt = NumOps.Subtract(prevT, currentT);
 
-        Vector<T> prevSample;
+        var etaDouble = NumOps.ToDouble(eta);
+        bool addNoise = etaDouble > 0 && noise != null;
+        T noiseScale = addNoise
+            ? NumOps.Multiply(eta, NumOps.FromDouble(Math.Abs(NumOps.ToDouble(dt))))
+            : NumOps.Zero;
 
         if (Config.PredictionType == DiffusionPredictionType.VPrediction)
         {
-            // Rectified flow: model predicts velocity v = noise - x_0
-            // Euler step: x_{t-dt} = x_t + dt * v  (dt is negative, so this denoises)
-            // But since dt = prevT - currentT is negative when going from high to low t,
-            // and v points from data to noise, we want: x_prev = x_t + dt * v
-            // With inverted sigmas the model's velocity is x_0 - noise, the negative of this one.
-            var scaledVelocity = Engine.Multiply(modelOutput, InvertSigmas ? NumOps.Negate(dt) : dt);
-            prevSample = Engine.Add(sample, scaledVelocity);
+            T cModel = InvertSigmas ? NumOps.Negate(dt) : dt;
+            return addNoise
+                ? SchedulerTensorOps.LinearCombine3(sample, NumOps.One, modelOutput, cModel, noise!, noiseScale)
+                : SchedulerTensorOps.LinearCombine2(sample, NumOps.One, modelOutput, cModel);
         }
-        else if (Config.PredictionType == DiffusionPredictionType.Epsilon)
+
+        if (!Config.ClipSample && SchedulerTensorOps.CanUseFusedLinearCombine<T>())
+        {
+            if (Config.PredictionType == DiffusionPredictionType.Epsilon)
+            {
+                T oneMinusT = NumOps.Subtract(NumOps.One, currentT);
+                T oneMinusTprev = NumOps.Subtract(NumOps.One, prevT);
+                T scale = NumOps.GreaterThan(oneMinusT, NumOps.Zero)
+                    ? NumOps.Divide(oneMinusTprev, oneMinusT)
+                    : oneMinusTprev;
+                T cModel = NumOps.Subtract(prevT, NumOps.Multiply(scale, currentT));
+                return addNoise
+                    ? SchedulerTensorOps.LinearCombine3(sample, scale, modelOutput, cModel, noise!, noiseScale)
+                    : SchedulerTensorOps.LinearCombine2(sample, scale, modelOutput, cModel);
+            }
+            else if (NumOps.GreaterThan(currentT, NumOps.FromDouble(1e-6)))
+            {
+                T cSample = NumOps.Divide(prevT, currentT);
+                T cModel = NumOps.Subtract(NumOps.One, cSample);
+                return addNoise
+                    ? SchedulerTensorOps.LinearCombine3(sample, cSample, modelOutput, cModel, noise!, noiseScale)
+                    : SchedulerTensorOps.LinearCombine2(sample, cSample, modelOutput, cModel);
+            }
+        }
+
+        Vector<T> prevSample;
+
+        if (Config.PredictionType == DiffusionPredictionType.Epsilon)
         {
             // If predicting noise, invert x_t = (1 - t) * x_0 + t * noise: x_0 = (x_t - t * noise) / (1 - t).
             // At t = 1 the sample is pure noise and carries no x_0 information, so x_t - t * noise is kept.
@@ -367,9 +398,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             // Compute velocity from predicted original: v = (noise - x_0) ≈ (x_t - x_0) / t
             // Euler step: x_prev = (1 - t_prev) * x_0 + t_prev * noise
             var oneMinusTprev = NumOps.Subtract(NumOps.One, prevT);
-            var signalPart = Engine.Multiply(predictedOriginal, oneMinusTprev);
-            var noisePart = Engine.Multiply(modelOutput, prevT);
-            prevSample = Engine.Add(signalPart, noisePart);
+            prevSample = SchedulerTensorOps.LinearCombine2(predictedOriginal, oneMinusTprev, modelOutput, prevT);
         }
         else // DiffusionPredictionType.Sample
         {
@@ -386,9 +415,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
                 var estimatedNoise = Engine.Divide(noiseComponent, currentT);
 
                 var oneMinusTprev = NumOps.Subtract(NumOps.One, prevT);
-                var prevSignal = Engine.Multiply(predictedOriginal, oneMinusTprev);
-                var prevNoise = Engine.Multiply(estimatedNoise, prevT);
-                prevSample = Engine.Add(prevSignal, prevNoise);
+                prevSample = SchedulerTensorOps.LinearCombine2(predictedOriginal, oneMinusTprev, estimatedNoise, prevT);
             }
             else
             {
@@ -398,12 +425,9 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         }
 
         // Optional stochastic noise injection
-        var etaDouble = NumOps.ToDouble(eta);
-        if (etaDouble > 0 && noise != null)
+        if (addNoise)
         {
-            var noiseScale = NumOps.Multiply(eta, NumOps.FromDouble(Math.Abs(NumOps.ToDouble(NumOps.Subtract(prevT, currentT)))));
-            var stochasticNoise = Engine.Multiply(noise, noiseScale);
-            prevSample = Engine.Add(prevSample, stochasticNoise);
+            prevSample = SchedulerTensorOps.LinearCombine2(prevSample, NumOps.One, noise!, noiseScale);
         }
 
         return prevSample;
@@ -437,9 +461,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         T t = GetContinuousTime(timestep);
         T oneMinusT = NumOps.Subtract(NumOps.One, t);
 
-        var signalPart = Engine.Multiply(originalSample, oneMinusT);
-        var noisePart = Engine.Multiply(noise, t);
-        return Engine.Add(signalPart, noisePart);
+        return SchedulerTensorOps.LinearCombine2(originalSample, oneMinusT, noise, t);
     }
 
     /// <inheritdoc />
@@ -466,9 +488,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
 
         T t = NumOps.FromDouble(_scheduleTimes![index]);
-        var signalPart = Engine.Multiply(originalSample, NumOps.Subtract(NumOps.One, t));
-        var noisePart = Engine.Multiply(noise, t);
-        return Engine.Add(signalPart, noisePart);
+        return SchedulerTensorOps.LinearCombine2(originalSample, NumOps.Subtract(NumOps.One, t), noise, t);
     }
 
     public Vector<T> GetTrainingTarget(Vector<T> originalSample, Vector<T> noise, int timestep)

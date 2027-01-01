@@ -32,7 +32,7 @@ public class HTSATPaperTests
         0.6809358960042202, 0.4633928670676835, 0.9016511716499105, 0.28262185121533984, 0.6581248928235862, 0.9801575856677931, 0.48828374968454535,
     };
 
-    private static HTSAT<double> Create(params (string Option, object Value)[] changes)
+    internal static HTSAT<double> Create(params (string Option, object Value)[] changes)
     {
         var options = BandSplitRNNReference.Changed(new HTSATOptions
         {
@@ -51,6 +51,17 @@ public class HTSATPaperTests
                 for (int k = 0; k < 16; k++)
                     x[b, t, k] = (1.5 * Math.Sin((0.07 * t * (b + 1)) + (0.41 * k)) * Math.Cos(0.013 * k * t)) + (0.1 * k);
         return x;
+    }
+
+    /// <summary>The mask of the shifted windows is kept between predictions and must still be that mask the second time.</summary>
+    [Fact]
+    public void Predict_AgainGivesTheSameAnswer()
+    {
+        using var model = Create(("Seed", 4));
+        var clips = Clips();
+        var first = model.Predict(clips).ToArray();
+        Assert.Equal(first, model.Predict(clips).ToArray());
+        Assert.Equal(first, model.Predict(clips).ToArray());
     }
 
     private static Tensor<double> Labels(int batch = 2) => new(new[] { 1.0, 0, 1, 0, 1, 0 }.Take(3 * batch).ToArray(), new[] { batch, 3 });

@@ -31,6 +31,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
     [PipelineStage(PipelineStage.Retrieval)]
     public class TFIDFRetriever<T> : RetrieverBase<T>
     {
+        private static readonly char[] TokenSeparators = { ' ', '\t', '\n', '\r', ',', '.', '!', '?' };
         private readonly IDocumentStore<T> _documentStore;
         private readonly object _cacheLock = new object();
 
@@ -74,37 +75,62 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
         /// Σ over query terms (per occurrence) of tf · idf, with tf = count / max count in the document and
         /// idf = ln(N / df) (Salton and Buckley 1988), for every indexed document.
         /// </summary>
+        [AiDotNet.Attributes.ScalarKernel("Sparse TF-IDF scoring in double precision with conversion to T")]
         internal static T[] ScoreDocuments(List<string> queryTerms, TermIndex index)
         {
             int documents = index.TermCounts.Count;
-            var vocabulary = queryTerms.Distinct().Where(index.DocumentFrequency.ContainsKey).ToList();
-            int terms = vocabulary.Count;
             if (documents == 0)
                 return Array.Empty<T>();
+
+            var termIndex = new Dictionary<string, int>(queryTerms.Count, StringComparer.Ordinal);
+            var vocabulary = new List<string>(queryTerms.Count);
+            var queryCounts = new List<int>(queryTerms.Count);
+            for (int i = 0; i < queryTerms.Count; i++)
+            {
+                var term = queryTerms[i];
+                if (!index.DocumentFrequency.ContainsKey(term))
+                    continue;
+
+                if (termIndex.TryGetValue(term, out var idx))
+                {
+                    queryCounts[idx]++;
+                }
+                else
+                {
+                    termIndex[term] = vocabulary.Count;
+                    vocabulary.Add(term);
+                    queryCounts.Add(1);
+                }
+            }
+
+            int terms = vocabulary.Count;
             if (terms == 0)
                 return new T[documents];
 
-            // The postings of the query terms: memory is linear in the matching (document, term) pairs, never
-            // documents x terms. Each document is probed from the smaller side, its own terms or the query terms.
-            var termIndex = new Dictionary<string, int>(terms);
+            double logN = Math.Log(documents);
+            var termWeights = new double[terms];
             for (int t = 0; t < terms; t++)
-                termIndex[vocabulary[t]] = t;
+            {
+                int df = index.DocumentFrequency[vocabulary[t]];
+                termWeights[t] = (logN - Math.Log(df)) * queryCounts[t];
+            }
 
-            var postingDocuments = new List<int>();
-            var postingTerms = new List<int>();
-            var postingCounts = new List<int>();
+            var scores = new T[documents];
             for (int d = 0; d < documents; d++)
             {
                 var termCounts = index.TermCounts[d];
+                if (termCounts.Count == 0)
+                    continue;
+
+                double invMaxCount = 1.0 / Math.Max(index.MaxTermCount[d], 1);
+                double docScore = 0.0;
                 if (termCounts.Count < terms)
                 {
                     foreach (var entry in termCounts)
                     {
                         if (termIndex.TryGetValue(entry.Key, out var t))
                         {
-                            postingDocuments.Add(d);
-                            postingTerms.Add(t);
-                            postingCounts.Add(entry.Value);
+                            docScore += entry.Value * invMaxCount * termWeights[t];
                         }
                     }
                 }
@@ -114,41 +140,18 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
                     {
                         if (termCounts.TryGetValue(vocabulary[t], out var count))
                         {
-                            postingDocuments.Add(d);
-                            postingTerms.Add(t);
-                            postingCounts.Add(count);
+                            docScore += count * invMaxCount * termWeights[t];
                         }
                     }
                 }
+
+                if (docScore != 0.0)
+                {
+                    scores[d] = NumOps.FromDouble(docScore);
+                }
             }
 
-            int postings = postingCounts.Count;
-            if (postings == 0)
-                return new T[documents];
-
-            // The counts and the ratio N / df are formed in double: in Half, N = 70,000 or a count above 65,504
-            // overflows to +inf before the ratio. idf = ln N - ln df, tf = count / max count and their weighted
-            // sum per document are bounded, and only the finished scores are converted to T.
-            var queryCounts = new int[terms];
-            foreach (var term in queryTerms)
-            {
-                if (termIndex.TryGetValue(term, out var t))
-                    queryCounts[t]++;
-            }
-
-            var df = new Tensor<int>(vocabulary.Select(term => index.DocumentFrequency[term]).ToArray(), [terms]).Cast<double>();
-            var idf = Engine.ScalarMinusTensor(Math.Log(documents), Engine.TensorLog(df));
-            var termWeights = Engine.TensorMultiply(idf, new Tensor<int>(queryCounts, [terms]).Cast<double>());
-
-            var postingDocumentIndex = new Tensor<int>(postingDocuments.ToArray(), [postings]);
-            var maxCounts = Engine.TensorIndexSelect(
-                new Tensor<int>(index.MaxTermCount.Select(m => Math.Max(m, 1)).ToArray(), [documents]).Cast<double>(),
-                postingDocumentIndex, 0);
-            var tf = Engine.TensorDivide(new Tensor<int>(postingCounts.ToArray(), [postings]).Cast<double>(), maxCounts);
-            var contributions = Engine.TensorMultiply(
-                tf, Engine.TensorIndexSelect(termWeights, new Tensor<int>(postingTerms.ToArray(), [postings]), 0));
-
-            return Engine.ScatterAdd(contributions, postingDocumentIndex, 0, documents).Cast<T>().ToArray();
+            return scores;
         }
 
         internal static List<string> Tokenize(string text)
@@ -156,9 +159,8 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Retrievers
             if (string.IsNullOrWhiteSpace(text))
                 return new List<string>();
 
-            return text.ToLowerInvariant()
-                .Split(new[] { ' ', '\t', '\n', '\r', ',', '.', '!', '?' }, StringSplitOptions.RemoveEmptyEntries)
-                .ToList();
+            var parts = text.ToLowerInvariant().Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries);
+            return new List<string>(parts);
         }
 
         private TermIndex GetOrBuildIndex(List<Document<T>> documents)

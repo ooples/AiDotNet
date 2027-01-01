@@ -145,6 +145,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
         double[]? flatRows = (typeof(T) == typeof(double) || typeof(T) == typeof(float)) ? FlattenMatrix(x) : null;
         double invClassesMinus1 = classes > 1 ? -1.0 / (classes - 1) : 0.0;
         double sammeRScale = classes > 0 ? -Options.LearningRate * (classes - 1.0) / classes : 0.0;
+        var (stumpColumns, stumpSortedOrders) = DecisionTreeClassifier<T>.PrepareWeightedStumpData(x);
 
         for (int m = 0; m < Options.NEstimators; m++)
         {
@@ -158,7 +159,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
                 MaxDepth = treeDepth,
                 Seed = _random.Next()
             });
-            stump.TrainWeightedStump(x, ClassLabels, classIndex, sampleWeights, treeDepth);
+            stump.TrainWeightedStump(stumpColumns, stumpSortedOrders, ClassLabels, classIndex, sampleWeights, treeDepth);
 
             var flat = flatRows is not null ? stump.Flatten() : null;
             double[,]? probabilities = null;

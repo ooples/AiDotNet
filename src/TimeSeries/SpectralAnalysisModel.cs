@@ -119,8 +119,14 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         if (input == null) throw new ArgumentNullException(nameof(input));
 
         // Each row's time, counted from the first training observation (its time index when training had one).
-        return ArimaEstimation.ToVector<T>(
-            Positions(ArimaEstimation.FirstColumn(input), input.Rows).Select(t => HarmonicAt(t)).ToArray());
+        int[] positions = Positions(ArimaEstimation.FirstColumn(input), input.Rows);
+        var values = new double[positions.Length];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            values[i] = HarmonicAt(positions[i]);
+        }
+
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
@@ -134,10 +140,26 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     private int[] Positions(double[] column, int rows)
     {
         bool known = _timeAxis.Length == 4 && _timeAxis[0] != 0.0;
-        bool placeholder = column.Length > 1 && column.All(v => v == column[0]);
+        bool placeholder = false;
+        if (column.Length > 1)
+        {
+            placeholder = true;
+            double first = column[0];
+            for (int i = 1; i < column.Length; i++)
+            {
+                if (column[i] != first)
+                {
+                    placeholder = false;
+                    break;
+                }
+            }
+        }
+
         if (!known || column.Length != rows || placeholder)
         {
-            return Enumerable.Range(0, rows).ToArray();
+            var seq = new int[rows];
+            for (int i = 0; i < rows; i++) seq[i] = i;
+            return seq;
         }
 
         return ArimaEstimation.ResolvePositions(column, rows, true, _timeAxis[1], _timeAxis[2], (int)_timeAxis[3]);

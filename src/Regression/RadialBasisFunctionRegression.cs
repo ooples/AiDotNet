@@ -1,6 +1,11 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Regression;
 
@@ -238,9 +243,40 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// which iteratively assigns points to the nearest center and then updates the centers based on these assignments.
     /// </para>
     /// </remarks>
+    private static bool CanUseDirectHostPath()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
+    private static void CopyMatrixToDouble(Matrix<T> src, double[] dst)
+    {
+        ReadOnlySpan<T> span = src.AsSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref dst[0]),
+                ref Unsafe.As<double, byte>(ref s),
+                (uint)(dst.Length * sizeof(double)));
+        }
+        else
+        {
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < dst.Length; i++)
+            {
+                dst[i] = Unsafe.Add(ref s, i);
+            }
+        }
+    }
+
     private Matrix<T> SelectCenters(Matrix<T> x)
     {
         int numCenters = Math.Min(_options.NumberOfCenters, x.Rows);
+        if (CanUseDirectHostPath() && numCenters > 0 && x.Columns > 0)
+        {
+            return SelectCentersDirect(x, numCenters);
+        }
 
         // Deterministic k-means++ farthest-point seeding: centers are a pure
         // function of X (no RNG). This is essential for invariants like
@@ -378,6 +414,221 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// representation of your data that captures non-linear relationships.
     /// </para>
     /// </remarks>
+    private Matrix<T> SelectCentersDirect(Matrix<T> x, int numCenters)
+    {
+        int n = x.Rows;
+        int d = x.Columns;
+        var xData = new double[n * d];
+        CopyMatrixToDouble(x, xData);
+
+        var centers = new double[numCenters * d];
+        Array.Copy(xData, 0, centers, 0, d);
+
+        if (numCenters > 1)
+        {
+            var minDistSq = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                double sum = 0.0;
+                int rowOff = i * d;
+                for (int j = 0; j < d; j++)
+                {
+                    double diff = xData[rowOff + j] - centers[j];
+                    sum += diff * diff;
+                }
+                minDistSq[i] = sum;
+            }
+
+            for (int c = 1; c < numCenters; c++)
+            {
+                int farthest = 0;
+                double maxDist = minDistSq[0];
+                for (int i = 1; i < n; i++)
+                {
+                    if (minDistSq[i] > maxDist)
+                    {
+                        maxDist = minDistSq[i];
+                        farthest = i;
+                    }
+                }
+
+                int cOff = c * d;
+                Array.Copy(xData, farthest * d, centers, cOff, d);
+
+                for (int i = 0; i < n; i++)
+                {
+                    double sum = 0.0;
+                    int rowOff = i * d;
+                    for (int j = 0; j < d; j++)
+                    {
+                        double diff = xData[rowOff + j] - centers[cOff + j];
+                        sum += diff * diff;
+                    }
+                    if (sum < minDistSq[i])
+                    {
+                        minDistSq[i] = sum;
+                    }
+                }
+            }
+        }
+
+        const int maxIterations = 100;
+        var assignments = new int[n];
+        var sums = new double[numCenters * d];
+        var counts = new int[numCenters];
+        var means = new double[numCenters * d];
+
+        for (int iteration = 0; iteration < maxIterations; iteration++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            bool changed = false;
+
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * d;
+                int bestC = 0;
+                double bestDistSq = double.PositiveInfinity;
+                for (int c = 0; c < numCenters; c++)
+                {
+                    int cOff = c * d;
+                    double sum = 0.0;
+                    for (int j = 0; j < d; j++)
+                    {
+                        double diff = xData[rowOff + j] - centers[cOff + j];
+                        sum += diff * diff;
+                    }
+                    if (sum < bestDistSq)
+                    {
+                        bestDistSq = sum;
+                        bestC = c;
+                    }
+                }
+
+                if (assignments[i] != bestC)
+                {
+                    assignments[i] = bestC;
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+            {
+                break;
+            }
+
+            Array.Clear(sums, 0, sums.Length);
+            Array.Clear(counts, 0, counts.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int c = assignments[i];
+                counts[c]++;
+                int rowOff = i * d;
+                int cOff = c * d;
+                for (int j = 0; j < d; j++)
+                {
+                    sums[cOff + j] += xData[rowOff + j];
+                }
+            }
+
+            for (int c = 0; c < numCenters; c++)
+            {
+                int cnt = counts[c];
+                int cOff = c * d;
+                if (cnt > 0)
+                {
+                    double inv = 1.0 / cnt;
+                    for (int j = 0; j < d; j++)
+                    {
+                        means[cOff + j] = sums[cOff + j] * inv;
+                    }
+                }
+                else
+                {
+                    Array.Clear(means, cOff, d);
+                }
+            }
+
+            Array.Copy(means, centers, means.Length);
+
+            for (int c = 0; c < numCenters; c++)
+            {
+                if (counts[c] > 0)
+                {
+                    continue;
+                }
+
+                int farthest = 0;
+                bool hasRef = false;
+                for (int r = 0; r < numCenters; r++)
+                {
+                    if (r != c && counts[r] > 0)
+                    {
+                        hasRef = true;
+                        break;
+                    }
+                }
+
+                if (hasRef)
+                {
+                    double bestMinDistSq = -1.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int rowOff = i * d;
+                        double minToRef = double.PositiveInfinity;
+                        for (int r = 0; r < numCenters; r++)
+                        {
+                            if (r == c || counts[r] == 0)
+                            {
+                                continue;
+                            }
+
+                            int rOff = r * d;
+                            double sum = 0.0;
+                            for (int j = 0; j < d; j++)
+                            {
+                                double diff = xData[rowOff + j] - means[rOff + j];
+                                sum += diff * diff;
+                            }
+                            if (sum < minToRef)
+                            {
+                                minToRef = sum;
+                            }
+                        }
+
+                        if (minToRef > bestMinDistSq)
+                        {
+                            bestMinDistSq = minToRef;
+                            farthest = i;
+                        }
+                    }
+                }
+
+                Array.Copy(xData, farthest * d, centers, c * d, d);
+            }
+        }
+
+        var result = new Matrix<T>(numCenters, d);
+        Span<T> dstSpan = result.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref dst),
+                ref Unsafe.As<double, byte>(ref centers[0]),
+                (uint)(centers.Length * sizeof(double)));
+        }
+        else
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int i = 0; i < centers.Length; i++)
+            {
+                Unsafe.Add(ref dst, i) = (float)centers[i];
+            }
+        }
+
+        return result;
+    }
+
     private Matrix<T> ComputeRBFFeatures(Matrix<T> x)
     {
         // Features per row: [1 (bias), x1, ..., xp (linear), rbf1, ..., rbfK]
@@ -385,6 +636,11 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
         if (x.Rows == 0)
         {
             return new Matrix<T>(0, _centers.Rows + 1 + p);
+        }
+
+        if (CanUseDirectHostPath())
+        {
+            return ComputeRBFFeaturesDirect(x);
         }
 
         var bias = Engine.TensorOnesLike(new Tensor<T>(new[] { x.Rows, 1 }));
@@ -412,9 +668,142 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// is always 1, which serves as a bias term (intercept) in the model.
     /// </para>
     /// </remarks>
+    private Matrix<T> ComputeRBFFeaturesDirect(Matrix<T> x)
+    {
+        int n = x.Rows;
+        int p = x.Columns;
+        int k = _centers.Rows;
+        int outCols = 1 + p + k;
+        double negGamma = -_options.Gamma;
+
+        var result = new Matrix<T>(n, outCols);
+        ReadOnlySpan<T> xSpan = x.AsSpan();
+        ReadOnlySpan<T> cSpan = _centers.AsSpan();
+        Span<T> rSpan = result.AsWritableSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+            ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cSpan));
+            ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rSpan));
+
+            for (int i = 0; i < n; i++)
+            {
+                int xOff = i * p;
+                int rOff = i * outCols;
+                Unsafe.Add(ref rRef, rOff) = 1.0;
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, rOff + 1 + j) = Unsafe.Add(ref xRef, xOff + j);
+                }
+
+                for (int c = 0; c < k; c++)
+                {
+                    int cOff = c * p;
+                    double distSq = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, xOff + j) - Unsafe.Add(ref cRef, cOff + j);
+                        distSq += diff * diff;
+                    }
+                    Unsafe.Add(ref rRef, rOff + 1 + p + c) = Math.Exp(negGamma * distSq);
+                }
+            }
+        }
+        else
+        {
+            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+            ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cSpan));
+            ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rSpan));
+
+            for (int i = 0; i < n; i++)
+            {
+                int xOff = i * p;
+                int rOff = i * outCols;
+                Unsafe.Add(ref rRef, rOff) = 1f;
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, rOff + 1 + j) = Unsafe.Add(ref xRef, xOff + j);
+                }
+
+                for (int c = 0; c < k; c++)
+                {
+                    int cOff = c * p;
+                    double distSq = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, xOff + j) - Unsafe.Add(ref cRef, cOff + j);
+                        distSq += diff * diff;
+                    }
+                    Unsafe.Add(ref rRef, rOff + 1 + p + c) = (float)Math.Exp(negGamma * distSq);
+                }
+            }
+        }
+
+        return result;
+    }
+
     private Vector<T> ComputeRBFFeaturesSingle(Vector<T> x)
     {
         // Features: [1 (bias), x1, x2, ..., xp (linear), rbf1, rbf2, ..., rbfK]
+        if (CanUseDirectHostPath())
+        {
+            int p = x.Length;
+            int k = _centers.Rows;
+            double negGamma = -_options.Gamma;
+            var result = new Vector<T>(1 + p + k);
+            ReadOnlySpan<T> xSpan = x.AsSpan();
+            ReadOnlySpan<T> cSpan = _centers.AsSpan();
+            Span<T> rSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSpan));
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cSpan));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rSpan));
+                rRef = 1.0;
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, 1 + j) = Unsafe.Add(ref xRef, j);
+                }
+                for (int c = 0; c < k; c++)
+                {
+                    int cOff = c * p;
+                    double distSq = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, j) - Unsafe.Add(ref cRef, cOff + j);
+                        distSq += diff * diff;
+                    }
+                    Unsafe.Add(ref rRef, 1 + p + c) = Math.Exp(negGamma * distSq);
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSpan));
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cSpan));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rSpan));
+                rRef = 1f;
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, 1 + j) = Unsafe.Add(ref xRef, j);
+                }
+                for (int c = 0; c < k; c++)
+                {
+                    int cOff = c * p;
+                    double distSq = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = Unsafe.Add(ref xRef, j) - Unsafe.Add(ref cRef, cOff + j);
+                        distSq += diff * diff;
+                    }
+                    Unsafe.Add(ref rRef, 1 + p + c) = (float)Math.Exp(negGamma * distSq);
+                }
+            }
+
+            return result;
+        }
+
         return ComputeRBFFeatures(RegressionEngineOps2.AsRowMatrix(x)).GetRow(0);
     }
 

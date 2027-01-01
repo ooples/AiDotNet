@@ -271,25 +271,42 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         }
 
         var sample = new int[samples];
+        int[]? seenStamp = _bootstrap ? new int[n] : null;
+        int[]? uniqueBuf = _bootstrap ? new int[samples] : null;
         for (int t = 0; t < roots.Length; t++)
         {
             BuildCancellation.ThrowIfRequested();
-            // The first steps of a Fisher-Yates shuffle draw the sample without replacement
-            for (int i = 0; i < samples; i++)
+            if (_bootstrap)
             {
-                if (_bootstrap)
+                int stamp = t + 1;
+                int uniqueCount = 0;
+                for (int i = 0; i < samples; i++)
                 {
-                    sample[i] = random.Next(n);
-                    continue;
+                    int idx = random.Next(n);
+                    if (seenStamp![idx] != stamp)
+                    {
+                        seenStamp[idx] = stamp;
+                        uniqueBuf![uniqueCount++] = idx;
+                    }
                 }
 
-                int j = random.Next(i, n);
-                (rows[i], rows[j]) = (rows[j], rows[i]);
-                sample[i] = rows[i];
+                // scikit-learn turns a bootstrap sample into row weights, so a row drawn twice counts once in a tree's nodes
+                var uniqueRows = new int[uniqueCount];
+                Array.Copy(uniqueBuf!, uniqueRows, uniqueCount);
+                roots[t] = builder.AddTree(uniqueRows);
             }
+            else
+            {
+                // The first steps of a Fisher-Yates shuffle draw the sample without replacement
+                for (int i = 0; i < samples; i++)
+                {
+                    int j = random.Next(i, n);
+                    (rows[i], rows[j]) = (rows[j], rows[i]);
+                    sample[i] = rows[i];
+                }
 
-            // scikit-learn turns a bootstrap sample into row weights, so a row drawn twice counts once in a tree's nodes
-            roots[t] = builder.AddTree(_bootstrap ? sample.Distinct().ToArray() : sample);
+                roots[t] = builder.AddTree(sample);
+            }
         }
 
         _treeRoots = roots;

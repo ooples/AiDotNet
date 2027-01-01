@@ -261,6 +261,34 @@ public class ImageTensor<T>
     }
 
     /// <summary>
+    /// Creates a new ImageTensor with the same shape and metadata, without copying the first image's pixels.
+    /// When <see cref="BatchSize"/> is greater than 1, batch items 1..BatchSize-1 are preserved.
+    /// </summary>
+    internal ImageTensor<T> CreateEmptyLike()
+    {
+        var tensor = new Tensor<T>((int[])_data._shape.Clone());
+        if (BatchSize > 1)
+        {
+            int singleImageLength = Channels * Height * Width;
+            var src = _data.Contiguous().AsSpan();
+            var dst = tensor.AsWritableSpan();
+            if (src.Length > singleImageLength)
+            {
+                src.Slice(singleImageLength).CopyTo(dst.Slice(singleImageLength));
+            }
+        }
+
+        return new ImageTensor<T>(tensor, ChannelOrder, ColorSpace)
+        {
+            IsNormalized = IsNormalized,
+            NormalizationMean = NormalizationMean is not null ? (T[])NormalizationMean.Clone() : null,
+            NormalizationStd = NormalizationStd is not null ? (T[])NormalizationStd.Clone() : null,
+            OriginalRange = OriginalRange,
+            Metadata = Metadata is not null ? new Dictionary<string, object>(Metadata) : null
+        };
+    }
+
+    /// <summary>
     /// Creates a deep copy of this image tensor.
     /// </summary>
     /// <returns>A new ImageTensor with copied data.</returns>
@@ -397,14 +425,35 @@ public class ImageTensor<T>
             OriginalRange = OriginalRange
         };
 
-        for (int dy = 0; dy < height; dy++)
+        var src = _data.Contiguous().AsSpan();
+        var dst = result._data.AsWritableSpan();
+        int channels = Channels;
+
+        if (ChannelOrder == ChannelOrder.CHW || ChannelOrder == ChannelOrder.BCHW)
         {
-            for (int dx = 0; dx < width; dx++)
+            int srcPlaneStride = Height * Width;
+            int dstPlaneStride = height * width;
+            for (int c = 0; c < channels; c++)
             {
-                for (int c = 0; c < Channels; c++)
+                int srcChannelOffset = c * srcPlaneStride + x;
+                int dstChannelOffset = c * dstPlaneStride;
+                for (int dy = 0; dy < height; dy++)
                 {
-                    result.SetPixel(dy, dx, c, GetPixel(y + dy, x + dx, c));
+                    src.Slice(srcChannelOffset + (y + dy) * Width, width)
+                        .CopyTo(dst.Slice(dstChannelOffset + dy * width, width));
                 }
+            }
+        }
+        else
+        {
+            int srcRowStride = Width * channels;
+            int dstRowStride = width * channels;
+            int copyLength = width * channels;
+            int xOffset = x * channels;
+            for (int dy = 0; dy < height; dy++)
+            {
+                src.Slice((y + dy) * srcRowStride + xOffset, copyLength)
+                    .CopyTo(dst.Slice(dy * dstRowStride, copyLength));
             }
         }
 

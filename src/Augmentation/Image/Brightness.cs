@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Augmentation.Image;
 
 /// <summary>
@@ -94,21 +97,48 @@ public class Brightness<T> : AugmentationBase<T, ImageTensor<T>>
         // Sample a random factor
         double factor = context.GetRandomDouble(MinFactor, MaxFactor);
 
-        var result = data.Clone();
-        int height = result.Height;
-        int width = result.Width;
-        int channels = result.Channels;
+        var result = data.CreateEmptyLike();
+        int count = result.Channels * result.Height * result.Width;
 
         // Apply brightness adjustment: new_pixel = pixel * factor
         // Clamp to valid range based on whether image is normalized
-        double minValue = data.IsNormalized ? 0.0 : 0.0;
+        double minValue = 0.0;
         double maxValue = data.IsNormalized ? 1.0 : 255.0;
 
-        var engine = Engine;
-        var adjusted = engine.TensorClamp(
-            engine.TensorMultiplyScalar(data.ToPlanarTensor(), NumOps.FromDouble(factor)),
-            NumOps.FromDouble(minValue), NumOps.FromDouble(maxValue));
-        result.SetFromPlanarTensor(adjusted);
+        var src = data.Data.Contiguous().AsSpan();
+        var dst = result.Data.AsWritableSpan();
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+            float f = (float)factor;
+            float minF = (float)minValue;
+            float maxF = (float)maxValue;
+            for (int i = 0; i < count; i++)
+            {
+                float v = Unsafe.Add(ref s, i) * f;
+                Unsafe.Add(ref d, i) = v < minF ? minF : (v > maxF ? maxF : v);
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+            for (int i = 0; i < count; i++)
+            {
+                double v = Unsafe.Add(ref s, i) * factor;
+                Unsafe.Add(ref d, i) = v < minValue ? minValue : (v > maxValue ? maxValue : v);
+            }
+        }
+        else
+        {
+            var engine = Engine;
+            var adjusted = engine.TensorClamp(
+                engine.TensorMultiplyScalar(data.ToPlanarTensor(), NumOps.FromDouble(factor)),
+                NumOps.FromDouble(minValue), NumOps.FromDouble(maxValue));
+            result.SetFromPlanarTensor(adjusted);
+        }
 
         return result;
     }

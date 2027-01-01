@@ -682,8 +682,8 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
 
         // Compute base layer output with dequantized weights
         // We manually compute the dense layer forward pass to use our dequantized weights
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
+        int inputSize = _dequantizedWeights.Columns;
+        int batchSize = input.Length / inputSize; // every row of a batch, and every step of a sequence
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
         // View input as [batchSize, inputSize] and compute: input * weights^T
@@ -699,9 +699,10 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> baseOutput = biasRows is null ? baseOutputMatrix : Engine.TensorAdd(baseOutputMatrix, biasRows);
 
         // Forward through LoRA layer
-        Tensor<T> loraOutput = _loraLayer.Forward(input);
+        Tensor<T> loraOutput = _loraLayer.Forward(AdapterInput(input));
 
         // Sum the outputs
+        if (baseOutput.Rank != loraOutput.Rank) baseOutput = Engine.Reshape(baseOutput, loraOutput._shape);
         Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
 
         return result;
@@ -782,6 +783,14 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
     public override void ResetState()
     {
         base.ResetState();
+        _dequantizedWeights = null;
+    }
+
+    /// <inheritdoc/>
+    private protected override void OnFrozenBaseRestored()
+    {
+        // The 4-bit copy was made from the weights the layer was constructed with.
+        QuantizeBaseLayerWeights();
         _dequantizedWeights = null;
     }
 }

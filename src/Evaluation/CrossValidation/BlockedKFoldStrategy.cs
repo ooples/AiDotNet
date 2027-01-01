@@ -66,14 +66,22 @@ public class BlockedKFoldStrategy<T> : ICrossValidationStrategy<T>
         if (dataSize < _nFolds)
             throw new ArgumentException($"Cannot have {_nFolds} folds with only {dataSize} samples.", nameof(dataSize));
 
-        var indices = Enumerable.Range(0, dataSize).ToArray();
+        var indices = new int[dataSize];
+        for (int i = 0; i < dataSize; i++)
+        {
+            indices[i] = i;
+        }
 
         if (_shuffle)
         {
             var random = _randomSeed.HasValue
                 ? RandomHelper.CreateSeededRandom(_randomSeed.Value)
                 : RandomHelper.CreateSecureRandom();
-            indices = indices.OrderBy(_ => random.Next()).ToArray();
+            for (int i = dataSize - 1; i > 0; i--)
+            {
+                int j = random.Next(i + 1);
+                (indices[i], indices[j]) = (indices[j], indices[i]);
+            }
         }
 
         int foldSize = dataSize / _nFolds;
@@ -83,27 +91,28 @@ public class BlockedKFoldStrategy<T> : ICrossValidationStrategy<T>
             int valStart = fold * foldSize;
             int valEnd = (fold == _nFolds - 1) ? dataSize : (fold + 1) * foldSize;
 
-            // Define exclusion zone (validation + gap on both sides)
-            int excludeStart = Math.Max(0, valStart - _gapSize);
-            int excludeEnd = Math.Min(dataSize, valEnd + _gapSize);
+            // Define exclusion zone (validation + gap on both sides), using long arithmetic to prevent overflow
+            int excludeStart = (int)Math.Max(0L, (long)valStart - _gapSize);
+            int excludeEnd = (int)Math.Min((long)dataSize, (long)valEnd + _gapSize);
 
-            var trainIndices = new List<int>();
-            var valIndices = new List<int>();
+            int valLen = valEnd - valStart;
+            int trainBeforeLen = excludeStart;
+            int trainAfterLen = dataSize - excludeEnd;
 
-            for (int i = 0; i < dataSize; i++)
+            var valIndices = new int[valLen];
+            Array.Copy(indices, valStart, valIndices, 0, valLen);
+
+            var trainIndices = new int[trainBeforeLen + trainAfterLen];
+            if (trainBeforeLen > 0)
             {
-                if (i >= valStart && i < valEnd)
-                {
-                    valIndices.Add(indices[i]);
-                }
-                else if (i < excludeStart || i >= excludeEnd)
-                {
-                    trainIndices.Add(indices[i]);
-                }
-                // Gap samples (excludeStart <= i < valStart || valEnd <= i < excludeEnd) are excluded
+                Array.Copy(indices, 0, trainIndices, 0, trainBeforeLen);
+            }
+            if (trainAfterLen > 0)
+            {
+                Array.Copy(indices, excludeEnd, trainIndices, trainBeforeLen, trainAfterLen);
             }
 
-            yield return (trainIndices.ToArray(), valIndices.ToArray());
+            yield return (trainIndices, valIndices);
         }
     }
 }

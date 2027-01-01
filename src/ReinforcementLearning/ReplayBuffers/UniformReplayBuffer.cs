@@ -100,21 +100,28 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
         if (!CanSample(batchSize))
             throw new InvalidOperationException($"Cannot sample {batchSize} experiences. Buffer only contains {Count} experiences.");
 
-        return DrawIndices(batchSize).Select(index => _buffer[index]).ToList();
-    }
-
-    private IReadOnlyCollection<int> DrawIndices(int batchSize)
-    {
+        int count = _buffer.Count;
+        var batch = new List<Experience<T, TState, TAction>>(batchSize);
         if (_sampleWithReplacement)
-            return Enumerable.Range(0, batchSize).Select(_ => _random.Next(_buffer.Count)).ToArray();
-
-        var indices = new HashSet<int>();
-        while (indices.Count < batchSize)
         {
-            indices.Add(_random.Next(_buffer.Count));
+            for (int i = 0; i < batchSize; i++)
+                batch.Add(_buffer[_random.Next(count)]);
+            return batch;
         }
 
-        return indices;
+#if NETFRAMEWORK || NETSTANDARD2_0
+        var seen = new HashSet<int>();
+#else
+        var seen = new HashSet<int>(batchSize);
+#endif
+        while (seen.Count < batchSize)
+        {
+            int idx = _random.Next(count);
+            if (seen.Add(idx))
+                batch.Add(_buffer[idx]);
+        }
+
+        return batch;
     }
 
     int IReplayBufferState<T, TState, TAction>.Cursor => _position;
@@ -150,8 +157,36 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
         if (!CanSample(batchSize))
             throw new InvalidOperationException($"Cannot sample {batchSize} experiences. Buffer only contains {Count} experiences.");
 
-        var indices = DrawIndices(batchSize).ToList();
-        return (indices.Select(index => _buffer[index]).ToList(), indices);
+        int count = _buffer.Count;
+        var experiences = new List<Experience<T, TState, TAction>>(batchSize);
+        var indices = new List<int>(batchSize);
+        if (_sampleWithReplacement)
+        {
+            for (int i = 0; i < batchSize; i++)
+            {
+                int idx = _random.Next(count);
+                indices.Add(idx);
+                experiences.Add(_buffer[idx]);
+            }
+            return (experiences, indices);
+        }
+
+#if NETFRAMEWORK || NETSTANDARD2_0
+        var seen = new HashSet<int>();
+#else
+        var seen = new HashSet<int>(batchSize);
+#endif
+        while (seen.Count < batchSize)
+        {
+            int idx = _random.Next(count);
+            if (seen.Add(idx))
+            {
+                indices.Add(idx);
+                experiences.Add(_buffer[idx]);
+            }
+        }
+
+        return (experiences, indices);
     }
 
     /// <summary>
@@ -200,7 +235,8 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
     private List<Experience<T, TState, TAction>> SequenceFromLogical(int logicalStart, int length)
     {
         int count = _buffer.Count;
-        var seq = new List<Experience<T, TState, TAction>>();
+        int maxLen = Math.Min(length, Math.Max(0, count - logicalStart));
+        var seq = new List<Experience<T, TState, TAction>>(maxLen);
         bool wrapped = count >= Capacity;
         for (int l = 0; l < length && logicalStart + l < count; l++)
         {

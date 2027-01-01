@@ -189,24 +189,35 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         // coefficients are nearly collinear (c moves with mu (1 - phi)), which leaves a quasi-Newton search short of
         // the minimum, while mu and phi are nearly independent. It is restarted from its own end until a restart
         // gains nothing.
-        var start = AiDotNet.TimeSeries.ArimaEstimation.FitArma(
-            w, Enumerable.Range(1, _p).ToArray(), Enumerable.Range(1, _q).ToArray(), constant: true);
+        var arLags = new int[_p];
+        for (int i = 0; i < _p; i++) arLags[i] = i + 1;
+        var maLags = new int[_q];
+        for (int i = 0; i < _q; i++) maLags[i] = i + 1;
+        var start = AiDotNet.TimeSeries.ArimaEstimation.FitArma(w, arLags, maLags, constant: true);
         var x0 = new double[1 + _p + _q];
-        x0[0] = w.Average();
+        double wSum = 0;
+        for (int i = 0; i < w.Length; i++) wSum += w[i];
+        x0[0] = w.Length > 0 ? wSum / w.Length : 0.0;
         Array.Copy(start.Ar, 0, x0, 1, _p);
         Array.Copy(start.Ma, 0, x0, 1 + _p, _q);
         int count = Math.Max(1, w.Length - _p);
+        // Reusable buffers for the hot BFGS objective: zero per-evaluation array/LINQ allocations.
+        var maBuf = new double[_q];
+        var eBuf = new double[w.Length];
         // The search stays in the invertible region (statsmodels' enforce_invertibility): a non-invertible MA
         // polynomial can attain a lower conditional sum of squares on a short series, but it amplifies every later
         // prediction error geometrically, so scoring a long series would overflow. Both the BFGS search and the
         // Gauss-Newton polish accept a point only through this objective.
         Func<double[], double> objective = x =>
         {
-            double[] ma = x.Skip(1 + _p).ToArray();
-            if (!AiDotNet.TimeSeries.ArimaEstimation.IsInvertibleMa(ma)) return double.PositiveInfinity;
-            double[] e = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), ma);
+            if (_q > 0)
+            {
+                Array.Copy(x, 1 + _p, maBuf, 0, _q);
+                if (!AiDotNet.TimeSeries.ArimaEstimation.IsInvertibleMa(maBuf)) return double.PositiveInfinity;
+            }
+            ResidualsInto(w, ConstantOf(x), x, _p, _q, eBuf);
             double sum = 0;
-            for (int t = _p; t < e.Length; t++) sum += e[t] * e[t];
+            for (int t = _p; t < eBuf.Length; t++) sum += eBuf[t] * eBuf[t];
             return double.IsNaN(sum) || double.IsInfinity(sum) ? double.PositiveInfinity : sum / count;
         };
 
@@ -234,14 +245,18 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         x = GaussNewtonPolish(w, x, objective);
 
         _mean = NumOps.FromDouble(ConstantOf(x));
-        _arCoeffs = new Vector<double>(x.Skip(1).Take(_p).ToArray()).AsTensor().Cast<T>().ToVector();
-        _maCoeffs = new Vector<double>(x.Skip(1 + _p).ToArray()).AsTensor().Cast<T>().ToVector();
+        var arFinal = new double[_p];
+        Array.Copy(x, 1, arFinal, 0, _p);
+        var maFinal = new double[_q];
+        Array.Copy(x, 1 + _p, maFinal, 0, _q);
+        _arCoeffs = new Vector<double>(arFinal).AsTensor().Cast<T>().ToVector();
+        _maCoeffs = new Vector<double>(maFinal).AsTensor().Cast<T>().ToVector();
 
         // The residuals' root mean square over the times with a prediction (t >= p)
-        double[] residuals = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), x.Skip(1 + _p).ToArray());
+        ResidualsInto(w, ConstantOf(x), x, _p, _q, eBuf);
         double sumSquares = 0;
-        for (int t = _p; t < residuals.Length; t++) sumSquares += residuals[t] * residuals[t];
-        double residualStdD = residuals.Length > _p ? Math.Sqrt(sumSquares / (residuals.Length - _p)) : 1.0;
+        for (int t = _p; t < eBuf.Length; t++) sumSquares += eBuf[t] * eBuf[t];
+        double residualStdD = eBuf.Length > _p ? Math.Sqrt(sumSquares / (eBuf.Length - _p)) : 1.0;
         if (residualStdD < 1e-10) residualStdD = 1e-10;
         _residualStd = NumOps.FromDouble(residualStdD);
 
@@ -260,35 +275,43 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         return x[0] * (1 - arSum);
     }
 
-    private double[] ErrorVector(double[] w, double[] x)
-    {
-        double[] e = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), x.Skip(1 + _p).ToArray());
-        return e.Skip(_p).ToArray();
-    }
-
     private double[] GaussNewtonPolish(double[] w, double[] x, Func<double[], double> objective)
     {
         double fx = objective(x);
+        int n = w.Length;
+        int m = Math.Max(0, n - _p);
+        int k = x.Length;
+        var eBase = new double[n];
+        var eUp = new double[n];
+        var eDown = new double[n];
+        var xWork = new double[k];
+        var negative = new double[m];
+        var columns = new double[k][];
+        for (int i = 0; i < k; i++) columns[i] = new double[m];
+
         for (int iteration = 0; iteration < 50; iteration++)
         {
-            double[] r = ErrorVector(w, x);
-            var columns = new double[x.Length][];
-            for (int i = 0; i < x.Length; i++)
+            ResidualsInto(w, ConstantOf(x), x, _p, _q, eBase);
+            Array.Copy(x, xWork, k);
+            for (int i = 0; i < k; i++)
             {
-                double h = 1e-6 * Math.Max(Math.Abs(x[i]), 1e-2);
-                var up = (double[])x.Clone();
-                var down = (double[])x.Clone();
-                up[i] += h;
-                down[i] -= h;
-                double[] ru = ErrorVector(w, up), rd = ErrorVector(w, down);
-                columns[i] = new double[r.Length];
-                for (int t = 0; t < r.Length; t++) columns[i][t] = (ru[t] - rd[t]) / (2 * h);
+                double orig = x[i];
+                double h = 1e-6 * Math.Max(Math.Abs(orig), 1e-2);
+                double invTwoH = 1.0 / (2.0 * h);
+                xWork[i] = orig + h;
+                ResidualsInto(w, ConstantOf(xWork), xWork, _p, _q, eUp);
+                xWork[i] = orig - h;
+                ResidualsInto(w, ConstantOf(xWork), xWork, _p, _q, eDown);
+                xWork[i] = orig;
+
+                var col = columns[i];
+                for (int t = 0; t < m; t++) col[t] = (eUp[_p + t] - eDown[_p + t]) * invTwoH;
             }
 
-            double[] negative = Array.ConvertAll(r, v => -v);
+            for (int t = 0; t < m; t++) negative[t] = -eBase[_p + t];
             double[] step = AiDotNet.TimeSeries.ArimaEstimation.LeastSquares(columns, negative);
-            var next = new double[x.Length];
-            for (int i = 0; i < x.Length; i++) next[i] = x[i] + step[i];
+            var next = new double[k];
+            for (int i = 0; i < k; i++) next[i] = x[i] + step[i];
             double fNext = objective(next);
             if (!(fNext < fx)) break;
             x = next;
@@ -296,6 +319,22 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         }
 
         return x;
+    }
+
+    private static void ResidualsInto(double[] w, double constant, double[] x, int p, int q, double[] e)
+    {
+        int n = w.Length;
+        for (int t = 0; t < p && t < n; t++) e[t] = 0.0;
+        int maOffset = 1 + p;
+        for (int t = p; t < n; t++)
+        {
+            double prediction = constant;
+            for (int i = 0; i < p; i++) prediction += x[1 + i] * w[t - 1 - i];
+            int maxJ = t - p;
+            if (maxJ > q) maxJ = q;
+            for (int j = 0; j < maxJ; j++) prediction += x[maOffset + j] * e[t - 1 - j];
+            e[t] = w[t] - prediction;
+        }
     }
 
     private static double[] Values(Matrix<T> X) => X.GetColumn(0).AsTensor().Cast<double>().ToArray();

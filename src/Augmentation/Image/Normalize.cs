@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Augmentation.Image;
 
 /// <summary>
@@ -110,16 +113,96 @@ public class Normalize<T> : ImageAugmenterBase<T>
     /// </summary>
     protected override ImageTensor<T> ApplyAugmentation(ImageTensor<T> data, AugmentationContext<T> context)
     {
-        var result = data.Clone();
+        var result = data.CreateEmptyLike();
         int height = data.Height;
         int width = data.Width;
         int channels = data.Channels;
+        int planeSize = height * width;
+        int totalElements = channels * planeSize;
+        bool channelsLast = data.ChannelOrder == ChannelOrder.HWC || data.ChannelOrder == ChannelOrder.BHWC;
 
-        // Channel c uses Mean/Std[c % length]: tile the parameters across the channels
-        var engine = Engine;
-        var mean = ChannelParameters(engine, _meanValues, channels);
-        var std = ChannelParameters(engine, _stdValues, channels);
-        result.SetFromPlanarTensor(engine.TensorDivide(engine.TensorSubtract(data.ToPlanarTensor(), mean), std));
+        var src = data.Data.Contiguous().AsSpan();
+        var dst = result.Data.AsWritableSpan();
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+            if (!channelsLast)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    float mean = (float)Mean[c % Mean.Length];
+                    float std = (float)Std[c % Std.Length];
+                    int start = c * planeSize;
+                    int end = start + planeSize;
+                    for (int i = start; i < end; i++)
+                    {
+                        Unsafe.Add(ref d, i) = (Unsafe.Add(ref s, i) - mean) / std;
+                    }
+                }
+            }
+            else
+            {
+                var means = new float[channels];
+                var stds = new float[channels];
+                for (int c = 0; c < channels; c++)
+                {
+                    means[c] = (float)Mean[c % Mean.Length];
+                    stds[c] = (float)Std[c % Std.Length];
+                }
+                for (int i = 0; i < totalElements; i += channels)
+                {
+                    for (int c = 0; c < channels; c++)
+                    {
+                        Unsafe.Add(ref d, i + c) = (Unsafe.Add(ref s, i + c) - means[c]) / stds[c];
+                    }
+                }
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+            if (!channelsLast)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    double mean = Mean[c % Mean.Length];
+                    double std = Std[c % Std.Length];
+                    int start = c * planeSize;
+                    int end = start + planeSize;
+                    for (int i = start; i < end; i++)
+                    {
+                        Unsafe.Add(ref d, i) = (Unsafe.Add(ref s, i) - mean) / std;
+                    }
+                }
+            }
+            else
+            {
+                var means = new double[channels];
+                var stds = new double[channels];
+                for (int c = 0; c < channels; c++)
+                {
+                    means[c] = Mean[c % Mean.Length];
+                    stds[c] = Std[c % Std.Length];
+                }
+                for (int i = 0; i < totalElements; i += channels)
+                {
+                    for (int c = 0; c < channels; c++)
+                    {
+                        Unsafe.Add(ref d, i + c) = (Unsafe.Add(ref s, i + c) - means[c]) / stds[c];
+                    }
+                }
+            }
+        }
+        else
+        {
+            var engine = Engine;
+            var mean = ChannelParameters(engine, _meanValues, channels);
+            var std = ChannelParameters(engine, _stdValues, channels);
+            result.SetFromPlanarTensor(engine.TensorDivide(engine.TensorSubtract(data.ToPlanarTensor(), mean), std));
+        }
 
         // Track normalization state
         result.IsNormalized = true;

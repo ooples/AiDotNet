@@ -1,4 +1,10 @@
 using AiDotNet.ComputerVision.Detection.TextDetection;
+using AiDotNet.ComputerVision.OCR;
+using AiDotNet.ComputerVision.OCR.Recognition;
+using AiDotNet.Helpers;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.ComputerVision;
@@ -142,5 +148,146 @@ public class TextDetectionTargetTests
             One(TextPolygonTarget.FromBox(0, 0, 12, 12, "H")), 12, 12, 12, 12);
         Assert.True(region[5, 5] > 0.95);
         Assert.All(affinity.Cast<double>(), value => Assert.Equal(0.0, value));
+    }
+
+    private static AiModelResult<double, Tensor<double>, Tensor<double>> Train<TSample>(
+        AiDotNet.Interfaces.IFullModel<double, Tensor<double>, Tensor<double>> model, params TSample[] samples)
+    {
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 1, ValidationFraction = 0 })
+            .Build(samples);
+        double loss = Assert.Single(result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>());
+        Assert.True(loss > 0 && !double.IsNaN(loss) && !double.IsInfinity(loss), $"loss {loss}");
+        return result;
+    }
+
+    // A reopened result rebuilds the model from its options, so its weights fit only when those were saved.
+    private static void AssertReopensTheSame(AiModelResult<double, Tensor<double>, Tensor<double>> result, Tensor<double> image,
+        double relative = 0)
+    {
+        var reopened = new AiModelResult<double, Tensor<double>, Tensor<double>>();
+        using (ModelPersistenceGuard.InternalOperation())
+            reopened.Deserialize(result.Serialize());
+        Assert.NotNull(result.Model);
+        Assert.NotNull(reopened.Model);
+        // The weights and running statistics come back bit for bit.
+        Assert.Equal(result.Model.GetParameters().ToArray(), reopened.Model.GetParameters().ToArray());
+        var expected = result.Model.Predict(image).ToArray();
+        var answered = reopened.Model.Predict(image).ToArray();
+        Assert.Equal(expected.Length, answered.Length);
+        double limit = relative * expected.Max(value => Math.Abs(value));
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - answered[i]) <= limit, $"[{i}] {expected[i]:R} against {answered[i]:R} after reopening.");
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(TextDetectionArchitecture.CRAFT)]
+    [InlineData(TextDetectionArchitecture.DBNet)]
+    [InlineData(TextDetectionArchitecture.EAST)]
+    public async Task BuildSamples_TrainsATextDetector_AndReopensTheSame(TextDetectionArchitecture architecture)
+    {
+        await Task.Yield();
+        var options = new TextDetectionOptions<double> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano };
+        using TextDetectorBase<double> model = architecture switch
+        {
+            TextDetectionArchitecture.CRAFT => new CRAFT<double>(options),
+            TextDetectionArchitecture.DBNet => new DBNet<double>(options),
+            _ => new EAST<double>(options),
+        };
+        var image = new Tensor<double>(new[] { 1, 3, 64, 64 });
+        var word = SyntheticTextImages.Draw(image, 0, "HI", 6, 6, 3, 255);
+        IReadOnlyList<TextPolygonTarget> texts = One(TextPolygonTarget.FromBox(word.Left, word.Top, word.Right, word.Bottom, "HI"));
+        IReadOnlyList<TextPolygonTarget> none = Array.Empty<TextPolygonTarget>();
+
+        var result = Train(model, (Image: image, Texts: texts), (Image: new Tensor<double>(new[] { 3, 64, 64 }), Texts: none));
+
+        // CRAFT's two answers differed in the 17th digit (0.0023363489428369754 and ...741). The saved values are compared
+        // exactly above, so that is rounding in the arithmetic, not a value lost in the file.
+        AssertReopensTheSame(result, image, architecture == TextDetectionArchitecture.CRAFT ? 1e-9 : 0);
+    }
+
+    private sealed class ObservedDbNet : DBNet<double>
+    {
+        internal ObservedDbNet() : base(new TextDetectionOptions<double> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano }) { }
+        internal List<int> Batches { get; } = new();
+        protected override List<Tensor<double>> Forward(Tensor<double> input)
+        {
+            if (IsTrainingMode) Batches.Add(input.Shape[0]);
+            return base.Forward(input);
+        }
+    }
+
+    private sealed class ObservedCrnn : CRNN<double>
+    {
+        internal ObservedCrnn() : base(new OCROptions<double>()) { }
+        internal List<(int Batch, int Width)> Batches { get; } = new();
+        protected override Tensor<double> ForwardLogits(Tensor<double> image)
+        {
+            if (IsTrainingMode) Batches.Add((image.Shape[0], image.Shape[3]));
+            return base.ForwardLogits(image);
+        }
+    }
+
+    /// <summary>Pictures of different sizes are resized before they are batched, so they share one training step.</summary>
+    [Fact(Timeout = 600000)]
+    public async Task BuildSamples_TextPicturesOfDifferentSizesShareAStep()
+    {
+        await Task.Yield();
+        IReadOnlyList<TextPolygonTarget> texts = One(TextPolygonTarget.FromBox(6, 6, 40, 30, "HI"));
+        using var detector = new ObservedDbNet();
+        Train(detector, (Image: new Tensor<double>(new[] { 3, 48, 96 }), Texts: texts), (Image: new Tensor<double>(new[] { 3, 64, 64 }), Texts: texts),
+            (Image: new Tensor<double>(new[] { 1, 3, 100, 50 }), Texts: texts));
+        Assert.NotEmpty(detector.Batches);
+        Assert.All(detector.Batches, batch => Assert.Equal(3, batch));
+
+        using var recognizer = new ObservedCrnn();
+        Train(recognizer, (Image: new Tensor<double>(new[] { 3, 32, 100 }), Text: "TILE"), (Image: new Tensor<double>(new[] { 3, 64, 120 }), Text: "HI"),
+            (Image: new Tensor<double>(new[] { 3, 16, 30 }), Text: "A"));
+        Assert.NotEmpty(recognizer.Batches);
+        Assert.All(recognizer.Batches, batch => Assert.Equal((3, 100), batch));
+    }
+
+    /// <summary>The polygons move with the picture: the loss is the one of the model's own step on the original picture.</summary>
+    [Theory(Timeout = 600000)]
+    [InlineData(TextDetectionArchitecture.CRAFT)]
+    [InlineData(TextDetectionArchitecture.DBNet)]
+    [InlineData(TextDetectionArchitecture.EAST)]
+    public async Task BuildSamples_ResizingThePictureKeepsItsPolygonsInPlace(TextDetectionArchitecture architecture)
+    {
+        await Task.Yield();
+        TextDetectorBase<double> Create()
+        {
+            var options = new TextDetectionOptions<double> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano };
+            return architecture switch
+            {
+                TextDetectionArchitecture.CRAFT => new CRAFT<double>(options),
+                TextDetectionArchitecture.DBNet => new DBNet<double>(options),
+                _ => new EAST<double>(options),
+            };
+        }
+
+        var image = new Tensor<double>(new[] { 1, 3, 48, 96 });
+        var word = SyntheticTextImages.Draw(image, 0, "HI", 10, 6, 4, 255);
+        IReadOnlyList<TextPolygonTarget> texts = One(TextPolygonTarget.FromBox(word.Left, word.Top, word.Right, word.Bottom, "HI"));
+        using var direct = Create();
+        direct.TrainTextDetections(image, new TextDetectionTrainingBatch(new[] { texts }));
+        using var built = Create();
+        double loss = Assert.Single(Train(built, (Image: image, Texts: texts)).GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>());
+        double expected = direct.GetLastLoss();
+        Assert.InRange(loss, expected - (1e-6 * Math.Abs(expected)), expected + (1e-6 * Math.Abs(expected)));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task BuildSamples_TrainsATextRecognizer_AndReopensTheSame()
+    {
+        await Task.Yield();
+        using var model = new CRNN<double>(new OCROptions<double>());
+        var image = new Tensor<double>(new[] { 1, 3, 32, 100 });
+        SyntheticTextImages.Draw(image, 0, "TILE", 4, 5, 3, 255);
+
+        var result = Train(model, (Image: image, Text: "TILE"));
+
+        AssertReopensTheSame(result, image);
     }
 }

@@ -379,47 +379,61 @@ public class ProbabilityCalibrator<T>
     internal void FitIsotonicRegression(T[] scores, T[] labels)
     {
         // Pool Adjacent Violators Algorithm (PAVA) - uses double internally for numerical stability
-        var sorted = scores.Zip(labels, (s, l) => (score: s, label: NumOps.ToDouble(l)))
-            .OrderBy(x => NumOps.ToDouble(x.score))
-            .ToList();
-
-        int n = sorted.Count;
-        var y = sorted.Select(x => x.label).ToArray();
-        var weights = Enumerable.Repeat(1.0, n).ToArray();
-
-        // PAVA
-        for (int i = 0; i < n - 1; i++)
+        int n = Math.Min(scores.Length, labels.Length);
+        if (n == 0)
         {
-            if (y[i] > y[i + 1])
+            _isotonicPoints = new List<(T x, T y)>(0);
+            return;
+        }
+
+        var scoreKeys = new double[n];
+        var order = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            scoreKeys[i] = NumOps.ToDouble(scores[i]);
+            order[i] = i;
+        }
+
+        // Stable ascending sort (NaN first, ties in input order)
+        Array.Sort(order, (a, b) =>
+        {
+            int cmp = scoreKeys[a].CompareTo(scoreKeys[b]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        });
+
+        // O(n) stack-based PAVA without inner allocations
+        var blockY = new double[n];
+        var blockW = new int[n];
+        int top = 0;
+
+        for (int i = 0; i < n; i++)
+        {
+            double curY = NumOps.ToDouble(labels[order[i]]);
+            int curW = 1;
+            while (top > 0 && blockY[top - 1] > curY)
             {
-                // Pool adjacent violators
-                double pooledY = (y[i] * weights[i] + y[i + 1] * weights[i + 1]) / (weights[i] + weights[i + 1]);
-                double pooledWeight = weights[i] + weights[i + 1];
-
-                y[i] = pooledY;
-                weights[i] = pooledWeight;
-
-                // Remove i+1
-                y = [.. y.Take(i + 1), .. y.Skip(i + 2)];
-                weights = [.. weights.Take(i + 1), .. weights.Skip(i + 2)];
-                n--;
-
-                // Go back to check previous
-                i = Math.Max(-1, i - 2);
+                top--;
+                int prevW = blockW[top];
+                int newW = prevW + curW;
+                curY = (blockY[top] * prevW + curY * curW) / newW;
+                curW = newW;
             }
+            blockY[top] = curY;
+            blockW[top] = curW;
+            top++;
         }
 
         // Create calibration points (stored as T)
-        _isotonicPoints = [];
+        _isotonicPoints = new List<(T x, T y)>(n);
         int idx = 0;
-        for (int i = 0; i < y.Length; i++)
+        for (int b = 0; b < top; b++)
         {
-            double sumWeight = weights[i];
-            while (sumWeight > 0)
+            T fittedVal = NumOps.FromDouble(blockY[b]);
+            int count = blockW[b];
+            for (int k = 0; k < count; k++)
             {
-                _isotonicPoints.Add((sorted[idx].score, NumOps.FromDouble(y[i])));
+                _isotonicPoints.Add((scores[order[idx]], fittedVal));
                 idx++;
-                sumWeight--;
             }
         }
     }
@@ -823,6 +837,7 @@ public class ProbabilityCalibrator<T>
         _vennCalibrationLabels = labels;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Venn-ABERS isotonic calibration requires double-precision PAVA prefix-sum evaluation")]
     private T[] TransformVennABERS(T[] scores)
     {
         if (_vennCalibrationScores == null || _vennCalibrationLabels == null)
@@ -830,51 +845,113 @@ public class ProbabilityCalibrator<T>
             return TransformIsotonicRegression(scores);
         }
 
-        // For each test point, fit two isotonic regressions using local state
-        // to avoid mutating the shared _isotonicPoints field.
-        // p0: assuming test point label = 0, p1: assuming test point label = 1
-        // Final calibrated probability = p1 / (1 - p0 + p1)
-        var savedIsotonicPoints = _isotonicPoints;
-        var lowerFits = new T[scores.Length];
-        var upperFits = new T[scores.Length];
-        T zero = NumOps.Zero;
-        T one = NumOps.One;
-
-        try
+        int calLen = Math.Min(_vennCalibrationScores.Length, _vennCalibrationLabels.Length);
+        if (calLen == 0)
         {
-            for (int i = 0; i < scores.Length; i++)
+            var noEvidence = NumOps.FromDouble(0.5);
+            var emptyResult = new T[scores.Length];
+            for (int i = 0; i < emptyResult.Length; i++)
             {
-                // Augment calibration set with test point labeled 0
-                var scores0 = _vennCalibrationScores.Append(scores[i]).ToArray();
-                var labels0 = _vennCalibrationLabels.Append(zero).ToArray();
-                FitIsotonicRegression(scores0, labels0);
-                lowerFits[i] = TransformIsotonicRegression([scores[i]])[0];
-
-                // Augment calibration set with test point labeled 1
-                var scores1 = _vennCalibrationScores.Append(scores[i]).ToArray();
-                var labels1 = _vennCalibrationLabels.Append(one).ToArray();
-                FitIsotonicRegression(scores1, labels1);
-                upperFits[i] = TransformIsotonicRegression([scores[i]])[0];
+                emptyResult[i] = noEvidence;
             }
-        }
-        finally
-        {
-            // Always restore the original isotonic state
-            _isotonicPoints = savedIsotonicPoints;
+            return emptyResult;
         }
 
-        // Combine to get point estimate: p1 / (1 - p0 + p1), or 0.5 when the denominator is not above 1e-10
-        var engine = AiDotNetEngine.Current;
-        using var noGrad = new NoGradScope<T>();
-        var shape = new[] { scores.Length };
-        var p0 = new Tensor<T>(lowerFits, shape);
-        var p1 = new Tensor<T>(upperFits, shape);
-        var denom = engine.TensorAdd(engine.TensorSubtract(engine.TensorOnesLike(p0), p0), p1);
-        var half = engine.TensorAddScalar(engine.TensorZerosLike(p0), NumOps.FromDouble(0.5));
-        var calibrated = engine.TensorWhere(
-            engine.TensorGreaterThan(denom, NumOps.FromDouble(1e-10)), engine.TensorDivide(p1, denom), half).ToArray();
+        // Pre-sort calibration set once (stable ascending, NaN first)
+        var calScoresRaw = new double[calLen];
+        var calOrder = new int[calLen];
+        for (int i = 0; i < calLen; i++)
+        {
+            calScoresRaw[i] = NumOps.ToDouble(_vennCalibrationScores[i]);
+            calOrder[i] = i;
+        }
+        Array.Sort(calOrder, (a, b) =>
+        {
+            int cmp = calScoresRaw[a].CompareTo(calScoresRaw[b]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        });
+
+        var sortedCalS = new double[calLen];
+        var sortedCalL = new double[calLen];
+        for (int i = 0; i < calLen; i++)
+        {
+            int idx = calOrder[i];
+            sortedCalS[i] = calScoresRaw[idx];
+            sortedCalL[i] = NumOps.ToDouble(_vennCalibrationLabels[idx]);
+        }
+
+        // Reusable O(N) PAVA scratch buffers (zero per-point allocations)
+        int augLen = calLen + 1;
+        var blockY = new double[augLen];
+        var blockW = new int[augLen];
+
+        var calibrated = new T[scores.Length];
+        T half = NumOps.FromDouble(0.5);
+
+        for (int i = 0; i < scores.Length; i++)
+        {
+            double s = NumOps.ToDouble(scores[i]);
+
+            // Find stable insertion index (after all elements <= s, with NaN first)
+            int insertPos = 0;
+            while (insertPos < calLen && sortedCalS[insertPos].CompareTo(s) <= 0)
+            {
+                insertPos++;
+            }
+
+            double p0 = EvalAugmentedPava(sortedCalL, calLen, insertPos, 0.0, blockY, blockW);
+            double p1 = EvalAugmentedPava(sortedCalL, calLen, insertPos, 1.0, blockY, blockW);
+
+            double denom = 1.0 - p0 + p1;
+            calibrated[i] = denom > 1e-10 ? NumOps.FromDouble(p1 / denom) : half;
+        }
 
         return calibrated;
+    }
+
+    private static double EvalAugmentedPava(
+        double[] sortedCalL,
+        int calLen,
+        int insertPos,
+        double testLabel,
+        double[] blockY,
+        int[] blockW)
+    {
+        int augLen = calLen + 1;
+        int top = 0;
+
+        for (int i = 0; i < augLen; i++)
+        {
+            double curY = i < insertPos
+                ? sortedCalL[i]
+                : (i == insertPos ? testLabel : sortedCalL[i - 1]);
+            int curW = 1;
+
+            while (top > 0 && blockY[top - 1] > curY)
+            {
+                top--;
+                int prevW = blockW[top];
+                int newW = prevW + curW;
+                curY = (blockY[top] * prevW + curY * curW) / newW;
+                curW = newW;
+            }
+            blockY[top] = curY;
+            blockW[top] = curW;
+            top++;
+        }
+
+        // Locate the block containing insertPos
+        int offset = 0;
+        for (int b = 0; b < top; b++)
+        {
+            offset += blockW[b];
+            if (insertPos < offset)
+            {
+                return blockY[b];
+            }
+        }
+
+        return blockY[top - 1];
     }
 
     #endregion

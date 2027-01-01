@@ -228,7 +228,7 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
         if (perSample.Shape.Length == 0)
             return Engine.TensorNegate(perSample);
 
-        var batchAxes = Enumerable.Range(0, perSample.Shape.Length).ToArray();
+        var batchAxes = GetAllAxes(perSample.Shape.Length);
 
         // Average over SUPERVISED slots, not over every slot. An ignored target (an index outside
         // [0, numClasses), the -1 sentinel) one-hot encodes to an all-zero row, so it contributes

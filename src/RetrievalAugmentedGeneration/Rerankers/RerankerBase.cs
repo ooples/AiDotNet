@@ -1,7 +1,11 @@
 
+using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.RetrievalAugmentedGeneration.Models;
@@ -209,15 +213,32 @@ public abstract class RerankerBase<T> : IReranker<T>
     /// - Makes scores consistent with other retrievers/rerankers
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("In-place min-max normalization over small document score list")]
     protected IList<Document<T>> NormalizeScores(IList<Document<T>> documents)
     {
-        var docsWithScores = documents.Where(d => d.HasRelevanceScore).ToList();
-        if (docsWithScores.Count == 0)
-            return documents;
+        bool any = false;
+        T minScore = NumOps.Zero;
+        T maxScore = NumOps.Zero;
+        for (int i = 0; i < documents.Count; i++)
+        {
+            var doc = documents[i];
+            if (!doc.HasRelevanceScore) continue;
+            T s = doc.RelevanceScore;
+            if (!any)
+            {
+                minScore = s;
+                maxScore = s;
+                any = true;
+            }
+            else
+            {
+                if (NumOps.LessThan(s, minScore)) minScore = s;
+                if (NumOps.GreaterThan(s, maxScore)) maxScore = s;
+            }
+        }
 
-        var scores = new Tensor<T>(docsWithScores.Select(d => d.RelevanceScore).ToArray(), [docsWithScores.Count]);
-        var minScore = Engine.TensorMinValue(scores);
-        var maxScore = Engine.TensorMaxValue(scores);
+        if (!any)
+            return documents;
 
         var range = NumOps.Subtract(maxScore, minScore);
         var epsilon = NumOps.FromDouble(1e-8);
@@ -226,19 +247,26 @@ public abstract class RerankerBase<T> : IReranker<T>
         {
             // All scores are the same, set them all to 1.0
             var one = NumOps.One;
-            foreach (var doc in docsWithScores)
+            for (int i = 0; i < documents.Count; i++)
             {
-                doc.RelevanceScore = one;
-                doc.HasRelevanceScore = true;
+                var doc = documents[i];
+                if (doc.HasRelevanceScore)
+                {
+                    doc.RelevanceScore = one;
+                    doc.HasRelevanceScore = true;
+                }
             }
         }
         else
         {
-            var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(scores, minScore), range).ToArray();
-            foreach (var (doc, score) in docsWithScores.Zip(normalized, (doc, score) => (doc, score)))
+            for (int i = 0; i < documents.Count; i++)
             {
-                doc.RelevanceScore = score;
-                doc.HasRelevanceScore = true;
+                var doc = documents[i];
+                if (doc.HasRelevanceScore)
+                {
+                    doc.RelevanceScore = NumOps.Divide(NumOps.Subtract(doc.RelevanceScore, minScore), range);
+                    doc.HasRelevanceScore = true;
+                }
             }
         }
 
@@ -253,35 +281,155 @@ public abstract class RerankerBase<T> : IReranker<T>
     /// <param name="similarity">Pairwise document similarity, shape [n, n].</param>
     /// <param name="lambda">Trade-off between relevance (1) and diversity (0).</param>
     /// <returns>Document indices in selection order.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Greedy sequential MMR selection over pairwise similarity matrix with double fast path")]
     private protected static int[] MarginalRelevanceOrder(Tensor<T> relevance, Tensor<T> similarity, T lambda)
     {
         int n = relevance.Length;
         var order = new int[n];
         if (n == 0) return order;
 
-        var selected = new bool[n];
-        var excluded = Tensor<T>.CreateDefault([n], NumOps.FromDouble(double.NegativeInfinity));
-        var weightedRelevance = Engine.TensorMultiplyScalar(relevance, lambda);
+        if (typeof(T) == typeof(double))
+        {
+            ref double relRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(relevance.AsSpan()));
+            ref double simRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(similarity.AsSpan()));
+            double lam = NumOps.ToDouble(lambda);
+            double divWeight = 1.0 - lam;
+
+            bool[] selected = ArrayPool<bool>.Shared.Rent(n);
+            double[] maxSim = ArrayPool<double>.Shared.Rent(n);
+            double[] weightedRel = ArrayPool<double>.Shared.Rent(n);
+            try
+            {
+                Array.Clear(selected, 0, n);
+                int current = 0;
+                double bestRel = relRef;
+                weightedRel[0] = lam * bestRel;
+                for (int i = 1; i < n; i++)
+                {
+                    double r = Unsafe.Add(ref relRef, i);
+                    weightedRel[i] = lam * r;
+                    if (r > bestRel)
+                    {
+                        bestRel = r;
+                        current = i;
+                    }
+                }
+
+                order[0] = current;
+                selected[current] = true;
+                int rowOff = current * n;
+                for (int i = 0; i < n; i++)
+                {
+                    maxSim[i] = Unsafe.Add(ref simRef, rowOff + i);
+                }
+
+                for (int k = 1; k < n; k++)
+                {
+                    int bestIdx = -1;
+                    double bestScore = double.NegativeInfinity;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (selected[i]) continue;
+                        double score = weightedRel[i] - divWeight * maxSim[i];
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            bestIdx = i;
+                        }
+                    }
+
+                    if (bestIdx < 0)
+                    {
+                        // Every remaining score is -inf or NaN: keep the original order for the rest.
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (!selected[i]) { bestIdx = i; break; }
+                        }
+                    }
+
+                    current = bestIdx;
+                    order[k] = current;
+                    selected[current] = true;
+                    rowOff = current * n;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (!selected[i])
+                        {
+                            double s = Unsafe.Add(ref simRef, rowOff + i);
+                            if (s > maxSim[i]) maxSim[i] = s;
+                        }
+                    }
+                }
+
+                return order;
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+                ArrayPool<double>.Shared.Return(maxSim);
+                ArrayPool<double>.Shared.Return(weightedRel);
+            }
+        }
+
+        var relGeneric = relevance.AsSpan();
+        var simGeneric = similarity.AsSpan();
+        var selectedG = new bool[n];
+        var maxSimG = new T[n];
+        var weightedRelG = new T[n];
         var diversityWeight = NumOps.Subtract(NumOps.One, lambda);
 
-        int current = Engine.TensorArgMax(relevance, 0).GetFlat(0);
-        order[0] = current;
-        selected[current] = true;
-        var maxSimilarity = SimilarityRow(similarity, current, n);
+        int cur = 0;
+        T bestR = relGeneric[0];
+        weightedRelG[0] = NumOps.Multiply(relGeneric[0], lambda);
+        for (int i = 1; i < n; i++)
+        {
+            T r = relGeneric[i];
+            weightedRelG[i] = NumOps.Multiply(r, lambda);
+            if (NumOps.GreaterThan(r, bestR))
+            {
+                bestR = r;
+                cur = i;
+            }
+        }
 
+        order[0] = cur;
+        selectedG[cur] = true;
+        int curRow = cur * n;
+        for (int i = 0; i < n; i++) maxSimG[i] = simGeneric[curRow + i];
+
+        T negInf = NumOps.FromDouble(double.NegativeInfinity);
         for (int k = 1; k < n; k++)
         {
-            var score = Engine.TensorSubtract(weightedRelevance, Engine.TensorMultiplyScalar(maxSimilarity, diversityWeight));
-            current = Engine.TensorArgMax(Engine.TensorWhere(selected, excluded, score), 0).GetFlat(0);
-            if (selected[current])
+            int bestIdx = -1;
+            T bestScore = negInf;
+            for (int i = 0; i < n; i++)
             {
-                // Every remaining score is -inf or NaN: keep the original order for the rest.
-                current = Array.IndexOf(selected, false);
+                if (selectedG[i]) continue;
+                T score = NumOps.Subtract(weightedRelG[i], NumOps.Multiply(maxSimG[i], diversityWeight));
+                if (NumOps.GreaterThan(score, bestScore))
+                {
+                    bestScore = score;
+                    bestIdx = i;
+                }
             }
 
-            order[k] = current;
-            selected[current] = true;
-            maxSimilarity = Engine.TensorMax(maxSimilarity, SimilarityRow(similarity, current, n));
+            if (bestIdx < 0)
+            {
+                bestIdx = Array.IndexOf(selectedG, false);
+            }
+
+            cur = bestIdx;
+            order[k] = cur;
+            selectedG[cur] = true;
+            curRow = cur * n;
+            for (int i = 0; i < n; i++)
+            {
+                if (!selectedG[i])
+                {
+                    T s = simGeneric[curRow + i];
+                    if (NumOps.GreaterThan(s, maxSimG[i])) maxSimG[i] = s;
+                }
+            }
         }
 
         return order;
@@ -290,21 +438,17 @@ public abstract class RerankerBase<T> : IReranker<T>
     /// <summary>
     /// Scores documents by final position: the document at rank i (0-based) of n gets (n - i) / n.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Assigns linear rank position scores (n - i) / n to ranked documents")]
     private protected static void AssignRankScores(IList<Document<T>> ranked)
     {
         int n = ranked.Count;
         if (n == 0) return;
 
-        var count = NumOps.FromDouble(n);
-        var scores = Engine.TensorDivideScalar(
-            Engine.ScalarMinusTensor(count, Engine.TensorArange<T>(0, n, 1)), count).ToArray();
+        double invN = 1.0 / n;
         for (int i = 0; i < n; i++)
         {
-            ranked[i].RelevanceScore = scores[i];
+            ranked[i].RelevanceScore = NumOps.FromDouble((n - i) * invN);
             ranked[i].HasRelevanceScore = true;
         }
     }
-
-    private static Tensor<T> SimilarityRow(Tensor<T> similarity, int row, int n)
-        => Engine.Reshape(Engine.TensorNarrow(similarity, 0, row, 1), [n]);
 }

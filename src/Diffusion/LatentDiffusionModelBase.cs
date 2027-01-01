@@ -975,7 +975,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     // True when none of the int-timestep prediction hooks is overridden below LatentDiffusionModelBase: an
     // override can change what the model predicts, and the tensor path would silently bypass it.
-    internal bool TrainsNoisePredictorOnly => UsesBaseNoisePrediction(GetType());
+    internal virtual bool TrainsNoisePredictorOnly => UsesBaseNoisePrediction(GetType());
 
     private static bool UsesBaseNoisePrediction(Type type) => BaseNoisePredictionByType.GetOrAdd(type, t =>
     {

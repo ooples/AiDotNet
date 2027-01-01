@@ -12377,9 +12377,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (System.Threading.Volatile.Read(ref _trainInFlight) == 0) _parametersReadOutsideOwnStep = true;
     }
 
+    private protected virtual Tensor<T> PrepareDefaultTrainingForwardInput(Tensor<T> input) => input;
+
     public virtual Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         MarkTrainingForwardOutsideOwnStep();
+        input = PrepareDefaultTrainingForwardInput(input);
 
         // The checkpointed forward's auxiliary term belongs to the forward that produced it and the objective after it.
         // A step that threw between the two (its loss failed) left it in the slot; a later forward that produces no
@@ -19772,7 +19775,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // On step 2+ the lazy layers will have materialized their
             // weights and the buffer-aliased fast path engages.
             bool hasLazyParam = false;
-            var trainableLayers = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, _layerStructureVersion);
+            var trainableLayers = Training.TapeTrainingStep<T>.CollectUpdatedLayers(Layers, _layerStructureVersion);
             for (int i = 0; i < trainableLayers.Length; i++)
             {
                 // A layer the forward has not run yet may expose empty placeholder tensors rather than none (OpenSora's
@@ -21380,6 +21383,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             return hit;
         }
+        // Frozen layers too: the step restores their running statistics when it is refused, and leaves their weights out
+        // when it collects what to update.
         var built = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, sv);
         _cachedTrainableLayersInstance = built;
         _cachedTrainableLayersStructureVersion = _layerStructureVersion;

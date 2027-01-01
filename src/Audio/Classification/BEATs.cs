@@ -1002,18 +1002,25 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             return PostprocessOutput(OnnxEncoder.Run(input));
         }
 
-        var scores = PostprocessOutput(base.PredictCore(Clips(input)));
-        return IsPublishedNetwork && input.Rank < 3 ? Engine.Reshape(scores, new[] { scores.Length }) : scores;
+        var clips = ToSpectrograms(input);
+        var scores = PostprocessOutput(base.PredictCore(Clips(clips)));
+        return IsPublishedNetwork && clips.Rank < 3 ? Engine.Reshape(scores, new[] { scores.Length }) : scores;
     }
 
     /// <inheritdoc />
     /// <remarks>Every event's score in the clip, before the sigmoid.</remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(Clips(input));
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(Clips(ToSpectrograms(input)));
 
     // Layers of the caller's own take and return what they like.
     private bool IsPublishedNetwork => Layers.Count == 1 && Layers[0] is BeatsNetworkLayer<T>;
 
-    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row.</summary>
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => IsPublishedNetwork ? _options.NumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _fbank.WindowSize;
+
+    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c> or <c>[T, F]</c>.</summary>
     private Tensor<T> Clips(Tensor<T> input)
     {
         if (!IsPublishedNetwork || input.Rank > 3 || input.Length == 0 || input.Length % _options.NumMels != 0) return input;
@@ -1220,8 +1227,8 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         }
         else if (_useNativeMode)
         {
-            // Native mode: flatten spectrogram and run through layer stack
-            output = Predict(AudioEventDetectionOps.Flatten(Engine, melSpec));
+            // The published network reads the spectrogram; layers of the caller's own get the flattened window.
+            output = Predict(IsPublishedNetwork ? melSpec : AudioEventDetectionOps.Flatten(Engine, melSpec));
         }
         else
         {

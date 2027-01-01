@@ -1,6 +1,7 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.LoRA;
 
@@ -37,26 +38,49 @@ public static class LoRAAdapterMerger
         var layers = model.Layers;
         for (int i = 0; i < layers.Count; i++)
         {
+            int index = i;
             if (layers[i] is ILoRAAdapter<T> adapter)
             {
-                try
+                merged += TryMerge(adapter, index, plain => layers[index] = plain);
+            }
+            else if (LoRAAdapterSlots.HasAdapters(layers[i]))
+            {
+                // Adapters on the projections inside a decoder block.
+                foreach (var slot in LoRAAdapterSlots.In(layers[i]))
                 {
-                    layers[i] = adapter.MergeToOriginalLayer();
-                    merged++;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or NotImplementedException)
-                {
-                    // This adapter variant does not support weight merging; leave it as an adapter layer —
-                    // it still produces correct output, just without the merged-inference speedup.
-                    InferenceDiagnostics.RecordException(
-                        area: "LoRA.LoRAAdapterMerger",
-                        feature: "MergeInPlace",
-                        ex: ex,
-                        reason: $"Adapter layer at index {i} ({adapter.GetType().Name}) does not support merging; left in place.");
+                    if (slot.Get() is ILoRAAdapter<T> nested)
+                        merged += TryMerge(nested, index, plain => slot.Replace((LayerBase<T>)plain));
                 }
             }
         }
+
+        // With every adapter baked in, the result is an ordinary model again: nothing stays frozen around adapters.
+        if (merged > 0 && !HasAdapters(model))
+        {
+            foreach (var layer in layers) (layer as LayerBase<T>)?.SetAllParametersFrozen(false);
+        }
+
         return merged;
+    }
+
+    private static int TryMerge<T>(ILoRAAdapter<T> adapter, int index, Action<ILayer<T>> install)
+    {
+        try
+        {
+            install(adapter.MergeToOriginalLayer());
+            return 1;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or NotImplementedException)
+        {
+            // This adapter variant does not support weight merging; leave it as an adapter layer —
+            // it still produces correct output, just without the merged-inference speedup.
+            InferenceDiagnostics.RecordException(
+                area: "LoRA.LoRAAdapterMerger",
+                feature: "MergeInPlace",
+                ex: ex,
+                reason: $"Adapter layer at index {index} ({adapter.GetType().Name}) does not support merging; left in place.");
+            return 0;
+        }
     }
 
     /// <summary>
@@ -67,7 +91,7 @@ public static class LoRAAdapterMerger
         Guard.NotNull(model);
         foreach (var layer in model.Layers)
         {
-            if (layer is ILoRAAdapter<T>)
+            if (layer is ILoRAAdapter<T> || LoRAAdapterSlots.HasAdapters(layer))
             {
                 return true;
             }

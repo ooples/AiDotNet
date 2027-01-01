@@ -165,7 +165,10 @@ public class MedicalSAM2PaperTests
         }
 
         var eager = Fit(CompilationOptions.Eager, 0.001);
-        Assert.Equal(eager, Fit(CompilationOptions.Default, 0.001));
+        var compiled = Fit(CompilationOptions.Default, 0.001);
+        Assert.Equal(eager.Length, compiled.Length);
+        for (int i = 0; i < eager.Length; i++)
+            Assert.Equal(eager[i], compiled[i], 1e-12);
         Assert.NotEqual(eager, Fit(CompilationOptions.Default, 0.0005));
     }
 

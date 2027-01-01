@@ -73,6 +73,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Rerankers;
 [PipelineStage(PipelineStage.PostRetrieval)]
 public class DiversityReranker<T> : RerankerBase<T>
 {
+    private static readonly char[] WordSeparators = { ' ', '\t', '\n', '\r', '.', ',', ';', ':', '!', '?' };
     private readonly T _lambda;
 
     /// <summary>
@@ -106,16 +107,26 @@ public class DiversityReranker<T> : RerankerBase<T>
     /// <returns>Documents reranked to balance relevance and diversity.</returns>
     protected override IEnumerable<Document<T>> RerankCore(string query, IList<Document<T>> documents)
     {
-        var docList = documents.ToList();
-        if (docList.Count <= 1)
+        int n = documents.Count;
+        if (n <= 1)
         {
-            return docList;
+            return documents is List<Document<T>> list ? list : new List<Document<T>>(documents);
         }
 
         // Greedily select documents that maximize: lambda * relevance - (1 - lambda) * max_similarity
-        var relevance = new Tensor<T>(docList.Select(d => d.RelevanceScore).ToArray(), [docList.Count]);
-        var order = MarginalRelevanceOrder(relevance, JaccardSimilarityMatrix(docList), _lambda);
-        var rerankedDocs = order.Select(i => docList[i]).ToList();
+        var relData = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            relData[i] = documents[i].RelevanceScore;
+        }
+
+        var relevance = new Tensor<T>(relData, [n]);
+        var order = MarginalRelevanceOrder(relevance, JaccardSimilarityMatrix(documents), _lambda);
+        var rerankedDocs = new List<Document<T>>(n);
+        for (int i = 0; i < n; i++)
+        {
+            rerankedDocs.Add(documents[order[i]]);
+        }
 
         // Update relevance scores based on final ranking: (totalDocs - rank + 1) / totalDocs
         AssignRankScores(rerankedDocs);
@@ -126,32 +137,74 @@ public class DiversityReranker<T> : RerankerBase<T>
     /// Jaccard similarity |A ∩ B| / |A ∪ B| of every pair of documents' lower-cased word sets
     /// (0 when either document has no words).
     /// </summary>
-    private static Tensor<T> JaccardSimilarityMatrix(List<Document<T>> documents)
+    [AiDotNet.Attributes.ScalarKernel("Symmetric pairwise Jaccard similarity over document word sets")]
+    private static Tensor<T> JaccardSimilarityMatrix(IList<Document<T>> documents)
     {
-        var separators = new[] { ' ', '\t', '\n', '\r', '.', ',', ';', ':', '!', '?' };
-        var wordSets = documents
-            .Select(d => string.IsNullOrWhiteSpace(d.Content)
-                ? new HashSet<string>()
-                : new HashSet<string>(d.Content.ToLowerInvariant().Split(separators, StringSplitOptions.RemoveEmptyEntries)))
-            .ToList();
-
-        int n = wordSets.Count;
-        var intersections = new int[n * n];
-        var unions = new int[n * n];
+        int n = documents.Count;
+        var wordSets = new HashSet<string>[n];
         for (int i = 0; i < n; i++)
         {
-            for (int j = 0; j < n; j++)
+            var content = documents[i].Content;
+            if (string.IsNullOrWhiteSpace(content))
             {
-                int shared = wordSets[i].Count(wordSets[j].Contains);
-                intersections[i * n + j] = shared;
-
-                // An empty union only happens for two empty sets, whose intersection is 0 as well.
-                unions[i * n + j] = Math.Max(wordSets[i].Count + wordSets[j].Count - shared, 1);
+                wordSets[i] = new HashSet<string>(StringComparer.Ordinal);
+            }
+            else
+            {
+                var tokens = content.ToLowerInvariant().Split(WordSeparators, StringSplitOptions.RemoveEmptyEntries);
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                for (int t = 0; t < tokens.Length; t++)
+                {
+                    set.Add(tokens[t]);
+                }
+                wordSets[i] = set;
             }
         }
 
-        return Engine.TensorDivide(
-            new Tensor<int>(intersections, [n, n]).Cast<T>(),
-            new Tensor<int>(unions, [n, n]).Cast<T>());
+        var sim = new T[n * n];
+        T zero = NumOps.Zero;
+        T one = NumOps.One;
+        for (int i = 0; i < n; i++)
+        {
+            var setI = wordSets[i];
+            int countI = setI.Count;
+            sim[i * n + i] = countI > 0 ? one : zero;
+            for (int j = i + 1; j < n; j++)
+            {
+                var setJ = wordSets[j];
+                int countJ = setJ.Count;
+                T val;
+                if (countI == 0 || countJ == 0)
+                {
+                    val = zero;
+                }
+                else
+                {
+                    int shared = 0;
+                    if (countI <= countJ)
+                    {
+                        foreach (var w in setI)
+                        {
+                            if (setJ.Contains(w)) shared++;
+                        }
+                    }
+                    else
+                    {
+                        foreach (var w in setJ)
+                        {
+                            if (setI.Contains(w)) shared++;
+                        }
+                    }
+
+                    int union = countI + countJ - shared;
+                    val = shared == 0 ? zero : NumOps.FromDouble((double)shared / union);
+                }
+
+                sim[i * n + j] = val;
+                sim[j * n + i] = val;
+            }
+        }
+
+        return new Tensor<T>(sim, [n, n]);
     }
 }
