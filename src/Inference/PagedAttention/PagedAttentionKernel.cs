@@ -252,98 +252,98 @@ public class PagedAttentionKernel<T>
         var valueAll = tPool.Rent(seqLen * perPos);
         try
         {
-        _kvCache.ReadKeyValueRange(sequenceId, 0, seqLen, layer,
-            keyAll.AsSpan(0, seqLen * perPos), valueAll.AsSpan(0, seqLen * perPos));
-        Array.Clear(accumulators, 0, numQueryHeads * headDim);
-        for (int head = 0; head < numQueryHeads; head++)
-        {
-            maxScores[head] = float.NegativeInfinity;
-            sumExps[head] = 0f;
-        }
-
-        // Process block by block (tiled computation)
-        for (int blockIdx = 0; blockIdx < numBlocks; blockIdx++)
-        {
-            int blockStart = blockIdx * blockSize;
-            int blockEnd = Math.Min(blockStart + blockSize, seqLen);
-            int tokensInBlock = blockEnd - blockStart;
-
-            // Sliding window: skip blocks entirely before the window start.
-            if (blockEnd <= windowStart) continue;
-
-            // Process tokens in this block
-            for (int tokenOffset = 0; tokenOffset < tokensInBlock; tokenOffset++)
+            _kvCache.ReadKeyValueRange(sequenceId, 0, seqLen, layer,
+                keyAll.AsSpan(0, seqLen * perPos), valueAll.AsSpan(0, seqLen * perPos));
+            Array.Clear(accumulators, 0, numQueryHeads * headDim);
+            for (int head = 0; head < numQueryHeads; head++)
             {
-                int pos = blockStart + tokenOffset;
+                maxScores[head] = float.NegativeInfinity;
+                sumExps[head] = 0f;
+            }
 
-                // Sliding window: skip positions before the window start.
-                if (pos < windowStart) continue;
+            // Process block by block (tiled computation)
+            for (int blockIdx = 0; blockIdx < numBlocks; blockIdx++)
+            {
+                int blockStart = blockIdx * blockSize;
+                int blockEnd = Math.Min(blockStart + blockSize, seqLen);
+                int tokensInBlock = blockEnd - blockStart;
 
-                // KV for this position was bulk-read into keyAll/valueAll under a single lock above.
-                int posBase = pos * perPos;
+                // Sliding window: skip blocks entirely before the window start.
+                if (blockEnd <= windowStart) continue;
 
-                // Update each query head; under GQA it reads the KV head it shares (kvHead = head / group).
-                for (int head = 0; head < numQueryHeads; head++)
+                // Process tokens in this block
+                for (int tokenOffset = 0; tokenOffset < tokensInBlock; tokenOffset++)
                 {
-                    int offset = head * headDim;            // query / accumulator / output (per query head)
-                    int kvOffset = posBase + (head / group) * headDim; // key / value (per shared KV head, this pos)
+                    int pos = blockStart + tokenOffset;
 
-                    // Compute score = Q dot K * scale
-                    float score = 0;
-                    for (int d = 0; d < headDim; d++)
+                    // Sliding window: skip positions before the window start.
+                    if (pos < windowStart) continue;
+
+                    // KV for this position was bulk-read into keyAll/valueAll under a single lock above.
+                    int posBase = pos * perPos;
+
+                    // Update each query head; under GQA it reads the KV head it shares (kvHead = head / group).
+                    for (int head = 0; head < numQueryHeads; head++)
                     {
-                        score += query[offset + d] * ToFloat(keyAll[kvOffset + d]);
+                        int offset = head * headDim;            // query / accumulator / output (per query head)
+                        int kvOffset = posBase + (head / group) * headDim; // key / value (per shared KV head, this pos)
+
+                        // Compute score = Q dot K * scale
+                        float score = 0;
+                        for (int d = 0; d < headDim; d++)
+                        {
+                            score += query[offset + d] * ToFloat(keyAll[kvOffset + d]);
+                        }
+                        score *= scale;
+
+                        // Apply ALiBi bias: -slope[head] * |keyPos - queryPos|
+                        // Consistent with ALiBiPositionalBiasLayer.ComputeBias which uses -slope * |i - j|
+                        if (alibiSlopes != null)
+                        {
+                            score += -alibiSlopes[head] * Math.Abs(pos - qPos);
+                        }
+
+                        // Online softmax update
+                        float oldMax = maxScores[head];
+                        float newMax = Math.Max(oldMax, score);
+                        float expOld = MathF.Exp(oldMax - newMax);
+                        float expNew = MathF.Exp(score - newMax);
+
+                        // Update accumulator
+                        for (int d = 0; d < headDim; d++)
+                        {
+                            accumulators[offset + d] = accumulators[offset + d] * expOld + expNew * ToFloat(valueAll[kvOffset + d]);
+                        }
+
+                        // Update sum and max
+                        sumExps[head] = sumExps[head] * expOld + expNew;
+                        maxScores[head] = newMax;
                     }
-                    score *= scale;
-
-                    // Apply ALiBi bias: -slope[head] * |keyPos - queryPos|
-                    // Consistent with ALiBiPositionalBiasLayer.ComputeBias which uses -slope * |i - j|
-                    if (alibiSlopes != null)
-                    {
-                        score += -alibiSlopes[head] * Math.Abs(pos - qPos);
-                    }
-
-                    // Online softmax update
-                    float oldMax = maxScores[head];
-                    float newMax = Math.Max(oldMax, score);
-                    float expOld = MathF.Exp(oldMax - newMax);
-                    float expNew = MathF.Exp(score - newMax);
-
-                    // Update accumulator
-                    for (int d = 0; d < headDim; d++)
-                    {
-                        accumulators[offset + d] = accumulators[offset + d] * expOld + expNew * ToFloat(valueAll[kvOffset + d]);
-                    }
-
-                    // Update sum and max
-                    sumExps[head] = sumExps[head] * expOld + expNew;
-                    maxScores[head] = newMax;
                 }
             }
-        }
 
-        // Normalize and write output (one entry per query head)
-        for (int head = 0; head < numQueryHeads; head++)
-        {
-            int offset = head * headDim;
-            float invSum = sumExps[head] > 0 ? 1.0f / sumExps[head] : 0;
-
-            for (int d = 0; d < headDim; d++)
+            // Normalize and write output (one entry per query head)
+            for (int head = 0; head < numQueryHeads; head++)
             {
-                output[offset + d] = accumulators[offset + d] * invSum;
-            }
-        }
+                int offset = head * headDim;
+                float invSum = sumExps[head] > 0 ? 1.0f / sumExps[head] : 0;
 
-        // Sliding-window KV retention: attention for this step is done, so the KV blocks holding positions
-        // entirely below the window are now unreachable (this query and every later one start at windowStart),
-        // and can be released back to the pool. This makes the WindowSize mask deliver actually-bounded KV
-        // memory instead of leaving old blocks allocated. Idempotent, so the per-layer calls within one step
-        // are safe (all layers share the same windowStart, so a block freed after layer 0 is never read by a
-        // later layer of the same step).
-        if (_config.WindowSize > 0 && windowStart > 0)
-        {
-            _kvCache.EvictBlocksBelow(sequenceId, windowStart);
-        }
+                for (int d = 0; d < headDim; d++)
+                {
+                    output[offset + d] = accumulators[offset + d] * invSum;
+                }
+            }
+
+            // Sliding-window KV retention: attention for this step is done, so the KV blocks holding positions
+            // entirely below the window are now unreachable (this query and every later one start at windowStart),
+            // and can be released back to the pool. This makes the WindowSize mask deliver actually-bounded KV
+            // memory instead of leaving old blocks allocated. Idempotent, so the per-layer calls within one step
+            // are safe (all layers share the same windowStart, so a block freed after layer 0 is never read by a
+            // later layer of the same step).
+            if (_config.WindowSize > 0 && windowStart > 0)
+            {
+                _kvCache.EvictBlocksBelow(sequenceId, windowStart);
+            }
         }
         finally
         {

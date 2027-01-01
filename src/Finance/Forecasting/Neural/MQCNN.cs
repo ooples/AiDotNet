@@ -104,7 +104,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>, ITrainingObjectiveProvi
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

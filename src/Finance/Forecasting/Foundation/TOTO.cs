@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.AnomalyDetection)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("Toto: Time Series Optimized Transformer for Observability", "https://arxiv.org/abs/2407.07874", Year = 2024, Authors = "Ben Cohen, Emaad Khwaja, Kan Wang, Charles Masson, Elise Ramé, Youssef Doubli, Othmane Abou-Amal")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 {
     #region Fields

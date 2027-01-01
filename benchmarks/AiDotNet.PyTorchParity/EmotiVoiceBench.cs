@@ -62,8 +62,11 @@ internal sealed class EmotiVoiceBench : IBenchmarkModel
         _parameters = TapeTrainingStep<float>.CollectParameters(layers, -1).ToArray();
         _optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
         {
-            InitialLearningRate = options.LearningRate, Beta1 = options.Beta1, Beta2 = options.Beta2,
-            Epsilon = options.Epsilon, EnableGradientClipping = false,
+            InitialLearningRate = options.LearningRate,
+            Beta1 = options.Beta1,
+            Beta2 = options.Beta2,
+            Epsilon = options.Epsilon,
+            EnableGradientClipping = false,
         });
     }
 

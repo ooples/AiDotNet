@@ -1,5 +1,5 @@
 using AiDotNet.Finance.Enums;
-﻿using AiDotNet.Diffusion.VAE;
+using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
 using AiDotNet.Initialization;
@@ -1064,7 +1064,7 @@ public static partial class LayerHelper<T>
         );
 
         // Add multi-head attention mechanism to focus on relevant time steps
-        yield return new MultiHeadAttentionLayer<T>(4, (16) / (4), 
+        yield return new MultiHeadAttentionLayer<T>(4, (16) / (4),
             activationFunction: new ReLUActivation<T>()
         );
 
@@ -3386,30 +3386,30 @@ public static partial class LayerHelper<T>
 
         if (hiddenLayerSizes is not null) widths.AddRange(hiddenLayerSizes);
         else switch (architecture.Complexity)
-        {
-            case NetworkComplexity.Simple:
-                // One hidden layer with size between input and output
-                widths.Add(Math.Max(MinHiddenWidth, (inputSize + outputSize) / 2));
-                break;
+            {
+                case NetworkComplexity.Simple:
+                    // One hidden layer with size between input and output
+                    widths.Add(Math.Max(MinHiddenWidth, (inputSize + outputSize) / 2));
+                    break;
 
-            case NetworkComplexity.Medium:
-                // Two hidden layers
-                widths.Add(Math.Max(MinHiddenWidth, inputSize * 2));
-                widths.Add(Math.Max(MinHiddenWidth, inputSize));
-                break;
+                case NetworkComplexity.Medium:
+                    // Two hidden layers
+                    widths.Add(Math.Max(MinHiddenWidth, inputSize * 2));
+                    widths.Add(Math.Max(MinHiddenWidth, inputSize));
+                    break;
 
-            case NetworkComplexity.Deep:
-                // Three hidden layers
-                widths.Add(Math.Max(MinHiddenWidth, inputSize * 2));
-                widths.Add(Math.Max(MinHiddenWidth, inputSize * 2));
-                widths.Add(Math.Max(MinHiddenWidth, inputSize));
-                break;
+                case NetworkComplexity.Deep:
+                    // Three hidden layers
+                    widths.Add(Math.Max(MinHiddenWidth, inputSize * 2));
+                    widths.Add(Math.Max(MinHiddenWidth, inputSize * 2));
+                    widths.Add(Math.Max(MinHiddenWidth, inputSize));
+                    break;
 
-            default:
-                // Default to one hidden layer
-                widths.Add(Math.Max(MinHiddenWidth, inputSize));
-                break;
-        }
+                default:
+                    // Default to one hidden layer
+                    widths.Add(Math.Max(MinHiddenWidth, inputSize));
+                    break;
+            }
 
         IActivationFunction<T>? outputActivation = architecture.TaskType switch
         {
@@ -6018,7 +6018,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < 6; i++)
         {
             // Self-attention
-            yield return new MultiHeadAttentionLayer<T>(12, (textHiddenDim) / (12), 
+            yield return new MultiHeadAttentionLayer<T>(12, (textHiddenDim) / (12),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -6062,7 +6062,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numLmLayers; i++)
         {
             // Self-attention (causal/masked for autoregressive generation)
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (lmHiddenDim) / (numHeads), 
+            yield return new MultiHeadAttentionLayer<T>(numHeads, (lmHiddenDim) / (numHeads),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -6073,7 +6073,7 @@ public static partial class LayerHelper<T>
             }
 
             // Cross-attention to text encoder output
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (lmHiddenDim) / (numHeads), 
+            yield return new MultiHeadAttentionLayer<T>(numHeads, (lmHiddenDim) / (numHeads),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -6159,7 +6159,7 @@ public static partial class LayerHelper<T>
         // Transformer encoder layers
         for (int i = 0; i < 12; i++)
         {
-            yield return new MultiHeadAttentionLayer<T>(12, (textHiddenDim) / (12), 
+            yield return new MultiHeadAttentionLayer<T>(12, (textHiddenDim) / (12),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -6222,7 +6222,7 @@ public static partial class LayerHelper<T>
                 // Cross-attention at specified resolutions
                 if (attentionResolutions.Contains(mult))
                 {
-                    yield return new MultiHeadAttentionLayer<T>(numHeads, (outChannels) / (numHeads), 
+                    yield return new MultiHeadAttentionLayer<T>(numHeads, (outChannels) / (numHeads),
                         activationFunction: identityActivation);
                     yield return new LayerNormalizationLayer<T>();
                 }
@@ -6233,7 +6233,7 @@ public static partial class LayerHelper<T>
 
         // Middle block
         yield return new DenseLayer<T>(currentChannels, siluActivation);
-        yield return new MultiHeadAttentionLayer<T>(numHeads, (currentChannels) / (numHeads), 
+        yield return new MultiHeadAttentionLayer<T>(numHeads, (currentChannels) / (numHeads),
             activationFunction: identityActivation);
         yield return new DenseLayer<T>(currentChannels, siluActivation);
 
@@ -6250,7 +6250,7 @@ public static partial class LayerHelper<T>
 
                 if (attentionResolutions.Contains(mult))
                 {
-                    yield return new MultiHeadAttentionLayer<T>(numHeads, (outChannels) / (numHeads), 
+                    yield return new MultiHeadAttentionLayer<T>(numHeads, (outChannels) / (numHeads),
                         activationFunction: identityActivation);
                     yield return new LayerNormalizationLayer<T>();
                 }
@@ -6356,7 +6356,7 @@ public static partial class LayerHelper<T>
         // T5 encoder layers
         for (int i = 0; i < 12; i++)
         {
-            yield return new MultiHeadAttentionLayer<T>(12, (textHiddenDim) / (12), 
+            yield return new MultiHeadAttentionLayer<T>(12, (textHiddenDim) / (12),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -6404,7 +6404,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numDitBlocks; i++)
         {
             // Self-attention
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (ditHiddenDim) / (numHeads), 
+            yield return new MultiHeadAttentionLayer<T>(numHeads, (ditHiddenDim) / (numHeads),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -6415,7 +6415,7 @@ public static partial class LayerHelper<T>
             }
 
             // Cross-attention to text encoder output
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (ditHiddenDim) / (numHeads), 
+            yield return new MultiHeadAttentionLayer<T>(numHeads, (ditHiddenDim) / (numHeads),
                 activationFunction: identityActivation);
 
             yield return new LayerNormalizationLayer<T>();
@@ -11560,7 +11560,7 @@ public static partial class LayerHelper<T>
 
         yield return new EmbeddingLayer<T>(vocabSize, embeddingDimension);
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDimension);
-        yield return new TransformerEncoderLayer<T>( numHeads, 3072);
+        yield return new TransformerEncoderLayer<T>(numHeads, 3072);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -11745,7 +11745,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numQformerLayers; i++)
         {
             // Self-attention for queries
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
 
             // Cross-attention from queries to vision features (decoder layer with
             // self+cross attention). The queries attend to each other bidirectionally (Li et al. 2023, §3.1).
@@ -11802,7 +11802,7 @@ public static partial class LayerHelper<T>
         // 3. Transformer Encoder Layers (SimCSE uses standard BERT/RoBERTa stacks)
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
 
         // Per Gao et al. (2021), SimCSE outputs [CLS] token embeddings (768-dim),
@@ -11874,7 +11874,7 @@ public static partial class LayerHelper<T>
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, hiddenDimension);
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
 
         // 2. Projection Layer (maps to token-level late interaction embeddings)
@@ -11911,7 +11911,7 @@ public static partial class LayerHelper<T>
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDimension);
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
 
         // 2. SPLADE Head (maps token representations back to vocabulary log-space)
@@ -11956,7 +11956,7 @@ public static partial class LayerHelper<T>
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, hiddenDimension);
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
 
         // 2. Final projection to max Matryoshka dimension
@@ -11992,7 +11992,7 @@ public static partial class LayerHelper<T>
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDimension);
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
 
         // 2. Instruction Pooling/Projection
@@ -12028,7 +12028,7 @@ public static partial class LayerHelper<T>
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDimension);
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
 
         // BGE often uses an additional normalization/projection head for retrieval
@@ -14041,7 +14041,7 @@ public static partial class LayerHelper<T>
         // === Decoder-only transformer stack ===
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, hiddenDim * 4);
+            yield return new TransformerEncoderLayer<T>(numHeads, hiddenDim * 4);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
@@ -14152,7 +14152,7 @@ public static partial class LayerHelper<T>
         // === Llama-style Transformer Layers ===
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0)
                 yield return new DropoutLayer<T>(dropout);
         }
@@ -14227,7 +14227,7 @@ public static partial class LayerHelper<T>
         // === Masked Encoder Transformer ===
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0)
                 yield return new DropoutLayer<T>(dropout);
         }
@@ -14428,7 +14428,7 @@ public static partial class LayerHelper<T>
         // Per paper: standard pre-norm transformer layers for global temporal dependencies.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
             if (dropout > 0)
                 yield return new DropoutLayer<T>(dropout);
         }
@@ -14645,7 +14645,7 @@ public static partial class LayerHelper<T>
         // === Large Transformer Backbone ===
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
             if (dropout > 0)
                 yield return new DropoutLayer<T>(dropout);
         }
@@ -21916,8 +21916,11 @@ public static partial class LayerHelper<T>
         // Spiking-FullSubNet has no dropout.
         => CreateSpikingFullSubNetLayers(new AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions
         {
-            FftSize = 2 * (numFreqBins - 1), FullBandHiddenSize = fullBandHiddenSize, SubBandHiddenSize = subBandHiddenSize,
-            NumFullBandLayers = fullBandLayers, NumSubBandLayers = subBandLayers,
+            FftSize = 2 * (numFreqBins - 1),
+            FullBandHiddenSize = fullBandHiddenSize,
+            SubBandHiddenSize = subBandHiddenSize,
+            NumFullBandLayers = fullBandLayers,
+            NumSubBandLayers = subBandLayers,
         });
 
     /// <summary>Spiking-FullSubNet's network.</summary>
@@ -27310,7 +27313,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numLstmLayers; i++)
         {
             int inputSize = i == 0 ? convFilters : lstmHiddenDim;
-            yield return new LSTMLayer<T>( hiddenSize: lstmHiddenDim,
+            yield return new LSTMLayer<T>(hiddenSize: lstmHiddenDim,
                 activation: (IActivationFunction<T>?)null,
                 recurrentActivation: (IActivationFunction<T>?)null);
         }
@@ -27915,7 +27918,8 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numLayers; i++)
         {
             var block = new TransformerEncoderBlock<T>(hiddenDim, numHeads, mlpDim, dropoutRate,
-                new ExactGELUActivation<T>(), TransformerNormPlacement.PreNorm, normEpsilon) { DropsHiddenUnits = true };
+                new ExactGELUActivation<T>(), TransformerNormPlacement.PreNorm, normEpsilon)
+            { DropsHiddenUnits = true };
             // The projections have biases. One on the keys would cancel in the softmax, so the layer has none.
             ((MultiHeadAttentionLayer<T>)block.AttentionLayer).ConfigureProjectionBiases(query: true, value: true);
             yield return block;
@@ -27949,7 +27953,7 @@ public static partial class LayerHelper<T>
 
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
         }
     }
 
@@ -27978,7 +27982,7 @@ public static partial class LayerHelper<T>
         // Vision encoder transformer layers
         for (int i = 0; i < numVisionLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, visionFfnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, visionFfnDim);
         }
 
         // Projection layers (2-layer MLP)
@@ -27993,7 +27997,7 @@ public static partial class LayerHelper<T>
         // Language model transformer layers
         for (int i = 0; i < numLmLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, lmFfnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, lmFfnDim);
         }
 
         // Output projection
@@ -28125,14 +28129,14 @@ public static partial class LayerHelper<T>
         // Image encoder
         yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
         for (int i = 0; i < numEncoderLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // Text encoder
         yield return LayerGraphContract.FromExternalInput(
             new EmbeddingLayer<T>(vocabularySize, hiddenDim));
         for (int i = 0; i < numEncoderLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // Audio encoder
@@ -28142,30 +28146,30 @@ public static partial class LayerHelper<T>
         if (audioSeqLen < audioPatchSize) audioSeqLen = audioPatchSize;
         yield return new PatchEmbeddingLayer<T>(audioPatchSize, hiddenDim);
         for (int i = 0; i < numEncoderLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // Thermal encoder
         yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
         for (int i = 0; i < numEncoderLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // Depth encoder
         yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
         for (int i = 0; i < numEncoderLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // IMU encoder
         yield return new DenseLayer<T>(hiddenDim, (IActivationFunction<T>)new GELUActivation<T>());
         for (int i = 0; i < Math.Min(6, numEncoderLayers); i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // Video temporal aggregation
         for (int i = 0; i < 4; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
     }
 
@@ -28427,7 +28431,7 @@ public static partial class LayerHelper<T>
         // Vision encoder: PatchEmbed + numLayers × TransformerEncoder + projection
         yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
         for (int i = 0; i < numLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, mlpDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, mlpDim);
         yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
 
         // Text encoder: EmbeddingLayer + numLayers × BERT block + projection. Each block has bidirectional
@@ -28475,7 +28479,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numQformerLayers; i++)
         {
             // Self-attention for queries
-            yield return new TransformerEncoderLayer<T>( numHeads, feedForwardDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDim);
             // Cross-attention from queries to vision features (decoder block). The queries attend to each other
             // bidirectionally (Li et al. 2023, §3.1).
             yield return new TransformerDecoderLayer<T>(
@@ -29009,7 +29013,7 @@ public static partial class LayerHelper<T>
 
         // Vision encoder transformer layers
         for (int i = 0; i < numVisionLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, visionFfnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, visionFfnDim);
 
         // Perceiver Resampler layers: (CrossAttn + FFN_expand + FFN_contract) × numPerceiverLayers
         for (int i = 0; i < numPerceiverLayers; i++)
@@ -29039,7 +29043,7 @@ public static partial class LayerHelper<T>
 
         // Language model transformer layers
         for (int i = 0; i < numLmLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, lmFfnDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, lmFfnDim);
 
         // Output projection
         yield return new DenseLayer<T>(vocabularySize, (IActivationFunction<T>?)null);
@@ -30900,7 +30904,7 @@ public static partial class LayerHelper<T>
         // === T5-style encoder stack ===
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
@@ -31081,16 +31085,16 @@ public static partial class LayerHelper<T>
         // Flatten + Dense forecast head.
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDim, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
     }
 
     /// <summary>
@@ -31129,7 +31133,7 @@ public static partial class LayerHelper<T>
 
         // === Patch Embedding: [B, contextLength] → [B, numPatches, hiddenDim] ===
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDim, activationFunction: null);
 
         // === Decoder-only MoE transformer stack ===
         // Each TimeMoEBlockLayer wraps:
@@ -31155,7 +31159,7 @@ public static partial class LayerHelper<T>
         // via a single linear. Weight is [numPatches · hiddenDim, forecastHorizon]
         // = 64·1024 × 96 × 8B ≈ 48 MiB at paper defaults, tractable.
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
     }
 
     /// <summary>
@@ -31228,7 +31232,7 @@ public static partial class LayerHelper<T>
         int rankDim = Math.Min(ssmRank, stateDim);
 
         // Input projection
-        yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDim, activationFunction: null);
 
         // SSM blocks with low-rank B/C projections controlled by ssmRank
         for (int layer = 0; layer < numLayers; layer++)
@@ -31238,20 +31242,20 @@ public static partial class LayerHelper<T>
             // biases could reduce the loss. State-space stacks normalize each sample (LayerNorm).
             yield return new LayerNormalizationLayer<T>();
             // SSM: B matrix (input -> low-rank state projection)
-            yield return new DenseLayer<T>( outputSize: rankDim, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: rankDim, activationFunction: null);
             // SSM: C * A (state dynamics with discretization-aware activation)
             // When useDiscretization is true, use tanh to approximate ZOH discretization bounds
             var stateActivation = useDiscretization
                 ? (IActivationFunction<T>)new TanhActivation<T>()
                 : new GELUActivation<T>();
-            yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: stateActivation);
+            yield return new DenseLayer<T>(outputSize: hiddenDim, activationFunction: stateActivation);
             // SSM: D matrix (skip connection)
-            yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDim, activationFunction: null);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Output projection
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31291,16 +31295,16 @@ public static partial class LayerHelper<T>
         // Dense forecast head.
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDim, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31342,7 +31346,7 @@ public static partial class LayerHelper<T>
         // DenseLayer with weights [patchLength, encoderHiddenDim] applied along
         // the last axis gives exactly the per-patch projection.
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: encoderHiddenDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: encoderHiddenDim, activationFunction: null);
 
         // === Encoder stack: numEncoderLayers × TransformerEncoderLayer ===
         // Each block internally does MultiHeadAttention (across patches) + FFN +
@@ -31351,7 +31355,7 @@ public static partial class LayerHelper<T>
         int encIntermediateSize = encoderHiddenDim * 4;
         for (int layer = 0; layer < numEncoderLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, encIntermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, encIntermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
@@ -31364,7 +31368,7 @@ public static partial class LayerHelper<T>
         // old flat-feature layout). ForwardNative then reshapes the seed to
         // [B, forecastHorizon, decoderHiddenDim] to match the decoder's
         // per-position sequence expectation.
-        yield return new DenseLayer<T>( outputSize: forecastHorizon * decoderHiddenDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon * decoderHiddenDim, activationFunction: null);
 
         // Reshape the flat seed [B, forecastHorizon·decoderHiddenDim] into the decoder's
         // per-position sequence [B, forecastHorizon, decoderHiddenDim] AS A LAYER, so the shape
@@ -31397,7 +31401,7 @@ public static partial class LayerHelper<T>
         // === Quantile output head: per-position DenseLayer(decoderHiddenDim → numQuantiles) ===
         // Applied along the last axis, turns [B, forecastHorizon, decoderHiddenDim]
         // into [B, forecastHorizon, numQuantiles].
-        yield return new DenseLayer<T>( outputSize: numQuantiles, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: numQuantiles, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31440,16 +31444,16 @@ public static partial class LayerHelper<T>
 
         yield return new ReshapeLayer<T>(
             new[] { numPatches, patchInputSize });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon * numCandlestickFeatures, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon * numCandlestickFeatures, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31479,16 +31483,16 @@ public static partial class LayerHelper<T>
         // sequence positions, same numPatches^2 * hiddenDim^2 bloat as the
         // other Foundation helpers. Rewrite to paper shape.
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31518,16 +31522,16 @@ public static partial class LayerHelper<T>
         // hiddenDim^2 bloat as the other Foundation helpers. Rewrite to
         // paper shape.
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31562,16 +31566,16 @@ public static partial class LayerHelper<T>
         // → Flatten → Dense(head).
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
     }
 
     /// <summary>
@@ -31598,16 +31602,16 @@ public static partial class LayerHelper<T>
         // hiddenDim → N × TransformerEncoderLayer → Flatten → Dense(head).
 
         yield return new ReshapeLayer<T>(new[] { contextLength, 1 });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
     }
 
     /// <summary>
@@ -31631,16 +31635,16 @@ public static partial class LayerHelper<T>
         // learned prototype bank and cosine-similarity alignment.
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Per-patch alignment projection (hidden → text embedding space)
-        yield return new DenseLayer<T>( outputSize: textEmbeddingDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: textEmbeddingDimension, activationFunction: null);
 
         // PROTOTYPE ALIGNMENT: project each patch's text-dim embedding into
         // the learned prototype subspace. Trainable [numPrototypes,
@@ -31650,7 +31654,7 @@ public static partial class LayerHelper<T>
 
         // Forecast head from prototype-aligned space
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31689,21 +31693,21 @@ public static partial class LayerHelper<T>
         // bottleneck per block.
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateSize);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Flatten then bridge the non-stationarity bottleneck
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: bridgeDimension, activationFunction: new GELUActivation<T>());
-        yield return new DenseLayer<T>( outputSize: numPatches * hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: bridgeDimension, activationFunction: new GELUActivation<T>());
+        yield return new DenseLayer<T>(outputSize: numPatches * hiddenDimension, activationFunction: null);
 
         // Forecast head
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31743,7 +31747,7 @@ public static partial class LayerHelper<T>
         // Layer count and structure are unchanged.
 
         // Input projection — bring per-step packed input to per-position hidden width.
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         // Residual blocks with attention (each acts on the per-position hidden vector).
         for (int layer = 0; layer < numResidualLayers; layer++)
@@ -31752,18 +31756,18 @@ public static partial class LayerHelper<T>
             // normalization of a single training sample outputs its learned shift whatever the input, so the
             // noise predictor could not see its input and the denoising loss stayed near 1.0 (predicting zero).
             yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>( outputSize: intermediateDim, activationFunction: new GELUActivation<T>());
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: intermediateDim, activationFunction: new GELUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Output projection — emit per-step score / noise vector of size
         // sequenceLength × numFeatures (the flat target the reverse-diffusion step expects).
-        yield return new DenseLayer<T>( outputSize: inputDim, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: inputDim, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31795,19 +31799,19 @@ public static partial class LayerHelper<T>
         // anti-pattern as CSDI / TimeDiff / MG-TSD. Layer count and structure are unchanged.
 
         // Input projection — per-step packed input to per-position hidden width.
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         // Residual blocks (each acts on the per-position hidden vector).
         for (int block = 0; block < numResidualBlocks; block++)
         {
             yield return new BatchNormalizationLayer<T>();
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
         }
 
         // Output projection — emit per-horizon noise estimates.
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31842,23 +31846,23 @@ public static partial class LayerHelper<T>
         // running stats ([1, 192]/[1, 288]). Layer count and structure are unchanged.
 
         // Input projection — bring packed input to per-position hidden width.
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         // Transformer-based denoiser layers (each acts on the per-position hidden vector).
         for (int layer = 0; layer < numLayers; layer++)
         {
             yield return new BatchNormalizationLayer<T>();
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             yield return new BatchNormalizationLayer<T>();
-            yield return new DenseLayer<T>( outputSize: intermediateDim, activationFunction: new GELUActivation<T>());
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: intermediateDim, activationFunction: new GELUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Output projection — emit per-horizon noise estimates ε̂_{t,1..H}.
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -31891,7 +31895,7 @@ public static partial class LayerHelper<T>
         // anti-pattern class as the PR #1455 fixes). Layer count/structure is unchanged.
 
         // Input projection (includes granularity embeddings)
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         // Multi-granularity denoiser layers
         for (int layer = 0; layer < numLayers; layer++)
@@ -31900,15 +31904,15 @@ public static partial class LayerHelper<T>
             for (int g = 0; g < numGranularities; g++)
             {
                 yield return new LayerNormalizationLayer<T>();
-                yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
+                yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
             }
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             // Cross-granularity fusion
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
         }
 
         // Output projection
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -32037,22 +32041,22 @@ public static partial class LayerHelper<T>
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
 
         // Input projection
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
 
         // Dilated CNN encoder blocks
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
             yield return new BatchNormalizationLayer<T>();
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
         }
 
         // Output projection to representation space
-        yield return new DenseLayer<T>( outputSize: outputDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: outputDimension, activationFunction: null);
 
         // Forecast head
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -32141,26 +32145,26 @@ public static partial class LayerHelper<T>
         // the forecast head (chained from the reconstruction).
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numEncoderLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateDim);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         for (int layer = 0; layer < numDecoderLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateDim);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Reconstruction head
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: contextLength, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: contextLength, activationFunction: null);
 
         // Forecast head (chained from reconstruction)
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -32193,21 +32197,21 @@ public static partial class LayerHelper<T>
         // numPatches^2 * hiddenDim^2 bloat; rewrite to paper shape.
 
         yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateDim);
+            yield return new TransformerEncoderLayer<T>(numHeads, intermediateDim);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Reconstruction head (similarity-weighted; the per-patch
         // similarity aggregation is a SimMTM-specific follow-up step)
         yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: contextLength, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: contextLength, activationFunction: null);
 
         // Forecast head (chained from reconstruction)
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -32231,7 +32235,7 @@ public static partial class LayerHelper<T>
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
 
         // Time-domain encoder input projection
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
 
         // The batch norms are given the encoder width. Parameterless, they guessed their channel count from the
         // first input's shape, so the count depended on how the first batch was laid out, and training on a batch of
@@ -32240,27 +32244,27 @@ public static partial class LayerHelper<T>
         // Time-domain encoder layers
         for (int layer = 0; layer < numTimeLayers; layer++)
         {
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
             yield return new BatchNormalizationLayer<T>(numFeatures: hiddenDimension);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Frequency-domain encoder input projection
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
 
         // Frequency-domain encoder layers
         for (int layer = 0; layer < numFreqLayers; layer++)
         {
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+            yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
             yield return new BatchNormalizationLayer<T>(numFeatures: hiddenDimension);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
         // Shared projection head
-        yield return new DenseLayer<T>( outputSize: projectionDimension, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: projectionDimension, activationFunction: null);
 
         // Forecast head
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

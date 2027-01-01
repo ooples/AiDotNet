@@ -90,7 +90,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

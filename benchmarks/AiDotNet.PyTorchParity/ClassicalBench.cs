@@ -82,8 +82,15 @@ internal static class ClassicalBench
     private static HistGradientBoostingClassifier<double> HistGradientBoosting(int seed, int jobs)
         => new(new HistGradientBoostingClassifierOptions<double>
         {
-            NumberOfIterations = 100, LearningRate = 0.1, MaxDepth = 6, MaxLeafNodes = null, MinSamplesLeaf = 20,
-            MaxBins = 255, UseEarlyStopping = false, Seed = seed, NJobs = jobs
+            NumberOfIterations = 100,
+            LearningRate = 0.1,
+            MaxDepth = 6,
+            MaxLeafNodes = null,
+            MinSamplesLeaf = 20,
+            MaxBins = 255,
+            UseEarlyStopping = false,
+            Seed = seed,
+            NJobs = jobs
         });
 
     /// <summary>

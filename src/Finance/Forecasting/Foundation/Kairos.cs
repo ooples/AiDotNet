@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("Kairos: Toward Adaptive and Parameter-Efficient Time Series Foundation Models", "https://arxiv.org/abs/2509.25826", Year = 2025, Authors = "Kun Feng, Shaocheng Lan, Yuchen Fang, Wenchao He, Sihan Lu, Shuqi Gu, Xingyu Lu, Lintao Ma, Kan Ren")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Unspecified, ReferenceBatchSize = 512,
                 Source = "Kairos: the base models are trained for 300,000 steps at a batch size of 512. "
                         + "The weight decay the paper mentions appears inside its quantile loss "

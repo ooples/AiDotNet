@@ -79,7 +79,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

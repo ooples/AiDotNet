@@ -61,7 +61,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("FlowState: Sampling-Rate-Equivariant Time-Series Forecasting", "https://arxiv.org/abs/2508.05287", Year = 2025, Authors = "Lars Graf, Thomas Ortner, Stanisław Woźniak, Angeliki Pantazi")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1.5e-4, WeightDecay = 0.05, ReferenceBatchSize = 64,
                 WarmupSteps = 38000, MaxGradientNorm = 5.0, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,

@@ -98,7 +98,7 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Native Mode Fields
     private DenseLayer<T>? _inputProjection;
     private List<DenseLayer<T>>? _gcnLayers;

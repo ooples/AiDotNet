@@ -91,7 +91,7 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Native Mode Fields
     private DenseLayer<T>? _inputProjection;
     private List<DenseLayer<T>>? _scoreNetworkLayers;

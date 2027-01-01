@@ -99,7 +99,7 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
 
     #endregion
 
-    
+
     #region Shared Fields
 
     /// <summary>

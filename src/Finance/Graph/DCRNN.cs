@@ -93,7 +93,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Native Mode Fields
     private DenseLayer<T>? _inputProjection;
     private List<DiffusionConvolutionalGRULayer<T>> _encoderDCGRUs;

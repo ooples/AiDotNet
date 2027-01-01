@@ -155,10 +155,24 @@ public class Emotion2VecOptions : ModelOptions
             throw new ArgumentOutOfRangeException(nameof(LayerDropRate), "LayerDrop must be a finite probability between zero and one.");
         return new AiDotNet.Audio.Foundations.Wav2Vec2Configuration
         {
-            ConvDims = ConvChannels, ConvKernels = ConvKernels, ConvStrides = ConvStrides, LayerNormFeatureEncoder = true, HiddenSize = TransformerDim,
-            Layers = NumTransformerLayers, Heads = NumAttentionHeads, IntermediateSize = FeedForwardDim, PositionalConvLayers = 5,
-            PositionalConvKernel = PositionalKernelSize, PositionalConvGroups = PositionalGroups, DistanceBias = true, LeadingTokens = NumUtteranceTokens,
-            HiddenDropout = DropoutRate, AttentionDropout = DropoutRate, ActivationDropout = 0, LayerDrop = LayerDropRate, MaskTimeProbability = 0,
+            ConvDims = ConvChannels,
+            ConvKernels = ConvKernels,
+            ConvStrides = ConvStrides,
+            LayerNormFeatureEncoder = true,
+            HiddenSize = TransformerDim,
+            Layers = NumTransformerLayers,
+            Heads = NumAttentionHeads,
+            IntermediateSize = FeedForwardDim,
+            PositionalConvLayers = 5,
+            PositionalConvKernel = PositionalKernelSize,
+            PositionalConvGroups = PositionalGroups,
+            DistanceBias = true,
+            LeadingTokens = NumUtteranceTokens,
+            HiddenDropout = DropoutRate,
+            AttentionDropout = DropoutRate,
+            ActivationDropout = 0,
+            LayerDrop = LayerDropRate,
+            MaskTimeProbability = 0,
         };
     }
 }

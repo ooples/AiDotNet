@@ -92,7 +92,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     // The default topology (LayerHelper.CreateDefaultNonStationaryTransformerLayers), resolved by

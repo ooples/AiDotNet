@@ -43,7 +43,7 @@ namespace AiDotNet.Finance.Trading.Environments;
     "https://arxiv.org/abs/2511.12120",
     Year = 2020,
     Authors = "Hongyang Yang, Xiao-Yang Liu, Shan Zhong, Anwar Walid")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public sealed class StockTradingEnvironment<T> : TradingEnvironment<T>
 {
     private readonly T _tradeSize;

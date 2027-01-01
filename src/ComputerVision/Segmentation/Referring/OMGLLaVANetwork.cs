@@ -28,8 +28,19 @@ internal sealed record OMGLLaVAConfiguration
     /// <summary>InternLM2-chat-7B: 92,544 tokens plus <c>[SEG]</c>, <c>&lt;p&gt;</c>, <c>&lt;/p&gt;</c> and <c>&lt;region&gt;</c>.</summary>
     public LlamaConfiguration Llm { get; init; } = new()
     {
-        VocabSize = 92548, Hidden = 4096, Layers = 32, Heads = 32, KeyValueHeads = 8, Intermediate = 14336, RopeTheta = 1_000_000,
-        LoraRank = 512, LoraAlpha = 256, LoraDropout = 0.05, LoraTargets = LlamaLoraTargets.All, FusedLora = true, FusedGateUpLora = false,
+        VocabSize = 92548,
+        Hidden = 4096,
+        Layers = 32,
+        Heads = 32,
+        KeyValueHeads = 8,
+        Intermediate = 14336,
+        RopeTheta = 1_000_000,
+        LoraRank = 512,
+        LoraAlpha = 256,
+        LoraDropout = 0.05,
+        LoraTargets = LlamaLoraTargets.All,
+        FusedLora = true,
+        FusedGateUpLora = false,
     };
 
     /// <summary>The pixel-shuffle factor on the last ConvNeXt stage (<c>pixel_shuffle_down_ratio</c>).</summary>

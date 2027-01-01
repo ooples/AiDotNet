@@ -122,7 +122,9 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate, WeightDecay = 0, UseAMSGrad = true,
+                InitialLearningRate = _options.LearningRate,
+                WeightDecay = 0,
+                UseAMSGrad = true,
                 LearningRateScheduler = _options.WarmupSteps == 0 ? null : new LinearWarmupScheduler(
                     _options.LearningRate, _options.WarmupSteps, decayMode: LinearWarmupScheduler.DecayMode.Constant),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,

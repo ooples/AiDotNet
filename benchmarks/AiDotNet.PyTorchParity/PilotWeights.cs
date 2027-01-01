@@ -24,6 +24,8 @@ internal static class PilotWeights
     internal static GradientDescentOptimizer<float, Tensor<float>, Tensor<float>> Sgd(double rate)
         => new(null, new GradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
         {
-            InitialLearningRate = rate, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+            InitialLearningRate = rate,
+            UseAdaptiveLearningRate = false,
+            EnableGradientClipping = false,
         });
 }

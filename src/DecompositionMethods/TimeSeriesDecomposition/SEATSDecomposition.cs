@@ -51,7 +51,13 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
         _sarimaOptions = NormalizeSeasonality(sarimaOptions ?? new()
         {
             // Monthly data, with the differencing read off the series.
-            P = 1, D = -1, Q = 1, SeasonalP = 1, SeasonalD = -1, SeasonalQ = 1, SeasonalPeriod = 12,
+            P = 1,
+            D = -1,
+            Q = 1,
+            SeasonalP = 1,
+            SeasonalD = -1,
+            SeasonalQ = 1,
+            SeasonalPeriod = 12,
             Trend = AutoRegressiveTrend.Constant,
         });
         _algorithm = algorithm;

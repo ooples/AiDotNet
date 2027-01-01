@@ -197,17 +197,17 @@ internal sealed record MultiScaleBackboneConfiguration
     /// <summary>A Swin Transformer (Swin-T: 96, depths 2-2-6-2, heads 3-6-12-24, window 7).</summary>
     public static MultiScaleBackboneConfiguration Swin(int embedDim, int[] depths, int[] heads, int windowSize, int height, int width,
         double dropPathRate = 0.3, int inputChannels = 3) => new()
-    {
-        Kind = MultiScaleBackboneKind.Swin,
-        InputChannels = inputChannels,
-        ImageHeight = height,
-        ImageWidth = width,
-        Depths = depths,
-        Widths = Enumerable.Range(0, 4).Select(i => embedDim << i).ToArray(),
-        Heads = heads,
-        WindowSize = windowSize,
-        DropPathRate = dropPathRate,
-    };
+        {
+            Kind = MultiScaleBackboneKind.Swin,
+            InputChannels = inputChannels,
+            ImageHeight = height,
+            ImageWidth = width,
+            Depths = depths,
+            Widths = Enumerable.Range(0, 4).Select(i => embedDim << i).ToArray(),
+            Heads = heads,
+            WindowSize = windowSize,
+            DropPathRate = dropPathRate,
+        };
 
     /// <summary>FocalNet's configuration, read when <see cref="Kind"/> is <see cref="MultiScaleBackboneKind.FocalNet"/>.</summary>
     public FocalNetConfiguration? FocalConfiguration { get; init; }

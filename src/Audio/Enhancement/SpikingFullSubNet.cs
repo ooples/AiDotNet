@@ -101,7 +101,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { InitialLearningRate = _options.LearningRate });
+            { InitialLearningRate = _options.LearningRate });
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;

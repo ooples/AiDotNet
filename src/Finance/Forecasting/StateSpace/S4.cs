@@ -121,7 +121,7 @@ public partial class S4<T> : ForecastingModelBase<T>
     /// <summary>
     /// Layer count of each residual sub-block, positionally paired with <see cref="_residualBlockStarts"/>.
     /// </summary>
-    private int[]? _residualBlockLengths;    private readonly ILossFunction<T> _lossFunction;
+    private int[]? _residualBlockLengths; private readonly ILossFunction<T> _lossFunction;
     private readonly S4Options<T> _options;
 
     private int _contextLength;

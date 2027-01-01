@@ -83,7 +83,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     private ILayer<T>? _seriesEmbedding;

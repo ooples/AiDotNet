@@ -79,7 +79,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

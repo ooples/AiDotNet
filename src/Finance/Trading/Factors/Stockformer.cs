@@ -475,18 +475,18 @@ public partial class Stockformer<T> : CrossSectionalGraphModelBase<T>
     /// </para>
     /// </remarks>
     private static NeuralNetworkArchitecture<T> BuildArchitecture(StockformerOptions<T> options)
-        // BOTH halves of this are load-bearing and were found independently.
-        //
-        // TwoDimensional with inputHeight/inputWidth: the family derives the fed input shape from
-        // GetArchitecture().GetInputShape(), and TwoDimensional maps to [InputHeight, InputWidth], so
-        // this produces [batch, sequence, features]. The previous inputFeatures-only form described a
-        // flat vector with no time axis and callers were handed a SINGLE timestep, which no wavelet
-        // window can be built from.
-        //
-        // RandomSeed: NeuralNetworkBase reads it to give every layer a deterministic seed. Without it
-        // each layer initialised from an unseeded RNG and two models built from identical options
-        // disagreed from the first prediction, so StockformerOptions' documented "reference seed of 1"
-        // applied to nothing. Mirrors FactorVAE, the sibling in this folder.
+    // BOTH halves of this are load-bearing and were found independently.
+    //
+    // TwoDimensional with inputHeight/inputWidth: the family derives the fed input shape from
+    // GetArchitecture().GetInputShape(), and TwoDimensional maps to [InputHeight, InputWidth], so
+    // this produces [batch, sequence, features]. The previous inputFeatures-only form described a
+    // flat vector with no time axis and callers were handed a SINGLE timestep, which no wavelet
+    // window can be built from.
+    //
+    // RandomSeed: NeuralNetworkBase reads it to give every layer a deterministic seed. Without it
+    // each layer initialised from an unseeded RNG and two models built from identical options
+    // disagreed from the first prediction, so StockformerOptions' documented "reference seed of 1"
+    // applied to nothing. Mirrors FactorVAE, the sibling in this folder.
     {
         // THE FIRST THING THAT TOUCHES THE OPTIONS. This runs from the constructor's base initializer,
         // so it precedes both the architecture and every layer built from it -- which is the only

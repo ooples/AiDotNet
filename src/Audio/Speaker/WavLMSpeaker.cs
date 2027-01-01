@@ -282,8 +282,12 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         // Extract waveform features and encode their context across the clip.
         var network = new WavLmNetwork<T>(engine, layers, new WavLmConfiguration
         {
-            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(), HiddenSize = options.HiddenDim, Layers = options.NumLayers,
-            Heads = options.NumAttentionHeads, IntermediateSize = options.FeedForwardDim, UseMaskEmbedding = true,
+            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(),
+            HiddenSize = options.HiddenDim,
+            Layers = options.NumLayers,
+            Heads = options.NumAttentionHeads,
+            IntermediateSize = options.FeedForwardDim,
+            UseMaskEmbedding = true,
         });
 
         // Combine encoder states and pool time-delay features into the speaker embedding.
