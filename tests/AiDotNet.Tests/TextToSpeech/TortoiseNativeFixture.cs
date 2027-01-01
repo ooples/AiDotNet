@@ -38,7 +38,8 @@ internal static class TortoiseNativeFixture
 internal static class TortoiseOptionFixture
 {
     internal static bool Handles(string option) => option is "UnivNetUpsampleRates" or "AutoregressiveMelNormalization"
-        or "ClvpSpeechLength" or "ClvpTextLength" or "ClvpTokenDropout" or "DiffusionConditioningDropout" or "TokenizerCommitmentWeight";
+        or "ClvpSpeechLength" or "ClvpTextLength" or "ClvpTokenDropout" or "DiffusionConditioningDropout" or "TokenizerCommitmentWeight"
+        or "ClvpBatchSize";
 
     internal static void Prepare(TortoiseTTSOptions options, string option)
     {
@@ -51,9 +52,36 @@ internal static class TortoiseOptionFixture
             options.AutoregressiveMelNormalization = Enumerable.Repeat(1.0, options.AutoregressiveMelChannels).ToArray();
         if (option == "ClvpSpeechLength") options.ClvpSpeechLength = 4;
         if (option == "ClvpTextLength") options.ClvpTextLength = 4;
+        if (option == "ClvpBatchSize")
+        {
+            options.TrainingComponent = TortoiseTrainingComponent.Clvp;
+            options.ClvpBatchSize = 2;
+        }
         if (option == "ClvpTokenDropout") options.TrainingComponent = TortoiseTrainingComponent.Clvp;
         if (option == "DiffusionConditioningDropout") options.TrainingComponent = TortoiseTrainingComponent.Diffusion;
         if (option == "TokenizerCommitmentWeight") options.TrainingComponent = TortoiseTrainingComponent.SpeechTokenizer;
+    }
+
+    /// <summary>The start and stop tokens follow the last speech code.</summary>
+    internal static void Reconcile(TortoiseTTSOptions options, string option)
+    {
+        if (option != nameof(options.CodebookSize)) return;
+        options.SpeechStartToken = options.CodebookSize;
+        options.SpeechStopToken = options.CodebookSize + 1;
+    }
+
+    /// <summary>One contrastive step on as many examples as the model asks for, which is how the builder batches them.</summary>
+    internal static void TrainClvp<T>(TortoiseTTS<T> model)
+    {
+        var batches = (AiDotNet.Interfaces.ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>)model;
+        int codes = ((TortoiseTTSOptions)model.GetOptions()).CodebookSize;
+        var numeric = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        Tensor<T> Ids(Func<int, int> id) => new(new[] { 4 }, new Vector<T>(Enumerable.Range(0, 4).Select(i => numeric.FromDouble(id(i))).ToArray()));
+        batches.TrainBatch(Enumerable.Range(0, batches.BatchSize).Select(example => new TtsTrainingSample<T>
+        {
+            Tokens = Ids(i => 1 + 5 * example + i),
+            CodecTokens = Ids(i => (example * (i + 1) + i) % codes),
+        }).ToArray());
     }
 
     internal static long? Observe<T>(TortoiseTTS<T> model, string option)

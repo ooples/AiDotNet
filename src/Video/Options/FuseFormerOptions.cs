@@ -63,14 +63,16 @@ public class FuseFormerOptions : ModelOptions
     public int NumTransformerLayers { get; set; } = 8;
 
     /// <summary>
-    /// Number of attention heads in the multi-head attention modules.
+    /// Number of attention heads in the multi-head attention modules. They share the width of a token, which is 8 times
+    /// <see cref="NumFeatures"/> after scaling for <see cref="Variant"/>, so that has to be a multiple of them.
     /// </summary>
     public int NumHeads { get; set; } = 4;
 
     /// <summary>
     /// Patch size for the soft split operation that divides features into overlapping patches.
     /// </summary>
-    public int PatchSize { get; set; } = 3;
+    /// <value>Defaults to 7, the paper's patch size (Liu et al. 2021, Sec. 4). The patches lie three sevenths of it apart.</value>
+    public int PatchSize { get; set; } = 7;
 
     /// <summary>
     /// Learning rate for training.

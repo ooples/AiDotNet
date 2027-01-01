@@ -544,6 +544,14 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         // use Inpaint directly. Flatten batched 5D clips [B, T, C, H, W] to 4D [B*T, C, H, W] and
         // restore the 5D batch axis on return so AiModelBuilder batched prediction works uniformly.
         bool batched = input.Rank == 5;
+        if (batched && AttendsAcrossFrames && input.Shape[0] > 1)
+        {
+            var clip = input.Shape.ToArray();
+            clip[0] = 1;
+            return Engine.TensorConcatenate(Enumerable.Range(0, input.Shape[0])
+                .Select(i => PredictCore(Engine.Reshape(Engine.TensorNarrow(input, 0, i, 1).Contiguous(), clip))).ToArray(), 0);
+        }
+
         var frames = batched
             ? Engine.Reshape(input, new[] { input.Shape[0] * input.Shape[1], input.Shape[2], input.Shape[3], input.Shape[4] })
             : input;
@@ -616,8 +624,28 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
             ExtraTrainingLoss(), loss => LastLoss = loss);
     }
 
+    /// <summary>
+    /// Whether the network mixes the frames it is given. The clips of a batch <c>[B, T, C, H, W]</c> then run one by one, so
+    /// that none sees the frames of another.
+    /// </summary>
+    private protected virtual bool AttendsAcrossFrames => false;
+
+    // The frames of one clip in the batch being trained on, or 0 when all frames are of the same clip.
+    private int _trainingClipFrames;
+
+    /// <summary>Runs <paramref name="reconstruct"/> on the frames and masks of each clip of the training batch.</summary>
+    private protected Tensor<T> PerTrainingClip(Tensor<T> frames, Tensor<T> mask, Func<Tensor<T>, Tensor<T>, Tensor<T>> reconstruct)
+    {
+        int count = frames.Shape[0], length = _trainingClipFrames;
+        if (length <= 0 || length >= count || count % length != 0) return reconstruct(frames, mask);
+        return Engine.TensorConcatenate(Enumerable.Range(0, count / length).Select(i => reconstruct(
+            Engine.TensorNarrow(frames, 0, i * length, length).Contiguous(),
+            Engine.TensorNarrow(mask, 0, i * length, length).Contiguous())).ToArray(), 0);
+    }
+
     private (Tensor<T> Frames, Tensor<T> Complete) PrepareReleasePair(Tensor<T> input, Tensor<T> target)
     {
+        _trainingClipFrames = input.Rank == 5 ? input.Shape[1] : 0;
         var (frames, complete) = PrepareTrainingFrames(AsFrameBatch(input), AsFrameBatch(target));
         return (frames, complete ?? throw new InvalidOperationException($"{GetType().Name} trains without complete frames."));
     }
