@@ -13915,6 +13915,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 2), " +
                     "options: new AiDotNet.Video.Options.ProPainterOptions { NumFeatures = 32, NumTransformerBlocks = 2, NumHeads = 4 }" + ")";
             }
+            else if (model.ClassName == "FuseFormer" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Video.Inpainting.", System.StringComparison.Ordinal))
+            {
+                // The paper's transformer holds eight blocks over 512-wide tokens, about 31 million parameters. Keep its 7 x 7
+                // patches and four heads, with two blocks at a quarter of the width.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), " +
+                    "options: new AiDotNet.Video.Options.FuseFormerOptions { NumFeatures = 16, NumTransformerLayers = 2 })";
+            }
             else if (model.ClassName == "BasicVSRPlusPlus" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.Enhancement.", System.StringComparison.Ordinal))
             {

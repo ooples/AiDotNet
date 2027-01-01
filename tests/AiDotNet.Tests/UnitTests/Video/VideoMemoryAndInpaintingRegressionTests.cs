@@ -410,6 +410,95 @@ public class VideoMemoryAndInpaintingRegressionTests
         Assert.Equal(frames > 1, activations.ContainsKey("Flow_Forward_0"));
     }
 
+    [Theory]
+    [InlineData(7, 598922)]
+    [InlineData(5, 404116)]
+    [InlineData(3, 259682)]
+    public void FuseFormerTransformer_HasTheWidthsOfThePaper_AndTakesOtherFrameSizes(int patchSize, int parameters)
+    {
+        // Tokens of 128 values, one block, 8 x 8 encoded frames and a stride of 3, so 3 x 3 patches a frame. F3N holds
+        // 10 x floor(4d / (10 k^2)) values per pixel (Liu et al. 2021, Sec. 3.3): 10, 20 and 50.
+        using var layer = new FuseFormerTransformerLayer<float>(32, 1, 4, patchSize, 8, 8);
+
+        Assert.Equal(parameters, layer.GetParameters().Length);
+        foreach (var (height, width) in new[] { (8, 8), (9, 12), (1, 2) })
+        {
+            var frames = new Tensor<float>(new[] { 2, 32, height, width });
+            for (int i = 0; i < frames.Length; i++) frames[i] = (float)Math.Sin(0.7 * i);
+            var output = layer.Forward(frames);
+            Assert.Equal(frames.Shape.ToArray(), output.Shape.ToArray());
+            Assert.All(output.ToArray(), v => Assert.False(float.IsNaN(v) || float.IsInfinity(v)));
+        }
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(32)]
+    public void FuseFormer_KeepsItsPositionsAndBias_WhenClonedAndSaved(int frameSize)
+    {
+        // Built for frames of 16; those of 32 get the positions and the bias resized.
+        const int size = 16;
+        using var model = Inpainter("FuseFormer", size);
+        var trained = Pixels(size, 0, 1);
+        model.Train(trained, trained);
+        var clip = Pixels(frameSize, 0, 1);
+        var expected = model.Predict(clip).ToArray();
+
+        using var restored = Inpainter("FuseFormer", size);
+        restored.Deserialize(model.Serialize());
+
+        Assert.Equal(model.GetParameters().ToArray(), restored.GetParameters().ToArray());
+        Assert.Equal(expected, restored.Predict(clip).ToArray());
+        Assert.Equal(expected, model.Clone().Predict(clip).ToArray());
+    }
+
+    /// <summary>
+    /// A loss that weighs only the first clip of a batch gives the same gradient whatever the second clip shows. This is the
+    /// path of an explicit loss, which the release's own objectives don't take.
+    /// </summary>
+    [Fact]
+    public void FuseFormer_GradientOfOneClip_DoesNotDependOnTheOtherClipOfItsBatch()
+    {
+        const int size = 16;
+        using var start = new FuseFormer<float>(SeededArch(size), new FuseFormerOptions { NumFeatures = 8 });
+        start.Predict(Pixels(size, 0, 1));
+        byte[] weights = start.Serialize();
+
+        float[] Gradient(double otherClip)
+        {
+            // A new model each time, so that both draw the same holes.
+            using var model = new FuseFormer<float>(SeededArch(size), new FuseFormerOptions { NumFeatures = 8 });
+            model.Deserialize(weights);
+            var frames = Pixels(size, 0, 1, otherClip, otherClip + 1);
+            var weight = new Tensor<float>(new[] { 2, 2, 3, size, size });
+            // The target is put on the network's scale of [-1, 1]: 255 becomes a weight of 1, and 127.5 one of 0.
+            for (int i = 0; i < weight.Length; i++) weight[i] = i < weight.Length / 2 ? 255f : 127.5f;
+            return model.ComputeGradients(frames.Reshape(new[] { 2, 2, 3, size, size }), weight, new WeightedOutputLoss()).ToArray();
+        }
+
+        var expected = Gradient(5);
+        Assert.Contains(expected, g => g != 0f);
+        Assert.Equal(expected, Gradient(5));
+        Assert.Equal(expected, Gradient(9));
+    }
+
+    private static NeuralNetworkArchitecture<float> SeededArch(int size) => new(
+        inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
+        inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 3) { RandomSeed = 7 };
+
+    /// <summary>The mean of output times target, so the target holds the weight of every output.</summary>
+    private sealed class WeightedOutputLoss : AiDotNet.LossFunctions.LossFunctionBase<float>
+    {
+        public override float CalculateLoss(Vector<float> predicted, Vector<float> actual)
+            => (float)Enumerable.Range(0, predicted.Length).Average(i => (double)predicted[i] * actual[i]);
+
+        public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
+        {
+            var product = Engine.TensorMultiply(predicted, target);
+            return Engine.ReduceMean(product, Enumerable.Range(0, product.Shape.Length).ToArray(), keepDims: false);
+        }
+    }
+
     private static AiDotNet.Video.VideoInpaintingBase<float> Inpainter(string name, int size) => name switch
     {
         "STTN" => new STTN<float>(PixelArch(size), new STTNOptions { NumFeatures = 8 }),

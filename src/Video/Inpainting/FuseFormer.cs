@@ -130,9 +130,14 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
             int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
-            Layers.AddRange(LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
+            var layers = LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
                 inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: features));
+                numFeatures: features).ToList();
+            // The transformer works on the encoded frames, before the decoder's first upsampling (Liu et al. 2021, Sec. 3.1).
+            // The encoder halves the frames twice, rounding up.
+            layers.Insert(layers.FindIndex(layer => layer is UpsamplingLayer<T>), new FuseFormerTransformerLayer<T>(
+                2 * features, _options.NumTransformerLayers, _options.NumHeads, _options.PatchSize, (h + 3) / 4, (w + 3) / 4));
+            Layers.AddRange(layers);
         }
     }
 
@@ -162,7 +167,13 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
         return ReconstructMasked(input, mask);
     }
 
+    /// <inheritdoc/>
+    private protected override bool AttendsAcrossFrames => true;
+
     private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => PerTrainingClip(frames, mask, ReconstructClip);
+
+    private Tensor<T> ReconstructClip(Tensor<T> frames, Tensor<T> mask)
         => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask, blankHoles: true))), frames);
 
     // configs/youtube-vos.json ("lr": 1e-4, "niter": 40e4: a tenth after 400k iterations), model/fuseformer.py (nf = 32) and
