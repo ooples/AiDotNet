@@ -164,7 +164,7 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
         // can exploit as a shortcut — so training keeps using the frame content and stays input-sensitive.
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
-        return ReconstructClip(input, mask);
+        return ReconstructMasked(input, mask);
     }
 
     /// <inheritdoc/>
