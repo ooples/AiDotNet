@@ -4645,7 +4645,6 @@
 1	Uncompiled|AiDotNet.Audio.Speaker.SpeakerEmbeddingExtractor`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.Speaker.SpeakerVerifier`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Audio.VoiceActivity.SileroVad`1|Builder.Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.Audio.VoiceActivity.WebRTCVad`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.ComputerVision.Detection.Backbones.SwinTransformer`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentation`1|Single.HostBoundary

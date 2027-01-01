@@ -143,7 +143,9 @@ internal static class BasicVsrBlocks
             throw new NotSupportedException("Nearest flow warping supports zero and border padding.");
         int n = image.Shape[0], c = image.Shape[1], h = image.Shape[2], w = image.Shape[3];
         int pixels = n * h * w;
-        var flowSpan = flow.Data.Span;
+        // A patch-averaged flow arrives as a narrowed view when the frame is not a whole number of patches
+        // (PSRT's flow_warp_avg_patch crops its reflect-padded flow back to h x w); read its values in order.
+        var flowSpan = (flow.IsContiguous ? flow : flow.Contiguous()).Data.Span;
         var sources = new int[pixels];
         if (typeof(T) == typeof(float))
         {

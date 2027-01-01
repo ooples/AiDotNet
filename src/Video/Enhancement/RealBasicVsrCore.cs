@@ -284,6 +284,11 @@ internal sealed class ParameterAverage<T>
         Split(parameters);
         if (_average is null || _average.Count != parameters.Count) return action();
         SwapInPlace(parameters);
+        // A compiled plan traced here replays after the swap below is undone: it repeats the swap around each replay.
+        AiDotNet.Inference.PredictionWeightSwaps.Register(() =>
+        {
+            if (_average is not null && _average.Count == parameters.Count) SwapInPlace(parameters);
+        });
         try
         {
             return action();

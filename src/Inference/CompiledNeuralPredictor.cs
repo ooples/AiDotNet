@@ -82,6 +82,9 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         internal T[]? TracedValues;
         internal volatile bool Confirmed;
 
+        // The weight swaps the traced forward performed (see PredictionWeightSwaps), repeated around each replay.
+        internal Action[]? WeightSwaps;
+
         // For a plan the reversed input could not check (the model refuses it): the positions at which one input that was
         // compared with the network differed from the traced one. Positions compared in different inputs are not joined:
         // the plan may hold a value that depends on several of them together.
@@ -778,6 +781,25 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         return true;
     }
 
+    // A compiled plan whose replays repeat the weight swaps its traced forward performed.
+    private readonly struct SwappedPlan
+    {
+        private readonly ICompiledPlan<T> _plan;
+        private readonly Action[]? _swaps;
+
+        internal SwappedPlan(ICompiledPlan<T> plan, Action[]? swaps)
+        {
+            _plan = plan;
+            _swaps = swaps;
+        }
+
+        internal Tensor<T> Execute()
+        {
+            var plan = _plan;
+            return PredictionWeightSwaps.Apply(_swaps, () => plan.Execute());
+        }
+    }
+
     // ── Graph-capture tier (with value-stability guard) ──────────────────────────────────────────────────
 
     private Tensor<T>[] GraphCapturePredict(Tensor<T> input)
@@ -851,11 +873,20 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 }
                 AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
 
-                Func<Tensor<T>> traceForward = () => CaptureCompatiblePredict(_model, staged);
-                var plan = NeuralNetworks.Graph.LayerForwardObserver<T>.Current is null
+                bool traceRan = false;
+                var swaps = new List<Action>();
+                Func<Tensor<T>> traceForward = () =>
+                {
+                    traceRan = true;
+                    swaps.Clear();   // the swaps of the last trace run, once each (applying one twice undoes it)
+                    return PredictionWeightSwaps.Collect(swaps, () => CaptureCompatiblePredict(_model, staged));
+                };
+                var compiled = NeuralNetworks.Graph.LayerForwardObserver<T>.Current is null
                     ? _cache.GetOrCompileInference(staged, traceForward)
                     : NeuralNetworks.Graph.LayerForwardObserver<T>.RecordSuccessfulCapture(
                         () => _cache.GetOrCompileInference(staged, traceForward));
+                if (traceRan) slot.WeightSwaps = swaps.Count == 0 ? null : swaps.ToArray();
+                var plan = new SwappedPlan(compiled, slot.WeightSwaps);
                 if (derivedScope.HadCacheHits)
                 {
                     lock (_graphGate)
