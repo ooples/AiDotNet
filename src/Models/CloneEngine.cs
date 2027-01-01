@@ -389,14 +389,20 @@ public static partial class CloneEngine
             }
 
             if (!usable) continue;
+            object rebuilt;
             try
             {
-                return constructor.Invoke(arguments);
+                rebuilt = constructor.Invoke(arguments);
             }
             catch (TargetInvocationException)
             {
                 // A constructor that rejects these arguments: try the next shape.
+                continue;
             }
+
+            // The options carry the schedule at its position; the recipe that owns it is not an option.
+            (rebuilt as AiDotNet.Optimizers.ISavedScheduleReceiver)?.AdoptRecipeOf(optimizer);
+            return rebuilt;
         }
         throw new InvalidOperationException(
             $"Cannot give the copy its own {type.Name}: no constructor accepts the model with its options or defaults. " +
