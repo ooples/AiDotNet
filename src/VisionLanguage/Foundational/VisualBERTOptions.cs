@@ -58,8 +58,8 @@ public class VisualBERTOptions : FoundationalVLMOptions
         TextDim = 768;
         FusionDim = 768;
         NumFusionLayers = 12;
-        // VisualBERT Appendix A: downstream fine-tuning uses a maximum
-        // learning rate of 2e-5 for VQA (and VCR).
-        LearningRate = 2e-5;
+        // Li et al. 2019, appendix A: pre-training on COCO at a maximum learning rate of 5e-5 (2e-5 is the
+        // fine-tuning rate of an already pre-trained model). A model built here trains from scratch.
+        LearningRate = 5e-5;
     }
 }

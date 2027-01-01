@@ -121,7 +121,7 @@ internal static class TrainingDefaultsGate
         if (!named.Success || live is null || Shipped(live.GetType()) is not { } shipped) return false;
         // Some options say which rate they mean, such as PeakLearningRate.
         return live.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
-            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && p.PropertyType == typeof(double)
+            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && (p.PropertyType == typeof(double) || p.PropertyType == typeof(double?))
                 && (p.Name == named.Groups[1].Value || p.Name == "Peak" + named.Groups[1].Value))
             .Any(p => !Equals(p.GetValue(live), p.GetValue(shipped)));
     }

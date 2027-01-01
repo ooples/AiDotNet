@@ -89,10 +89,11 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2023,
     Authors = "Zhai et al."
 )]
-[PaperOptimizer(OptimizerKind.Lion, WeightDecay = 1e-7, LearningRate = 1e-4,
-                WarmupSteps = 6500, MinLearningRate = 0,
-                Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Zhai et al. 2023: the Lion optimizer with decoupled weight decay 1e-7, a linear warm-up over 6.5k steps to a peak of 1e-4, then a cosine decay to 0. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
+[PaperOptimizer(OptimizerKind.Adafactor, LearningRate = 1e-3, WeightDecay = 1e-4, Beta1 = 0.9, Beta2 = 0.95,
+                Source = "Zhai et al. 2023, Sec. 4 and appendices A and C: the ScalingViT-Adafactor optimizer by default for all "
+                        + "experiments, with beta1 = 0.9 and beta2 = 0.95, and for both SigLIP and SigLiT only the default "
+                        + "0.001 learning rate and 0.0001 weight decay. The Lion recipe of Sec. 4.4 (1e-4, decay 1e-7) "
+                        + "trains only a SigLiT text tower on four chips in a day, not this two-tower model.")]
 public partial class SigLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
 {
     #region Fields
@@ -175,14 +176,18 @@ public partial class SigLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionL
         Options = _options;
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
+        // The rate and the weight decay come from the options, else the paper; the moments only from the paper. A stated
+        // rate replaces Adafactor's relative step size, and without it the parameter scaling stays off, as in ScalingViT.
         _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
+            optimizer ?? new AdafactorOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
-                new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                new AdafactorOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
-                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
-                    UseAdaptiveLearningRate = false,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options, OptimizerKind.Adafactor),
+                    WeightDecay = PaperOptimizerFactory.ConfiguredWeightDecay(_options) ?? 1e-4,
+                    UseRelativeStepSize = false,
+                    Beta1 = 0.9,
+                    Beta2 = 0.95,
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

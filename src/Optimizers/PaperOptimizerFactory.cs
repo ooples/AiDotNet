@@ -137,6 +137,8 @@ internal static class PaperOptimizerFactory
                 Provenance = recipe.Provenance,
                 Source = recipe.Source,
                 WarmupSteps = warmupStepsOverride,
+                // A configured warmup length replaces a warmup the paper states as a share of the run.
+                WarmupFraction = warmupStepsOverride > 0 ? 0 : double.NaN,
                 LearningRate = learningRateOverride ?? double.NaN,
                 WeightDecay = weightDecayOverride ?? double.NaN,
                 LayerwiseLearningRateDecay = layerwiseLearningRateDecayOverride ?? double.NaN,
@@ -1171,6 +1173,17 @@ internal static class PaperOptimizerFactory
 
         var scheduler = BuildScheduler(recipe, baseRate, warmupSteps, runLength, modelDimension);
         return ComposeWarmup(scheduler, recipe, baseRate, warmupSteps, runLength);
+    }
+
+    /// <summary>
+    /// The schedule <paramref name="recipe"/> declares for a run whose length is not known yet, for a model that builds its
+    /// own optimizer: the warmup keeps its share and a schedule that needs the run's length holds its peak.
+    /// </summary>
+    internal static ILearningRateScheduler? ScheduleForUnknownRun(PaperOptimizerAttribute recipe, double baseRate)
+    {
+        if (recipe is null) throw new ArgumentNullException(nameof(recipe));
+        ValidateSchedule(recipe);
+        return ScheduleForRun(recipe, baseRate, modelDimension: 0, runLength: 0);
     }
 
     /// <summary>Whether the schedule's course after its warmup depends on how long the run is.</summary>
