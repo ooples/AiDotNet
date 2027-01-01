@@ -244,7 +244,7 @@ public class DecoderBlockLoRATests
                 adapter.LoRALayer.SetParameters(factors);
 
                 var projection = plain.Get();
-                var weights = projection.GetWeights()!;
+                var weights = Assert.IsType<Tensor<double>>(projection.GetWeights());
                 var a = adapter.LoRALayer.GetMatrixA();
                 var b = adapter.LoRALayer.GetMatrixB();
                 var values = projection.GetParameters();

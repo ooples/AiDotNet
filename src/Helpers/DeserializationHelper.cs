@@ -3178,10 +3178,10 @@ public static class DeserializationHelper
 
             string? attnTypePlnRaw = additionalParams != null && additionalParams.TryGetValue("Attn.LayerType", out var atObj)
                 ? atObj?.ToString() : null;
-            if (attnTypePlnRaw is null || attnTypePlnRaw.Length == 0)
+            if (additionalParams is null || attnTypePlnRaw is null || attnTypePlnRaw.Length == 0)
                 throw new InvalidOperationException(
                     $"{genericDef.Name} requires 'Attn.LayerType' metadata to rebuild its attention sublayer.");
-            var attnLayerPln = CreateNestedLayer<T>(additionalParams!, "Attn.", inputShape, outputShape);
+            var attnLayerPln = CreateNestedLayer<T>(additionalParams, "Attn.", inputShape, outputShape);
 
             // Payloads written before the epsilon was persisted used the RMSNorm default.
             double normEpsPln = TryGetDouble(additionalParams, "NormEpsilon")

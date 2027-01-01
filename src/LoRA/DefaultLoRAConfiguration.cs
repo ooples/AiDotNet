@@ -437,10 +437,7 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     private void AdaptProjections(LayerBase<T> layer)
     {
         // Before the adapters go in, so their own factors stay trainable.
-        if (FreezeBaseLayer)
-        {
-            if (!LoRAAdapterSlots.HasAdapters(layer)) layer.SetAllParametersFrozen(true);
-        }
+        if (FreezeBaseLayer && !LoRAAdapterSlots.HasAdapters(layer)) layer.SetAllParametersFrozen(true);
 
         // Attention of another kind inside the block is adapted as a whole, as it is outside one.
         if (_targetModules is null && layer is PreLNTransformerBlock<T> block && block.AttentionLayer is not GroupedQueryAttentionLayer<T>)
