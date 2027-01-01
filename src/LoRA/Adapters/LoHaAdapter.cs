@@ -125,7 +125,7 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         Tensor<T> baseOutput = _baseLayer.Forward(input);
-        Tensor<T> lohaDelta = ComputeLoHaDelta(input);
+        Tensor<T> lohaDelta = ComputeLoHaDelta(AdapterInput(input));
         return Engine.TensorAdd(baseOutput, Engine.Reshape(lohaDelta, baseOutput._shape));
     }
 

@@ -95,6 +95,8 @@ public static class LayerCloning
         // The reference changes the bias layout and must precede shape resolution.
         if (source is InvertedResidualBlock<T> block && clone is InvertedResidualBlock<T> clonedBlock)
             clonedBlock.Reference = block.Reference;
+        if (source is AiDotNet.LoRA.Adapters.LoRAAdapterBase<T> adapter && clone is AiDotNet.LoRA.Adapters.LoRAAdapterBase<T> clonedAdapter)
+            clonedAdapter.UseDropout(adapter.Dropout);
 
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.

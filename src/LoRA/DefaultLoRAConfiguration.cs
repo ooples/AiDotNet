@@ -102,6 +102,7 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     private readonly ILoRAAdapter<T>? _template;
     private string[]? _targetModules;
     private double _learningRateRatio = 16.0;
+    private double _dropout;
 
     /// <summary>
     /// Which projections of a decoder block get an adapter, by their PEFT names: <c>q_proj</c>, <c>k_proj</c>,
@@ -147,6 +148,26 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// passed to the constructor, or standard LoRA.
     /// </summary>
     public LoRAAdapterKind? AdapterKind { get; set; }
+
+    /// <summary>
+    /// The share of every adapter's input values that training sets to zero at random (PEFT's <c>lora_dropout</c>), which
+    /// helps against learning a small dataset by heart. 0 (the default) means none; predictions never use it.
+    /// </summary>
+    /// <remarks>
+    /// It works for every <see cref="LoRAAdapterKind"/>. Adapting a layer with another adapter type then throws a
+    /// <see cref="NotSupportedException"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 0, or 1 or more.</exception>
+    public double Dropout
+    {
+        get => _dropout;
+        set
+        {
+            if (!(value >= 0.0 && value < 1.0))
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Dropout must be at least 0 and below 1.");
+            _dropout = value;
+        }
+    }
 
     /// <summary>
     /// How many times faster LoRA+ trains its B factor than its A factor (the paper's and PEFT's default is 16). Other
@@ -417,7 +438,8 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
         // through the standard CreateAdapter dispatch.
         if (layer is IGraphConvolutionLayer<T>)
         {
-            return new GraphConvolutionalLoRAAdapter<T>(layer, Rank, Alpha, FreezeBaseLayer);
+            var graphAdapter = new GraphConvolutionalLoRAAdapter<T>(layer, Rank, Alpha, FreezeBaseLayer);
+            return _dropout > 0 ? throw NoDropout(graphAdapter) : graphAdapter;
         }
 
         if (IsLoRATargetType(layer))
@@ -681,6 +703,15 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// </para>
     /// </remarks>
     internal ILayer<T> CreateAdapter(ILayer<T> layer)
+    {
+        var adapter = CreateAdapterWithoutDropout(layer);
+        if (_dropout > 0) (adapter as LoRAAdapterBase<T> ?? throw NoDropout(adapter)).UseDropout(_dropout);
+        return adapter;
+    }
+
+    private static NotSupportedException NoDropout(ILayer<T> adapter) => new($"{adapter.GetType().Name} has no input dropout.");
+
+    private ILayer<T> CreateAdapterWithoutDropout(ILayer<T> layer)
     {
         Type adapterType = AdapterKind switch
         {

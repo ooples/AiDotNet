@@ -699,7 +699,7 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> baseOutput = biasRows is null ? baseOutputMatrix : Engine.TensorAdd(baseOutputMatrix, biasRows);
 
         // Forward through LoRA layer
-        Tensor<T> loraOutput = _loraLayer.Forward(input);
+        Tensor<T> loraOutput = _loraLayer.Forward(AdapterInput(input));
 
         // Sum the outputs
         if (baseOutput.Rank != loraOutput.Rank) baseOutput = Engine.Reshape(baseOutput, loraOutput._shape);

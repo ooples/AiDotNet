@@ -337,9 +337,13 @@ public partial class DoRAAdapter<T> : LoRAAdapterBase<T>
             norms);
 
         // y = x (W0 + ΔW) * m / ||W0 + ΔW|| + b
+        Tensor<T> rows = Engine.Reshape(input, [batchSize, inputSize]);
+        Tensor<T> read = AdapterInput(rows);
         Tensor<T> output = Engine.TensorMultiply(
-            Engine.TensorMatMul(Engine.Reshape(input, [batchSize, inputSize]), adapted),
+            Engine.TensorMatMul(read, adapted),
             Engine.TensorDivide(Engine.Reshape(_magnitude, [1, outputSize]), norms));
+        // Dropout is for the adapter's share only: the base weights read the whole input (PEFT does the same).
+        if (DropsInput) output = Engine.TensorAdd(output, Engine.TensorMatMul(Engine.TensorSubtract(rows, read), weights));
         if (bias is not null) output = Engine.TensorAdd(output, Engine.Reshape(bias, [1, outputSize]));
         if (input.Shape.Length < 3) return output;
         int[] shape = input.Shape.ToArray();

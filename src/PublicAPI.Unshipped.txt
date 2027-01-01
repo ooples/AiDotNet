@@ -37093,3 +37093,6 @@ AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.ReplaceProjection(A
 AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.GetProjection(AiDotNet.Enums.FeedForwardProjection projection) -> AiDotNet.NeuralNetworks.Layers.LayerBase<T>!
 AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.ReplaceProjection(AiDotNet.Enums.FeedForwardProjection projection, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! replacement) -> void
 override AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+AiDotNet.LoRA.Adapters.LoRAAdapterBase<T>.Dropout.get -> double
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.Dropout.get -> double
+AiDotNet.LoRA.DefaultLoRAConfiguration<T>.Dropout.set -> void

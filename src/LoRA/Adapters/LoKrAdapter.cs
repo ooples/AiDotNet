@@ -278,7 +278,7 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
         // X = reshape(x, [q, n]) and y = vec_rowmajor(Y) ([p, m]). Batched:
         //   X * B^T over all samples -> [batch, q, m] -> [q, batch * m]; A * that -> [p, batch, m].
         Tensor<T> xb = Engine.TensorMatMul(
-            Engine.Reshape(input, [batchSize * q, n]), Engine.TensorTranspose(_matrixB));
+            Engine.Reshape(AdapterInput(input), [batchSize * q, n]), Engine.TensorTranspose(_matrixB));
         Tensor<T> xbByQ = Engine.Reshape(
             Engine.TensorPermute(Engine.Reshape(xb, [batchSize, q, m]), [1, 0, 2]), [q, batchSize * m]);
         Tensor<T> y = Engine.TensorMatMul(_matrixA, xbByQ);

@@ -255,7 +255,7 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
         // The LoRA layer matrices have been pruned by PruneRank() — zeroing out
         // low-importance components — so this Forward call only uses the top
         // _currentRank components (others contribute zero).
-        Tensor<T> loraOutput = _loraLayer.Forward(input);
+        Tensor<T> loraOutput = _loraLayer.Forward(AdapterInput(input));
 
         // Sum the outputs (pruning is already applied via zeroed matrix elements).
         Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);

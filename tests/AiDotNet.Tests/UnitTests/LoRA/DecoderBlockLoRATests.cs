@@ -399,6 +399,104 @@ public class DecoderBlockLoRATests
         Assert.True(Largest(output, Output(network)) < 1e-6);
     }
 
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Kinds))]
+    public async Task Dropout_ReachesOnlyWhatTheAdapterAdds(LoRAAdapterKind kind)
+    {
+        // PEFT: y = base(x) + adapter(dropout(x)) while training, for DoRA too. All of them are linear in x, so the adapter's
+        // part on the dropped input follows from two predictions, f with and g without what the adapter learned.
+        await Task.Yield();
+        var dense = new DenseLayer<double>(6, activationFunction: new IdentityActivation<double>());
+        dense.ResolveFromShape([8]);
+        var adapter = (LoRAAdapterBase<double>)new DefaultLoRAConfiguration<double>(Rank, 4) { AdapterKind = kind, Dropout = 0.5 }.ApplyLoRA(dense);
+        Assert.Equal(0.5, adapter.Dropout);
+        var x = new Tensor<double>([5, 8], new Vector<double>(Enumerable.Range(0, 40).Select(i => Math.Cos(i * 1.3)).ToArray()));
+        var drop = Assert.Single(adapter.GetSubLayers().OfType<DropoutLayer<double>>());
+        drop.RandomSeed = 11;
+        var twin = new DropoutLayer<double>(0.5) { RandomSeed = 11 };
+        var dropped = twin.Forward(x);
+        Assert.InRange(dropped.ToArray().Count(value => value == 0), 8, 32);
+
+        adapter.SetTrainingMode(false);
+        var baseOnX = adapter.Forward(x).ToArray();
+        var baseOnDropped = adapter.Forward(dropped).ToArray();
+        var learned = adapter.GetParameters();
+        for (int i = 0; i < learned.Length; i++) learned[i] += 0.4 * Math.Sin(i * 2.1 + 1);
+        adapter.SetParameters(learned);
+        var adaptedOnDropped = adapter.Forward(dropped).ToArray();
+        Assert.Equal(adapter.Forward(x).ToArray(), adapter.Forward(x).ToArray());
+
+        adapter.SetTrainingMode(true);
+        var trained = adapter.Forward(x).ToArray();
+        var expected = baseOnX.Select((value, i) => value + adaptedOnDropped[i] - baseOnDropped[i]).ToArray();
+        Assert.True(Largest(expected, trained) < 1e-9, $"{kind} is {Largest(expected, trained)} away from base(x) + adapter(dropout(x)).");
+        Assert.True(Largest(baseOnX, trained) > 1e-3);
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Kinds))]
+    public async Task Dropout_TrainsTheSameModelForASeed_AndSurvivesSaveCloneAndMerge(LoRAAdapterKind kind)
+    {
+        await Task.Yield();
+        NeuralNetwork<double> Trained(double rate, int seed)
+        {
+            var network = Decoder();
+            var configuration = AllProjections(kind);
+            configuration.Dropout = rate;
+            // Every adapter starts from the same numbers, so only the masks can differ.
+            Adapt(network, configuration);
+            int n = 0;
+            foreach (var adapter in Adapters(network).Cast<LoRAAdapterBase<double>>())
+            {
+                if (kind is not LoRAAdapterKind.VeRA) Reset(adapter);
+                foreach (var drop in adapter.GetSubLayers().OfType<DropoutLayer<double>>()) drop.RandomSeed = seed + n++;
+            }
+
+            Train(network, 4);
+            return network;
+        }
+
+        static void Reset(LoRAAdapterBase<double> adapter)
+        {
+            var values = adapter.GetParameters();
+            for (int i = 0; i < values.Length; i++) if (values[i] != 0) values[i] = 0.2 * Math.Sin(i + 1);
+            adapter.SetParameters(values);
+        }
+
+        var network = Trained(0.4, 5);
+        var output = Output(network);
+        Assert.Equal(output, Output(Trained(0.4, 5)));
+        Assert.True(Largest(output, Output(Trained(0.4, 900))) > 1e-9);
+        Assert.True(Largest(output, Output(Trained(0, 5))) > 1e-9);
+
+        var loaded = Decoder();
+        loaded.Deserialize(network.Serialize());
+        foreach (var copy in new[] { loaded, (NeuralNetwork<double>)network.Clone() })
+        {
+            Assert.Equal(14, Adapters(copy).Count);
+            Assert.All(Adapters(copy), adapter => Assert.Equal(0.4, ((LoRAAdapterBase<double>)adapter).Dropout));
+            Assert.Equal(output, Output(copy));
+        }
+
+        Assert.Equal(14, LoRAAdapterMerger.MergeInPlace(network));
+        Assert.True(Largest(output, Output(network)) < 1e-6);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Dropout_RefusesARateOrAnAdapterItCantUse()
+    {
+        await Task.Yield();
+        var configuration = new DefaultLoRAConfiguration<double>(Rank);
+        Assert.Equal(0, configuration.Dropout);
+        foreach (double rate in new[] { -0.1, 1.0, double.NaN })
+            Assert.Throws<ArgumentOutOfRangeException>(() => configuration.Dropout = rate);
+
+        var dense = new DenseLayer<double>(6);
+        dense.ResolveFromShape([8]);
+        var other = new DefaultLoRAConfiguration<double>(Rank, loraAdapter: new LoRAFAAdapter<double>(dense, Rank)) { Dropout = 0.1 };
+        Assert.Throws<NotSupportedException>(() => other.ApplyLoRA(dense));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ASecondConfiguration_FreezesTheBlockTheFirstLeftTrainable()
     {

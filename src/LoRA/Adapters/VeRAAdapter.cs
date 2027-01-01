@@ -306,7 +306,7 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
 
         // Compute: input * A (shared, frozen) → [batchSize, rank]
         Tensor<T> afterA = Engine.TensorMatMul(
-            Engine.Reshape(input, [batchSize, inputSize]),
+            Engine.Reshape(AdapterInput(input), [batchSize, inputSize]),
             ProjectionA);
 
         // Apply scaling vector b element-wise: afterA * diag(b) → [batchSize, rank]

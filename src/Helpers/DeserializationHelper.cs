@@ -5028,6 +5028,10 @@ public static class DeserializationHelper
                 break;
         }
 
+        const string dropout = nameof(LoRA.Adapters.LoRAAdapterBase<T>.Dropout);
+        if (layer is LoRA.Adapters.LoRAAdapterBase<T> adapter && additionalParams.ContainsKey(dropout))
+            adapter.UseDropout(TryGetDouble(additionalParams, dropout) is { } rate and > 0 and < 1 ? rate : throw Unreadable(dropout));
+
         if (ReadBooleanOption(additionalParams, LayerBase<T>.FrozenMetadataKey, legacyDefault: false)) restored.SetOwnParametersFrozen(true);
         if (additionalParams.TryGetValue(LayerBase<T>.FrozenInsideMetadataKey, out var frozenInside))
         {
