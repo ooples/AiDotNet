@@ -202,7 +202,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         ILossFunction<T>? lossFunction,
         ILearningRateScheduler? learningRateScheduler)
         : base(architecture,
-               lossFunction ?? new MeanSquaredErrorLoss<T>(),
+               lossFunction ?? DefaultLoss(architecture),
                options.MaxGradNorm)
     {
         options.Validate();
@@ -213,7 +213,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         MlpHiddenDim = _options.MlpHiddenDim;
         NumLayers = _options.NumLayers;
 
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? DefaultLoss(architecture);
         var adamOpts = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = 0.001,
@@ -228,6 +228,16 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         InitializeLayers();
     }
 
+    // The default stack ends in raw per-node scores, so a classifier trains on them with the softmax (Xu et al. 2019,
+    // Sec. 7) or sigmoid inside the loss.
+    private static ILossFunction<T> DefaultLoss(NeuralNetworkArchitecture<T> architecture) => architecture.TaskType switch
+    {
+        Enums.NeuralNetworkTaskType.MultiClassClassification => new CrossEntropyWithLogitsLoss<T>(),
+        Enums.NeuralNetworkTaskType.BinaryClassification or Enums.NeuralNetworkTaskType.MultiLabelClassification
+            => new BinaryCrossEntropyWithLogitsLoss<T>(),
+        _ => new MeanSquaredErrorLoss<T>(),
+    };
+
     /// <summary>
     /// Initializes the layers of the neural network based on the provided architecture.
     /// </summary>
@@ -240,15 +250,13 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         }
         else
         {
-            // Graph networks need per-node activation, not global softmax.
-            // Filter out trailing SoftmaxActivation.
-            foreach (var layer in LayerHelper<T>.CreateDefaultGraphIsomorphismLayers(
-                Architecture, MlpHiddenDim, NumLayers, LearnEpsilon, InitialEpsilon))
-            {
-                if (layer is ActivationLayer<T>)
-                    continue;
-                Layers.Add(layer);
-            }
+            Layers.AddRange(LayerHelper<T>.CreateDefaultGraphIsomorphismLayers(
+                Architecture, MlpHiddenDim, NumLayers, LearnEpsilon, InitialEpsilon));
+
+            // Only the closing softmax or sigmoid goes: it would normalize all nodes together, and the default loss
+            // applies it per node. The ReLU of every hidden layer stays.
+            if (Layers[Layers.Count - 1] is ActivationLayer<T>)
+                Layers.RemoveAt(Layers.Count - 1);
         }
     }
 
@@ -307,32 +315,19 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         int epochs = 200,
         double learningRate = 0.01)
     {
-        // The pre-#1219 implementation called ComputeLossGradient and then
-        // UpdateParameters(lr) WITHOUT a backward pass — silent no-op. Route
-        // through TrainWithTape via the shared helper so gradients actually
-        // flow. trainMask + per-mask gradient zeroing is a separate concern
-        // that the tape path doesn't yet expose; reject it explicitly so
-        // semi-supervised callers see the limitation instead of a silently
-        // mistrained network.
-        if (trainMask is not null)
-        {
-            throw new NotSupportedException(
-                "TrainOnGraph(trainMask) is not yet supported on the tape-based " +
-                "training path (issue follow-up). For semi-supervised node " +
-                "classification, pre-mask the labels (set masked-out node labels " +
-                "equal to model predictions so their loss contribution is zero) " +
-                "and call TrainOnGraph without a mask.");
-        }
         // learningRate is kept for non-breaking signature compat but the
         // tape path always uses _optimizer's configured rate. Discard
         // explicitly so the analyzer doesn't flag it as dead-with-no-reason.
         _ = learningRate;
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        TrainOnMaskedNodes(labels, trainMask, () =>
         {
-            BuildCancellation.ThrowIfRequested();
-            TrainStepWithAdjacency(nodeFeatures, adjacencyMatrix, labels);
-        }
+            for (int epoch = 0; epoch < epochs; epoch++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                TrainStepWithAdjacency(nodeFeatures, adjacencyMatrix, labels);
+            }
+        });
     }
 
     /// <summary>

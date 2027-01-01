@@ -67,8 +67,8 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
                 Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
                 Source = "Graf et al. 2025, Table 7: AdamW at 1.5e-4 with weight decay 0.05, a batch size of 64, "
                         + "38,000 warmup steps of 800,000 under cosine annealing, gradients clipped at 5.0. The state "
-                        + "space parameters use 5e-5 and no weight decay there. The model keeps its own optimizer and is "
-                        + "verified against this record rather than built from it.")]
+                        + "space parameters use 5e-5 and no weight decay there; one rate and one decay cover every "
+                        + "parameter here, so those two are not applied.")]
 public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
 {
     #region Fields
@@ -150,8 +150,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
 
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        _optimizer = optimizer ?? CreateRecipeOptimizer();
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
@@ -177,8 +176,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        _optimizer = optimizer ?? CreateRecipeOptimizer();
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();

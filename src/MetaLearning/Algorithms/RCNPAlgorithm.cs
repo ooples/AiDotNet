@@ -46,7 +46,7 @@ public partial class RCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TI
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        attentionHeads: Math.Min(4, RepresentationDim));
+        architecture: NeuralProcessArchitecture.Relational);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

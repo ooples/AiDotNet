@@ -254,17 +254,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // Xavier initialization for weights
         InitializeTensor(_weights, _inputFeatures, _outputFeatures);
 
-        // Initialize attention weights as (rand − 0.5)·scale, drawing the random tensor from the
-        // SEEDED _random (CreateRandom(Random, …) — not the process-shared CreateRandom(shape)
-        // overload that made this init order/platform-dependent). The vectorized Engine subtract +
-        // scalar-multiply are kept as-is.
-        T attentionScale = NumOps.Sqrt(NumOps.FromDouble(1.0 / _outputFeatures));
-        var randomAttn = Tensor<T>.CreateRandom(_random, _attentionWeights._shape);
-        var halfTensor = new Tensor<T>(_attentionWeights._shape);
-        halfTensor.Fill(NumOps.FromDouble(0.5));
-        var shiftedAttn = Engine.TensorSubtract(randomAttn, halfTensor);
-        var scaledAttn = Engine.TensorMultiplyScalar(shiftedAttn, attentionScale);
-        scaledAttn.CopyTo(_attentionWeights.AsWritableSpan());
+        // Glorot for the attention vectors too (Velickovic et al. 2018, Sec. 3.3): each maps 2F' values to one score.
+        InitializeTensor(_attentionWeights, 2 * _outputFeatures, 1);
 
         // Initialize bias to zero
         _bias.Fill(NumOps.Zero);

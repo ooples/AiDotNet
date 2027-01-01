@@ -36,6 +36,8 @@ public class DINOv3Options : VisionEncoderOptions
         UseRegisterTokens = other.UseRegisterTokens;
         DINOHeadDim = other.DINOHeadDim;
         IBOTMaskRatio = other.IBOTMaskRatio;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         UseSwiGLU = other.UseSwiGLU;
     }
 
@@ -50,14 +52,20 @@ public class DINOv3Options : VisionEncoderOptions
     public bool UseRegisterTokens { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the self-supervised head dimension.
+    /// Gets or sets the number of prototypes of the DINO head, the width of the distribution the student matches to
+    /// the teacher's for each image. The iBOT head gets 98,304 / 262,144 of it.
     /// </summary>
-    public int DINOHeadDim { get; set; } = 131072;
+    /// <remarks>262,144 (<c>dino.head_n_prototypes</c> of the official <c>dinov3_vit7b16_pretrain.yaml</c>, with
+    /// <c>ibot.head_n_prototypes</c> 98,304).</remarks>
+    public int DINOHeadDim { get; set; } = 262144;
 
     /// <summary>
-    /// Gets or sets the iBOT mask ratio.
+    /// Gets or sets the largest iBOT mask ratio: half of the images in a step are masked, at ratios spread evenly
+    /// from 0.1 to this value.
     /// </summary>
-    public double IBOTMaskRatio { get; set; } = 0.4;
+    /// <remarks>0.5 (<c>ibot.mask_ratio_min_max: [0.1, 0.5]</c>, <c>mask_sample_probability: 0.5</c> in the official
+    /// DINOv3 configurations).</remarks>
+    public double IBOTMaskRatio { get; set; } = 0.5;
 
     /// <summary>
     /// Gets or sets whether to use SwiGLU activation in the FFN.
@@ -74,5 +82,10 @@ public class DINOv3Options : VisionEncoderOptions
         NumHeads = 24;
         ImageMean = [0.485, 0.456, 0.406];
         ImageStd = [0.229, 0.224, 0.225];
+        // The teacher is the exponential moving average of the student, and it is the model DINOv3 releases and
+        // evaluates: an EMA factor of 0.999 (Simeoni et al. 2025, Sec. 4; schedules.momentum 0.999 in
+        // dinov3_vit7b16_gram_anchor.yaml).
+        EmaDecay = 0.999;
+        EvalWithEmaWeights = true;
     }
 }

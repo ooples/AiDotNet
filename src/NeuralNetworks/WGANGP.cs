@@ -62,14 +62,11 @@ namespace AiDotNet.NeuralNetworks;
 [PreprocessesInput("ShapeAsGeneratorInput reshapes latent vectors to the generator architecture before Layers[0] runs.")]
 [StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width,
     BatchOptional = true)]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 2e-4, ReferenceBatchSize = 64,
-                MinLearningRate = 0, DecayRate = 1.0,
-                Schedule = LearningRateSchedulerType.Polynomial,
-                Source = "Gulrajani et al. 2017, Sec. 4: Adam with a learning rate of 2e-4 decayed "
-                        + "linearly to 0 over 100K generator iterations, at a batch size of 64. No betas "
-                        + "are declared because the paper gives two different pairs for different "
-                        + "settings -- (0, 0.9) in its algorithm and (0.5, 0.999) elsewhere -- and which "
-                        + "pair accompanies this rate is not stated.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.0, Beta2 = 0.9,
+                Source = "Gulrajani et al. 2017, Algorithm 1: default values alpha = 0.0001, beta1 = 0, "
+                        + "beta2 = 0.9 (with lambda = 10 and n_critic = 5), which appendix B calls the recommended "
+                        + "settings for WGAN-GP; the rate is constant. Appendix F's 2e-4 decayed linearly to 0 is "
+                        + "for its CIFAR-10 ResNet only, which this generic generator and critic are not.")]
 public partial class WGANGP<T> : ImageGeneratorModelLayoutBase<T>
 {
     // Held across Train calls. The fused plan owns the optimizer state, so a step object built per call

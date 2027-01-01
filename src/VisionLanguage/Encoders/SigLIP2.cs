@@ -101,7 +101,7 @@ namespace AiDotNet.VisionLanguage.Encoders;
                 ReferenceBatchSize = 32768, WarmupSteps = 20000, MinLearningRate = 0,
                 MaxGradientNorm = 1.0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Tschannen et al. 2025, Sec. 3: a learning rate of 1e-3, decoupled weight "
+                Source = "Tschannen et al. 2025, Sec. 2.1: a learning rate of 1e-3, decoupled weight "
                         + "decay of 1e-4 and gradient clipping to norm 1, at a batch size of 32k under a "
                         + "cosine schedule with 20k warmup steps. The paper names Adam, but the weight "
                         + "decay it specifies is decoupled, which is AdamW; declaring Adam here would "
@@ -209,15 +209,11 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
         _options = options ?? new SigLIP2Options();
         Options = _options;
         _useNativeMode = true;
-        // SigLIP2 is a paper-scale ViT (Tschannen et al. 2025): VisionEmbeddingDim
-        // 768 with many transformer blocks. The framework AdamW default LR (1e-3)
-        // is too aggressive for a from-scratch ViT of this width — gradients
-        // accumulate over a handful of steps and the weights blow up to NaN
-        // (Training_ShouldReduceLoss / ForwardPass_ShouldBeFinite_AfterTraining).
-        // SigLIP/ViT fine-tuning uses 1e-4..1e-5; without LR warmup a deep ViT
-        // overshoots a far target in the first few un-warmed steps (loss rises),
-        // so pin the conservative end (1e-5) as the paper-faithful stable default.
-        // Gradient clipping (norm 1.0) is on by AdamW default.
+        // The paper's rate (1e-3) and decoupled decay (1e-4) unless the options set them. The paper reaches its peak
+        // through a 20k-step warmup; at an unknown run length the warmup keeps the share the factory gives any recipe,
+        // then holds, so the first un-warmed steps do not throw a deep ViT off (they diverged at a flat 1e-3).
+        double rate = PaperOptimizerFactory.ConfiguredLearningRate(_options) ?? 1e-3;
+        var recipe = PaperOptimizerFactory.Find(this);
         _optimizer =
             optimizer
             ?? PaperOptimizerFactory.VerifyHandBuilt(this,
@@ -225,8 +221,9 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
                     this,
                     new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                     {
-                        InitialLearningRate = PaperOptimizerFactory.ConfiguredLearningRate(_options) ?? 1e-5,
-                        WeightDecay = PaperOptimizerFactory.ConfiguredWeightDecay(_options) ?? 0.01,
+                        InitialLearningRate = rate,
+                        WeightDecay = PaperOptimizerFactory.ConfiguredWeightDecay(_options) ?? 1e-4,
+                        LearningRateScheduler = recipe is null ? null : PaperOptimizerFactory.ScheduleForUnknownRun(recipe, rate),
                     }
                 ));
         base.ImageSize = _options.ImageSize;

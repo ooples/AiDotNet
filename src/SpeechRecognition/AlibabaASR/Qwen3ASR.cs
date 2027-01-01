@@ -55,7 +55,8 @@ namespace AiDotNet.SpeechRecognition.AlibabaASR;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Qwen3-ASR Technical Report", "https://arxiv.org/abs/2601.21337", Year = 2026, Authors = "Shi et al.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, Schedule = LearningRateSchedulerType.LinearWarmup, MaxGradientNorm = 1,
-                Source = "The release's finetuning/qwen3_asr_sft.py: Hugging Face Trainer AdamW at 2e-5, linear schedule, warmup ratio 0.02.")]
+                WarmupFraction = 0.02, PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear,
+                Source = "The release's finetuning/qwen3_asr_sft.py: Hugging Face Trainer AdamW at 2e-5, lr_scheduler_type linear (warmup, then linear decay to 0), warmup_ratio 0.02 (QwenLM/Qwen3-ASR 7c6daf7).")]
 public partial class Qwen3ASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, ITrainingObjectiveProvider<T>
 {
     /// <inheritdoc />

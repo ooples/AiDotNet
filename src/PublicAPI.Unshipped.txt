@@ -37090,6 +37090,16 @@ override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.OnPa
 override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.ModelOptions.EmaDecay.get -> double
+AiDotNet.Models.Options.ModelOptions.EmaDecay.set -> void
+AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights.get -> bool
+AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights.set -> void
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.EnsureParametersReady() -> void
 AiDotNet.Enums.AttentionProjection
 AiDotNet.Enums.AttentionProjection.Key = 1 -> AiDotNet.Enums.AttentionProjection
 AiDotNet.Enums.AttentionProjection.Output = 3 -> AiDotNet.Enums.AttentionProjection

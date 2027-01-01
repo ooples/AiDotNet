@@ -96,8 +96,8 @@ public class Qwen3ASRSmallOptions : ModelOptions
     public int MaxTextLength { get; set; } = 512;
     /// <summary>Context text (hotwords, background) placed in the system message; empty by default.</summary>
     public string Context { get; set; } = string.Empty;
-    /// <summary>Linear warmup steps. The release's SFT script warms up over 2% of the run, whose length is not known when
-    /// the model is built; 0 starts at the peak rate.</summary>
+    /// <summary>Linear warmup steps. 0 uses the release's SFT script, which warms up over 2% of the run once its length is
+    /// known.</summary>
     public int WarmupSteps { get; set; }
     /// <summary>Gets or sets the path to the model weights.</summary>
     public string? ModelPath { get; set; }

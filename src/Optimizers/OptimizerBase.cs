@@ -36,8 +36,13 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <typeparam name="TInput">The type of input data for the model.</typeparam>
 /// <typeparam name="TOutput">The type of output data for the model.</typeparam>
-public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape
+public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape, IRecordsConstructionModel
 {
+    /// <inheritdoc />
+    bool IRecordsConstructionModel.ModelGivenAtConstruction => _modelGivenAtConstruction;
+
+    private readonly bool _modelGivenAtConstruction;
+
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
@@ -307,6 +312,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         OptimizationAlgorithmOptions<T, TInput, TOutput> options)
     {
         _model = model;
+        _modelGivenAtConstruction = model is not null;
         NumOps = MathHelper.GetNumericOperations<T>();
         ApplyOptions(options ?? new OptimizationAlgorithmOptions<T, TInput, TOutput>());
         FitnessList = new List<T>();
@@ -4345,4 +4351,18 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         return Math.Sqrt(-2.0 * Math.Log(first + 1e-12)) * Math.Cos(2.0 * Math.PI * second);
     }
 
+}
+
+/// <summary>
+/// Tells whether an optimizer was constructed already bound to its model.
+/// </summary>
+/// <remarks>
+/// A model that builds its default optimizer hands itself to the optimizer's constructor. An optimizer a caller made and
+/// passed to the model's constructor cannot name that model yet, and is bound to it only later. Copying a model tells
+/// the two apart by this, once both are bound to the model.
+/// </remarks>
+internal interface IRecordsConstructionModel
+{
+    /// <summary>Whether the optimizer's constructor was given a model.</summary>
+    bool ModelGivenAtConstruction { get; }
 }

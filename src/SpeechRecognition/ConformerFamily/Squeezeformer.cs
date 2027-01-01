@@ -139,7 +139,8 @@ public partial class Squeezeformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
             this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = scheduler.CurrentLearningRate,
+                // The peak the schedule warms up to; the scheduler sets the rate of each step.
+                InitialLearningRate = _options.PeakLearningRate,
                 Beta1 = 0.9,
                 Beta2 = 0.999,
                 Epsilon = 1e-8,

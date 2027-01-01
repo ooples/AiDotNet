@@ -109,6 +109,10 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
 
     private readonly NodeClassificationOptions _options;
 
+    // The nodes whose labels the running TrainOnTask step may use; null outside it.
+    [Scratch]
+    private int[]? _labelledRows;
+
     /// <summary>
     /// Gets the number of input features per node.
     /// </summary>
@@ -203,9 +207,13 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
         DropoutRate = options.DropoutRate;
 
         _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        // Sec. 5.2 regularizes the first layer only ("L2 regularization factor for the first GCN layer").
+        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = 0.01,
+                Regularization = new FirstLayerWeightsL2Regularization<T>(5e-4),
+            }));
 
         InitializeLayers();
     }
@@ -304,9 +312,15 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
         EnsureDefaultAdjacencyForInput(input);
-        return _lossFunction is LossFunctionBase<T> tapeLoss && _cachedAdjacencyMatrix is { } adjacency
+        if (_lossFunction is not LossFunctionBase<T> tapeLoss || _cachedAdjacencyMatrix is not { } adjacency) return null;
+        return _labelledRows is null
             ? GraphTrainingObjective(input, adjacency, target, Forward, tapeLoss)
-            : null;
+            : new[]
+            {
+                GraphModelGraph<T>.Objective(Layers,
+                    () => Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                    input, adjacency, target, _labelledRows, Forward, tapeLoss),
+            };
     }
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
@@ -340,28 +354,22 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
             throw new ArgumentException("Task graph must have an adjacency matrix.");
         }
 
+        // Only a tape loss can be restricted to the labelled rows; the standard step a custom loss falls back to would
+        // train on the validation and test labels too.
+        if (_lossFunction is not LossFunctionBase<T>)
+        {
+            throw new InvalidOperationException(
+                "Semi-supervised node classification needs a loss derived from LossFunctionBase<T> so the validation and " +
+                $"test nodes can be kept out of the loss; '{_lossFunction.GetType().Name}' does not derive from it.");
+        }
+
         SetAdjacencyMatrix(task.Graph.AdjacencyMatrix);
 
-        // Semi-supervised masking. Keep the one-hot rows for the labeled TRAINING
-        // nodes and zero out every other row. The log-softmax cross-entropy loss
-        // multiplies the target in, so all-zero rows contribute exactly zero
-        // gradient — only the labeled nodes drive learning, while ALL nodes
-        // (including unlabeled val/test nodes) still participate in message
-        // passing during the forward pass.
+        // Only the labelled training nodes enter the loss; every node still takes part in message passing.
         int numNodes = task.Graph.NodeFeatures.Shape[0];
-        var labelColumns = Engine.TensorNarrow(
-            Engine.TensorNarrow(task.Labels, 0, 0, numNodes), 1, 0, task.NumClasses);
-        var maskedLabels = new Tensor<T>([numNodes, task.NumClasses]);
-        if (task.TrainIndices.Length > 0)
-        {
-            var trainNodes = new Tensor<int>(task.TrainIndices, new[] { task.TrainIndices.Length });
-            var hits = Engine.TensorIndexAdd(
-                new Tensor<T>([numNodes]), 0, trainNodes,
-                Tensor<T>.CreateDefault(new[] { task.TrainIndices.Length }, NumOps.One));
-            var isTrainRow = Engine.TensorBroadcastTo(
-                Engine.TensorGreaterThan(hits, NumOps.Zero).Reshape(numNodes, 1), new[] { numNodes, task.NumClasses });
-            maskedLabels = Engine.TensorWhere(isTrainRow, labelColumns, maskedLabels);
-        }
+        var labels = Engine.TensorNarrow(Engine.TensorNarrow(task.Labels, 0, 0, numNodes), 1, 0, task.NumClasses);
+        var trainMask = new bool[numNodes];
+        foreach (int node in task.TrainIndices) trainMask[node] = true;
 
         var history = new Dictionary<string, List<double>>
         {
@@ -377,7 +385,9 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
             // autodiff path and the model's own optimizer. (learningRate is
             // retained for API compatibility; the configured optimizer governs
             // the actual step size.)
-            Train(task.Graph.NodeFeatures, maskedLabels);
+            _labelledRows = GraphModelGraph<T>.LabelledRows(trainMask, labels);
+            try { Train(task.Graph.NodeFeatures, labels); }
+            finally { _labelledRows = null; }
 
             // Record metrics from a clean inference-mode forward pass.
             SetTrainingMode(false);

@@ -57,6 +57,7 @@ public class GraphAttentionNetworkOptions : GraphEncoderOptions
     /// Gets or sets the dropout rate. Default: 0.6, which is unusually high and is the value the
     /// paper uses.
     /// </summary>
+    [PaperDefault(0.6, Source = "Velickovic et al. 2018, Sec. 3.3: p = 0.6 on both layers' inputs and on the attention coefficients")]
     public double DropoutRate { get; set; }
 
     /// <summary>

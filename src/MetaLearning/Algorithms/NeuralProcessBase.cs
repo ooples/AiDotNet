@@ -387,7 +387,7 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
 
             // One draw of the posterior noise per task, shared by every forward of this task so a numerical gradient
             // differentiates one objective.
-            var epsilons = NeuralProcessHead<T>.Noise(head.Spec.TrainingSamples, head.Spec.Latent, RandomGenerator.Next());
+            var epsilons = NeuralProcessHead<T>.Noise(head.Spec.TrainingSamples, head.NoiseWidth, RandomGenerator.Next());
             var positions = head.Spec.RelativeBands > 0 ? NeuralProcessHead<T>.Positions(task.SupportInput, n) : null;
             var stackedInput = ClassifierOutputs<T>.StackRows(task.SupportInput, task.QueryInput);
             var episode = EmbeddingObjectiveEpisode(
@@ -658,7 +658,7 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
         using var noGrad = new NoGradScope<T>();
         InterfaceGuard.Parameterizable(BaseModel).SetParameters(_parameters);
         var targetZ = ClassifierOutputs<T>.AsRows(BaseModel.Predict(input));
-        var noise = NeuralProcessHead<T>.Noise(_head.Spec.PredictiveSamples, _head.Spec.Latent, _seed);
+        var noise = NeuralProcessHead<T>.Noise(_head.Spec.PredictiveSamples, _head.NoiseWidth, _seed);
         return _head.Predict(
             Tensor<T>.FromVector(_encoder), Tensor<T>.FromVector(_decoder), c.Z, c.Y, targetZ, noise, c.Positions);
     }

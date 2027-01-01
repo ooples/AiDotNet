@@ -212,6 +212,45 @@ public abstract class GraphModelLayoutBase<T> : DeclaredModelLayoutBase<T>
     protected GraphModelLayoutBase(ILossFunction<T> lossFunction, double maxGradNorm = 1.0)
         : base(lossFunction, maxGradNorm) { }
 
+    /// <summary>
+    /// Runs <paramref name="train"/> with the loss restricted to the nodes in <paramref name="trainMask"/>.
+    /// </summary>
+    /// <remarks>
+    /// The mask is applied to the loss, not to the labels, so a held-out node is not on the tape and contributes no
+    /// gradient, whatever the loss does with an all-zero target row. The forward pass still covers the whole graph,
+    /// which is what lets the training nodes see their unlabelled neighbours.
+    /// </remarks>
+    private protected void TrainOnMaskedNodes(Tensor<T> labels, bool[]? trainMask, Action train)
+    {
+        if (trainMask is null)
+        {
+            train();
+            return;
+        }
+
+        if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
+            throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
+        if (LossFunction is not LossFunctions.LossFunctionBase<T> maskable)
+        {
+            throw new InvalidOperationException(
+                "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out " +
+                $"rows can be excluded from the tape; '{LossFunction.GetType().Name}' does not derive " +
+                "from it. Train without a mask, or supply a loss that does.");
+        }
+
+        // Restored whatever happens: a mask-bound loss left installed would apply this call's split to later training.
+        var original = LossFunction;
+        var originalRowMask = TrainingRowMask;
+        LossFunction = new LossFunctions.MaskedRowLoss<T>(maskable, trainMask);
+        TrainingRowMask = trainMask;
+        try { train(); }
+        finally
+        {
+            LossFunction = original;
+            TrainingRowMask = originalRowMask;
+        }
+    }
+
     /// <summary>Points every graph layer at <paramref name="adjacency"/>.</summary>
     protected void SetGraphLayerAdjacency(Tensor<T> adjacency)
     {

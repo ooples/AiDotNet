@@ -167,7 +167,9 @@ public class SequenceModelOptionsContractTests
             new[] { finch.MinLearningRate, finch.Beta1, finch.Beta2, finch.WeightDecay, finch.MaxGradientNorm });
         Assert.True(finch.EnableGradientClipping);
         Assert.Equal(3e-4, new GLAOptions().LearningRate);
-        Assert.Equal(3e-4, new GatedDeltaNetOptions().LearningRate);
+        // Yang et al. 2024 (Gated Delta Networks), Sec. 5: AdamW, peak learning rate 4e-4. #3422 moved
+        // the default to the paper rate; the class declares the same value in its PaperOptimizer attribute.
+        Assert.Equal(4e-4, new GatedDeltaNetOptions().LearningRate);
         Assert.Equal(1e-3, new XLSTMOptions().LearningRate);
     }
 

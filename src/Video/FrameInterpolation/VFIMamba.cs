@@ -120,7 +120,8 @@ public partial class VFIMamba<T> : FrameInterpolationBase<T>
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate
+                    InitialLearningRate = _options.LearningRate,
+                    WeightDecay = 1e-4,
                 }));
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);

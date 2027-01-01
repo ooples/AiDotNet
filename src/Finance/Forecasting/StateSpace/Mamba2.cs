@@ -63,14 +63,13 @@ namespace AiDotNet.Finance.Forecasting.StateSpace;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Transformers are SSMs: Generalized Models and Efficient Algorithms Through Structured State Space Duality", "https://arxiv.org/abs/2405.21060", Year = 2024, Authors = "Tri Dao, Albert Gu")]
-[PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.1, MinLearningRate = 0,
+[PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.1, Beta2 = 0.95, MinLearningRate = 0,
                 MaxGradientNorm = 1.0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Dao and Gu 2024, Table 9: all models use AdamW with a gradient clip value of "
-                        + "1.0, a weight decay of 0.1, no dropout, and a linear learning rate warmup "
-                        + "with cosine decay. No peak rate is declared because the table sets it per "
-                        + "model size, and the model keeps its own optimizer so the paper's curve is not "
-                        + "applied to a library default.")]
+                Source = "Dao and Gu 2024, appendix D.2 (Training Recipes, Table 9): all models use AdamW with a "
+                        + "gradient clip value of 1.0, a weight decay of 0.1, no dropout, and a linear learning rate "
+                        + "warmup with cosine decay; the improved recipe uses AdamW betas (0.9, 0.95). No peak rate is "
+                        + "declared because Table 9 sets it per model size.")]
 public partial class Mamba2<T> : ForecastingModelBase<T>
 {
     #region Execution Mode
@@ -149,8 +148,7 @@ public partial class Mamba2<T> : ForecastingModelBase<T>
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        _optimizer = optimizer ?? CreateRecipeOptimizer();
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
@@ -172,8 +170,7 @@ public partial class Mamba2<T> : ForecastingModelBase<T>
         _options = options;
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        _optimizer = optimizer ?? CreateRecipeOptimizer();
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
