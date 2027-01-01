@@ -287,14 +287,29 @@ internal static class StructuralTimeSeriesLikelihood
                 }
 
                 double invFStar = 1.0 / fStar;
-                logLikelihood -= 0.5 * (Log2Pi + Math.Log(fStar) + (v * v * invFStar));
-                double vOverFStar = v * invFStar;
-                for (int i = 0; i < k; i++) a[i] += mStar[i] * vOverFStar;
-                for (int i = 0; i < k; i++)
+                if (double.IsInfinity(invFStar))
                 {
-                    double[] pStarRow = pStar[i];
-                    double mStarIOverF = mStar[i] * invFStar;
-                    for (int j = 0; j < k; j++) pStarRow[j] -= mStarIOverF * mStar[j];
+                    logLikelihood -= 0.5 * (Log2Pi + Math.Log(fStar) + (v * v / fStar));
+                    double vOverFStar = v / fStar;
+                    for (int i = 0; i < k; i++) a[i] += mStar[i] * vOverFStar;
+                    for (int i = 0; i < k; i++)
+                    {
+                        double[] pStarRow = pStar[i];
+                        double mStarIOverF = mStar[i] / fStar;
+                        for (int j = 0; j < k; j++) pStarRow[j] -= mStarIOverF * mStar[j];
+                    }
+                }
+                else
+                {
+                    logLikelihood -= 0.5 * (Log2Pi + Math.Log(fStar) + (v * v * invFStar));
+                    double vOverFStar = v * invFStar;
+                    for (int i = 0; i < k; i++) a[i] += mStar[i] * vOverFStar;
+                    for (int i = 0; i < k; i++)
+                    {
+                        double[] pStarRow = pStar[i];
+                        double mStarIOverF = mStar[i] * invFStar;
+                        for (int j = 0; j < k; j++) pStarRow[j] -= mStarIOverF * mStar[j];
+                    }
                 }
             }
 

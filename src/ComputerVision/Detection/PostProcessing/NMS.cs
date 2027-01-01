@@ -63,7 +63,8 @@ public class NMS<T>
             for (int i = 0; i < n; i++)
             {
                 var det = detections[i];
-                negScores[i] = -_numOps.ToDouble(det.Confidence);
+                double conf = _numOps.ToDouble(det.Confidence);
+                negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
                 indices[i] = i;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
                 x1[i] = bx1;
@@ -161,7 +162,8 @@ public class NMS<T>
             for (int i = 0; i < n; i++)
             {
                 var det = detections[i];
-                negScores[i] = -_numOps.ToDouble(det.Confidence);
+                double conf = _numOps.ToDouble(det.Confidence);
+                negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
                 indices[i] = i;
                 classIds[i] = det.ClassId;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();

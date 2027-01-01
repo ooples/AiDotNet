@@ -91,9 +91,9 @@ public class BlockedKFoldStrategy<T> : ICrossValidationStrategy<T>
             int valStart = fold * foldSize;
             int valEnd = (fold == _nFolds - 1) ? dataSize : (fold + 1) * foldSize;
 
-            // Define exclusion zone (validation + gap on both sides)
-            int excludeStart = Math.Max(0, valStart - _gapSize);
-            int excludeEnd = Math.Min(dataSize, valEnd + _gapSize);
+            // Define exclusion zone (validation + gap on both sides), using long arithmetic to prevent overflow
+            int excludeStart = (int)Math.Max(0L, (long)valStart - _gapSize);
+            int excludeEnd = (int)Math.Min((long)dataSize, (long)valEnd + _gapSize);
 
             int valLen = valEnd - valStart;
             int trainBeforeLen = excludeStart;

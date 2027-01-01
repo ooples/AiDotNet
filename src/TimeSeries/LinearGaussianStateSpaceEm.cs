@@ -288,12 +288,11 @@ internal static class LinearGaussianStateSpaceEm
             double pivot = Math.Sqrt(diagonal);
             l[j, j] = pivot;
             logDeterminant += 2.0 * Math.Log(pivot);
-            double invPivot = 1.0 / pivot;
             for (int i = j + 1; i < k; i++)
             {
                 double value = f[i, j];
                 for (int c = 0; c < j; c++) value -= l[i, c] * l[j, c];
-                l[i, j] = value * invPivot;
+                l[i, j] = value / pivot;
             }
         }
 

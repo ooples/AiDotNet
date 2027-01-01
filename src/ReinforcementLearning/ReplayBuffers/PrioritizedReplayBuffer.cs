@@ -175,7 +175,7 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
                 upperBound += mass;
             }
 
-            if (!double.IsInfinity(upperBound))
+            if (upperBound < double.MaxValue * 0.5)
             {
                 // Fast path: root sum is guaranteed finite, so we can apply updates directly in-place
                 // without allocating staging dictionaries. Duplicate slots naturally take the last update.

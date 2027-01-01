@@ -391,9 +391,9 @@ internal static class FeatureScoringTensorOps
         var ops = MathHelper.GetNumericOperations<T>();
         int n = values.Shape.Length > 1 ? values.Shape[1] : 0;
         int take = Math.Min(k, n);
-        var slots = new List<(int[] Index, Tensor<T> Found)>(take);
         if (take <= 0)
-            return slots;
+            return new List<(int[] Index, Tensor<T> Found)>();
+        var slots = new List<(int[] Index, Tensor<T> Found)>(take);
 
         int m = values.Shape[0];
         if (CanUseDirectCpu<T>() && IsDense(values) && m > 0)

@@ -242,6 +242,7 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
     /// <summary>
     /// LIME's exponential kernel <c>sqrt(exp(-d^2 / width^2))</c> on the Euclidean distance d of the standardized
     /// offsets, with width <c>kernelWidth * sqrt(M)</c> (lime_tabular's default width is <c>0.75 * sqrt(M)</c>).
+    /// Retained for reflection-based unit test compatibility (<c>LIME_SampleWeights_UseLimeKernel</c>).
     /// </summary>
     private double[] ComputeWeights(double[,] offsets)
     {
@@ -450,12 +451,6 @@ public class LIMEExplainer<T> : ILocalExplainer<T, LIMEExplanationResult<T>>, IG
         do { u1 = rand.NextDouble(); } while (u1 == 0);
         double u2 = rand.NextDouble();
         return Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
-    }
-
-    private T PredictSingle(Vector<T> instance)
-    {
-        var predictions = _predictFunction(ExplainerTensorOps<T>.RowMatrix(instance));
-        return predictions[0];
     }
 
     private static TInput ConvertToModelInput<TInput>(Matrix<T> data)

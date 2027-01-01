@@ -848,7 +848,13 @@ public class ProbabilityCalibrator<T>
         int calLen = Math.Min(_vennCalibrationScores.Length, _vennCalibrationLabels.Length);
         if (calLen == 0)
         {
-            return TransformIsotonicRegression(scores);
+            var half = NumOps.FromDouble(0.5);
+            var emptyResult = new T[scores.Length];
+            for (int i = 0; i < emptyResult.Length; i++)
+            {
+                emptyResult[i] = half;
+            }
+            return emptyResult;
         }
 
         // Pre-sort calibration set once (stable ascending, NaN first)

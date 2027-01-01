@@ -574,9 +574,9 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
 
                             if (borderPad)
                             {
-                                if (sx < 0f) sx = 0f;
+                                if (!(sx >= 0f)) sx = 0f;
                                 else if (sx > maxX) sx = maxX;
-                                if (sy < 0f) sy = 0f;
+                                if (!(sy >= 0f)) sy = 0f;
                                 else if (sy > maxY) sy = maxY;
 
                                 int x0 = (int)Math.Floor(sx);
@@ -666,9 +666,9 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
 
                             if (borderPad)
                             {
-                                if (sx < 0.0) sx = 0.0;
+                                if (!(sx >= 0.0)) sx = 0.0;
                                 else if (sx > maxX) sx = maxX;
-                                if (sy < 0.0) sy = 0.0;
+                                if (!(sy >= 0.0)) sy = 0.0;
                                 else if (sy > maxY) sy = maxY;
 
                                 int x0 = (int)Math.Floor(sx);

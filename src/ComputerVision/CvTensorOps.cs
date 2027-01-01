@@ -441,11 +441,22 @@ internal static class CvTensorOps<T>
                     for (int ch = 0; ch < c; ch++)
                     {
                         double m = mean[ch];
-                        double invS = 1.0 / std[ch];
+                        double s = std[ch];
+                        double invS = 1.0 / s;
                         int off = bOff + ch * plane;
-                        for (int i = 0; i < plane; i++)
+                        if (double.IsInfinity(invS))
                         {
-                            Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - m) * invS;
+                            for (int i = 0; i < plane; i++)
+                            {
+                                Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - m) / s;
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < plane; i++)
+                            {
+                                Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - m) * invS;
+                            }
                         }
                     }
                 }

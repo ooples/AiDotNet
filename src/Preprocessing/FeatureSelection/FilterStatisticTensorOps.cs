@@ -150,19 +150,32 @@ internal static class FilterStatisticTensorOps
         if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             int srcCols = data.Columns;
-            var result = new Matrix<T>(rows, outCols);
-            ref T src = ref MemoryMarshal.GetReference(data.AsSpan());
-            ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-            for (int r = 0; r < rows; r++)
+            bool allInRange = true;
+            for (int c = 0; c < outCols; c++)
             {
-                int srcRow = r * srcCols;
-                int dstRow = r * outCols;
-                for (int c = 0; c < outCols; c++)
+                if ((uint)columns[c] >= (uint)srcCols)
                 {
-                    Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + columns[c]);
+                    allInRange = false;
+                    break;
                 }
             }
-            return result;
+
+            if (allInRange)
+            {
+                var result = new Matrix<T>(rows, outCols);
+                ref T src = ref MemoryMarshal.GetReference(data.AsSpan());
+                ref T dst = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+                for (int r = 0; r < rows; r++)
+                {
+                    int srcRow = r * srcCols;
+                    int dstRow = r * outCols;
+                    for (int c = 0; c < outCols; c++)
+                    {
+                        Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + columns[c]);
+                    }
+                }
+                return result;
+            }
         }
 
         var indices = new Tensor<int>((int[])columns.Clone(), new[] { outCols });

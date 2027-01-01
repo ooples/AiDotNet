@@ -316,7 +316,7 @@ public class IntegratedGradientsExplainer<T> : ILocalExplainer<T, IntegratedGrad
             BaselinePrediction = baselinePredVal,
             InputPrediction = inputPredVal,
             ConvergenceDelta = convergenceDelta,
-            FeatureNames = _featureNames ?? GetDefaultFeatureNames(),
+            FeatureNames = _featureNames ?? (string[])GetDefaultFeatureNames().Clone(),
             OutputIndex = outputIndex,
             NumSteps = _numSteps
         };
