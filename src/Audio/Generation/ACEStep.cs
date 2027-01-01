@@ -43,13 +43,14 @@ namespace AiDotNet.Audio.Generation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(string), typeof(Tensor<>))]
 [ResearchPaper("ACE-Step: A Step Towards Music Generation Foundation Model", "https://doi.org/10.48550/arXiv.2501.09263", Year = 2024, Authors = "Yushen Chen, Liwei Deng, Ziyang Ma, Kehan Chen, Yongqi Wang, Jianwei Yu, Dong Yu")]
-[PaperOptimizer(OptimizerKind.AdamW, Beta1 = 0.8, Beta2 = 0.9, WeightDecay = 0.01,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Beta1 = 0.8, Beta2 = 0.9, WeightDecay = 0.01,
+                MaxGradientNorm = 0.5,
                 WarmupSteps = 4000, Schedule = LearningRateSchedulerType.LinearWarmup,
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Constant,
-                Source = "Gong et al. 2025, Sec. 4: AdamW with a weight decay of 1e-2 and betas of "
-                        + "(0.8, 0.9), warming up over the first 4,000 steps. The paper states no decay "
-                        + "after the warm-up and no peak rate, so the rate is not declared and the tail "
-                        + "is left constant.")]
+                Source = "Gong et al. 2025, appendix A, Table 4 (ACE-Step Model Training Details): AdamW with a "
+                        + "weight decay of 1e-2 and betas of (0.8, 0.9), gradient clipping at a max norm of 0.5, and "
+                        + "a learning rate of 1e-4 with linear warm-up over the first 4,000 steps. The table states "
+                        + "no decay after the warm-up, so the tail is left constant.")]
 public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
 {
     /// <inheritdoc />
@@ -157,6 +158,9 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
                     InitialLearningRate = _options.LearningRate,
                     Beta1 = 0.8,
                     Beta2 = 0.9,
+                    WeightDecay = 0.01,
+                    EnableGradientClipping = true,
+                    MaxGradientNorm = 0.5,
                 }));
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);

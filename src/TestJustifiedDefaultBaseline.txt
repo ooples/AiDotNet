@@ -21,9 +21,7 @@
 1	AiDotNet.NeuralNetworks.ConvolutionalNeuralNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.DeepBeliefNetwork`1.ctor
 2	AiDotNet.NeuralNetworks.DeepBoltzmannMachine`1.ctor
-1	AiDotNet.NeuralNetworks.DenseNetNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.FeedForwardNeuralNetwork`1.ctor
-1	AiDotNet.NeuralNetworks.GRUNeuralNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.HopeNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.HyperbolicNeuralNetwork`1.ctor
 1	AiDotNet.NeuralNetworks.Layers.SpikingNetworkCore`1.SpikingInitSeed

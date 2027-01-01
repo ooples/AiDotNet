@@ -115,9 +115,9 @@ public partial class VoxtLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
             LearningRateScheduler = new NoamSchedule(width, warmup, _options.LearningRate * Math.Sqrt((double)width * warmup)),
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         };
-        if (_options.WeightDecay > 0)
-            options.Regularization = new AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>>(
-                new Models.RegularizationOptions { Strength = _options.WeightDecay });
+        // ESPnet's weight_decay on torch.optim.Adam is a coupled L2 term, so it is L2 regularization of that strength.
+        PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(
+            options, _options.WeightDecay);
         return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options);
     }
 

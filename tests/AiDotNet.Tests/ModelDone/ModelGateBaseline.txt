@@ -220,7 +220,6 @@
 1	Defaults|AiDotNet.Audio.Foundations.WavLM`1|Options.ActivationDropout=0
 1	Defaults|AiDotNet.Audio.Foundations.WavLM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Foundations.WavLM`1|Options.LearningRate=5E-05
-1	Defaults|AiDotNet.Audio.Generation.ACEStep`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.Audio.Generation.ACEStep`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.Audio.Generation.ACEStep`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Audio.Generation.AudioLM`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
@@ -238,7 +237,6 @@
 1	Defaults|AiDotNet.Audio.Generation.SoundStream`1|Options.QuantizerDropout=True
 1	Defaults|AiDotNet.Audio.Generation.YuE`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.Audio.Generation.YuE`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.Audio.Generation.YuE`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Audio.LanguageIdentification.VoxLingua107Identifier`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.Audio.LanguageIdentification.VoxLingua107Identifier`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
@@ -976,7 +974,7 @@
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1|Options.WarmupSteps=10
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.Chronos`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.03, LearningRateScheduler=PolynomialLRScheduler)
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.Chronos`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.Finance.Forecasting.Foundation.FlowState`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
+1	Defaults|AiDotNet.Finance.Forecasting.Foundation.FlowState`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.05, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.FlowState`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.GPT4TS`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.GPT4TS`1|Options.DropoutRate=0.1
@@ -1100,7 +1098,6 @@
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.WaveNet`1|Options.Epochs=100
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.WaveNet`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.Finance.Forecasting.StateSpace.Hippo`1|Options.DropoutRate=0
-1	Defaults|AiDotNet.Finance.Forecasting.StateSpace.Mamba2`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Finance.Forecasting.StateSpace.Mamba2`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.StateSpace.Mamba`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Finance.Forecasting.StateSpace.Mamba`1|Options.DropoutRate=0.1
@@ -1280,7 +1277,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.DeepQNetwork`1|Options.GradientMomentum=0.95
 1	Defaults|AiDotNet.NeuralNetworks.DeepQNetwork`1|Options.LearningRate=0.00025
 1	Defaults|AiDotNet.NeuralNetworks.DeepQNetwork`1|Options.SquaredGradientMomentum=0.95
-1	Defaults|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.0001, UseAMSGrad=True)
 1	Defaults|AiDotNet.NeuralNetworks.DifferentiableNeuralComputer`1|Optimizer=RootMeanSquarePropagationOptimizer(InitialLearningRate=0.0001, Epsilon=1E-10, MaxGradientNorm=50)
 1	Defaults|AiDotNet.NeuralNetworks.EagleLanguageModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.EchoStateNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
@@ -1297,10 +1293,10 @@
 1	Defaults|AiDotNet.NeuralNetworks.FinchLanguageModel`1|Options.MaxGradientNorm=1
 1	Defaults|AiDotNet.NeuralNetworks.FinchLanguageModel`1|Options.MinLearningRate=2E-05
 1	Defaults|AiDotNet.NeuralNetworks.FinchLanguageModel`1|Options.WeightDecay=0.001
-1	Defaults|AiDotNet.NeuralNetworks.FlamingoNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=1E-05)
+1	Defaults|AiDotNet.NeuralNetworks.FlamingoNeuralNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=1E-05, WeightDecay=0.1)
 1	Defaults|AiDotNet.NeuralNetworks.FlamingoNeuralNetwork`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.NeuralNetworks.GLALanguageModel`1|Options.LearningRate=0.0003
-1	Defaults|AiDotNet.NeuralNetworks.GRUNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
+1	Defaults|AiDotNet.NeuralNetworks.GRUNeuralNetwork`1|Optimizer=AdaDeltaOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.GRUNeuralNetwork`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.NeuralNetworks.GatedDeltaNetLanguageModel`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0003)
 1	Defaults|AiDotNet.NeuralNetworks.GloVe`1|Optimizer=AdagradOptimizer(InitialLearningRate=0.05)
@@ -1431,7 +1427,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.VisionTransformer`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.VoxelCNN`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.VoxelCNN`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.NeuralNetworks.WGANGP`1|Optimizer=AdamOptimizer(InitialLearningRate=0.0001, Beta1=0, Beta2=0.9)
 1	Defaults|AiDotNet.NeuralNetworks.WGANGP`1|Options.Beta1=0
 1	Defaults|AiDotNet.NeuralNetworks.WGANGP`1|Options.Beta2=0.9
 1	Defaults|AiDotNet.NeuralNetworks.WGANGP`1|Options.InitialLearningRate=0.0002
@@ -2313,7 +2308,7 @@
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.CIFEncoder`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTC`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducer`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=LinearWarmupScheduler)
-1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.ContextNet`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
+1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.ContextNet`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=NoamSchedule)
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.ContextNet`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformer`1|Optimizer=AdaDeltaOptimizer(InitialLearningRate=0.001, MaxGradientNorm=10)
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.EBranchformer`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
@@ -2326,7 +2321,6 @@
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0.0005, LearningRateScheduler=NoamHoldAnnealingScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Options.LearningRateDecayPower=1
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Options.PeakLearningRate=0.002
@@ -2463,7 +2457,6 @@
 1	Defaults|AiDotNet.SpeechRecognition.Specialized.MedicalASR`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.SpeechRecognition.Specialized.SpeakerDiarizedASR`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.SpeechRecognition.Specialized.SpeakerDiarizedASR`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.SpeechRecognition.Specialized.VoxtLM`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=NoamSchedule)
 1	Defaults|AiDotNet.SpeechRecognition.Specialized.VoxtLM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.SpeechRecognition.Specialized.VoxtLM`1|Options.LabelSmoothing=0.1
 1	Defaults|AiDotNet.SpeechRecognition.Specialized.VoxtLM`1|Options.LearningRate=0.001
@@ -3650,7 +3643,7 @@
 1	Defaults|AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.0005, UseAMSGrad=True)
 1	Defaults|AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.0005, UseAMSGrad=True)
 1	Defaults|AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.Video.ActionRecognition.SlowFast`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
+1	Defaults|AiDotNet.Video.ActionRecognition.SlowFast`1|Optimizer=MomentumOptimizer(InitialLearningRate=0.001, UseAdaptiveMomentum=False, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Video.ActionRecognition.TimeSformer`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Video.ActionRecognition.VideoMAE`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Video.Denoising.BSVD`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(Beta2=0.99, UseAdaptiveBetas=False, MaxGradientNorm=5)
