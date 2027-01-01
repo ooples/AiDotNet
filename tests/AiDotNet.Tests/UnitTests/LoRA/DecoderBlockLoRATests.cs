@@ -382,6 +382,23 @@ public class DecoderBlockLoRATests
         Assert.Throws<InvalidOperationException>(() => saved.SetExtraParameters(new Vector<double>(count - 1)));
     }
 
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Kinds))]
+    public async Task EveryKind_OnTheOutputLayer_ReadsASequence(LoRAAdapterKind kind)
+    {
+        // Without target modules the output layer gets an adapter too, and it reads [batch, steps, width].
+        await Task.Yield();
+        var network = Decoder();
+        Adapt(network, new DefaultLoRAConfiguration<double>(Rank, 4) { AdapterKind = kind });
+        Assert.IsAssignableFrom<ILoRAAdapter<double>>(network.Layers[^1]);
+        Train(network);
+        var output = Output(network);
+        Assert.Equal(Steps * Vocab, output.Length);
+        LoRAAdapterMerger.MergeInPlace(network);
+        Assert.False(LoRAAdapterMerger.HasAdapters(network));
+        Assert.True(Largest(output, Output(network)) < 1e-6);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ABlockWithoutAdapters_HasTheParametersItAlwaysHad()
     {

@@ -300,8 +300,8 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
         // VeRA forward: d * (B * A * input) * b * scaling
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
+        int inputSize = input.Shape[input.Shape.Length - 1];
+        int batchSize = input.Length / inputSize; // every row of a batch, and every step of a sequence
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
         // Compute: input * A (shared, frozen) → [batchSize, rank]
@@ -325,7 +325,7 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> veraOutput = Engine.TensorMultiplyScalar(afterD, scaling);
 
         // Sum base output and VeRA output
-        Tensor<T> result = Engine.TensorAdd(baseOutput, veraOutput);
+        Tensor<T> result = Engine.TensorAdd(baseOutput, Engine.Reshape(veraOutput, baseOutput._shape));
 
         return result;
     }

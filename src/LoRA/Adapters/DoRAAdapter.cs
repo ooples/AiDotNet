@@ -318,7 +318,7 @@ public partial class DoRAAdapter<T> : LoRAAdapterBase<T>
     {
         int inputSize = GetInputShape()[0];
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-        int batchSize = input.Shape[0];
+        int batchSize = input.Length / inputSize; // every row of a batch, and every step of a sequence
         var (weights, bias) = BaseWeightsAndBias(outputSize, inputSize);
 
         // Everything that trains stays a tensor the whole way through: copied into a Matrix, it left the gradient tape and
@@ -340,7 +340,11 @@ public partial class DoRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> output = Engine.TensorMultiply(
             Engine.TensorMatMul(Engine.Reshape(input, [batchSize, inputSize]), adapted),
             Engine.TensorDivide(Engine.Reshape(_magnitude, [1, outputSize]), norms));
-        return bias is null ? output : Engine.TensorAdd(output, Engine.Reshape(bias, [1, outputSize]));
+        if (bias is not null) output = Engine.TensorAdd(output, Engine.Reshape(bias, [1, outputSize]));
+        if (input.Shape.Length < 3) return output;
+        int[] shape = input.Shape.ToArray();
+        shape[shape.Length - 1] = outputSize;
+        return Engine.Reshape(output, shape);
     }
 
     /// <summary>The base layer's weights as [inputSize, outputSize] and its bias, or null when it has none.</summary>
