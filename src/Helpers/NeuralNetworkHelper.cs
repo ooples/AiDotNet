@@ -107,6 +107,27 @@ public static class NeuralNetworkHelper<T>
             : GetDefaultLogitsLossFunction(architecture.TaskType);
 
     /// <summary>
+    /// The default loss for a network whose output layer emits raw scores, chosen by the task its architecture
+    /// declares: the with-logits cross-entropy of <see cref="GetDefaultLogitsLossFunction"/> when the task classifies,
+    /// and <paramref name="otherwise"/> for every other task.
+    /// </summary>
+    /// <param name="architecture">The architecture, whose task chooses the loss; null leaves <paramref name="otherwise"/>.</param>
+    /// <param name="otherwise">The network's own loss for tasks that do not classify.</param>
+    /// <remarks>
+    /// Squared error on class scores treats a label as a regression target and does not train a classifier the way
+    /// its paper does. Only classification tasks change, so a network that regresses or embeds keeps its loss.
+    /// </remarks>
+    internal static ILossFunction<T> GetDefaultLossForRawScoreHead(NeuralNetworkArchitecture<T>? architecture, ILossFunction<T> otherwise)
+        => architecture is not null && IsClassificationTask(architecture.TaskType)
+            ? GetDefaultLogitsLossFunction(architecture.TaskType)
+            : otherwise;
+
+    /// <summary>True for the tasks whose targets are class labels.</summary>
+    internal static bool IsClassificationTask(NeuralNetworkTaskType taskType) => taskType is NeuralNetworkTaskType.BinaryClassification
+        or NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.MultiLabelClassification
+        or NeuralNetworkTaskType.SequenceClassification or NeuralNetworkTaskType.ImageClassification;
+
+    /// <summary>
     /// The output activation of a default stack, so that the network's loss reads what it expects: sigmoid for the losses
     /// over independent probabilities (binary cross-entropy, Dice), softmax for categorical cross-entropy, none for a
     /// loss that reads raw scores. The network then predicts raw scores, as ResNet and VGG do.

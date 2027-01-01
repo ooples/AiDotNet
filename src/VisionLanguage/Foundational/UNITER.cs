@@ -55,11 +55,13 @@ namespace AiDotNet.VisionLanguage.Foundational;
     Year = 2020,
     Authors = "Chen et al."
 )]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 3e-4, WeightDecay = 0.01,
-                Source = "Chen et al. 2020, Sec. 4: the AdamW optimizer with a learning rate of 3e-4 "
-                        + "and a weight decay of 0.01. The batch of 10240 input units elsewhere belongs "
-                        + "to VQA fine-tuning rather than pre-training, so no reference batch size is "
-                        + "declared.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, WeightDecay = 0.01, Beta1 = 0.9, Beta2 = 0.98, Epsilon = 1e-6,
+                MaxGradientNorm = 5, WarmupSteps = 10000, TrainingSteps = 200000,
+                Provenance = RecipeProvenance.ReleasedCode,
+                Source = "Chen et al. 2020 state no pre-training rate; the 3e-4 of their appendix is VQA fine-tuning. The "
+                        + "authors' ChenRocks/UNITER (1dbfa62), config/pretrain-indomain-base-8gpu.json: adamw at 5e-5, "
+                        + "betas (0.9, 0.98), weight decay 0.01, grad_norm 5.0, 10000 warmup steps of 200000 (optim/sched.py "
+                        + "warmup_linear: linear warmup, then linear decay to 0); optim/adamw.py defaults eps to 1e-6.")]
 public partial class UNITER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusionModel<T>
 {
     private readonly UNITEROptions _options;

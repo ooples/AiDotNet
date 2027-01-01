@@ -65,7 +65,7 @@ namespace AiDotNet.NeuralNetworks;
                 WarmupSteps = 5000, MaxGradientNorm = 1.0,
                 Schedule = LearningRateSchedulerType.LinearWarmup,
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Constant,
-                Source = "Alayrac et al. 2022, Sec. 3.4: AdamW with global norm clipping of 1 and a "
+                Source = "Alayrac et al. 2022, appendix B.1.2 (Loss and optimisation): AdamW with global norm clipping of 1 and a "
                         + "weight decay of 0.1 on the trainable parameters other than the Perceiver "
                         + "Resampler, which uses none. The learning rate rises linearly from 0 to 1e-4 "
                         + "over the first 5000 steps and is then held constant -- the paper states it "
@@ -223,15 +223,16 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
 
         // Use factory to create appropriate tokenizer for the backbone, or use provided tokenizer
         _tokenizer = tokenizer ?? Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(_options.LanguageModelBackbone);
-        // Hand-built on purpose (options learning rate, gradient clipping), so it is verified against
+        // Hand-built on purpose (options learning rate; appendix B.1.2 AdamW decay 0.1 and clipping 1), so it is verified against
         // the declared recipe rather than replaced by it. This is the only construction left now the
         // ONNX constructor is gone, so it is also what keeps [PaperOptimizer] wired (AIDN104).
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
-                new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = _options.LearningRate,
+                    WeightDecay = 0.1,
                     MaxGradientNorm = 1.0
                 }));
         _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();

@@ -68,9 +68,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
+        state.DeclareString("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
         state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
-        state.DeclareString("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
         if (this is IInternalStateRegistrant registrant)
             registrant.RegisterInternalState(state);
     }
@@ -340,6 +340,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (!_declaredStateRegistered)
             {
                 _declaredStateRegistered = true;
+                DeclareWeightAverageState(_declaredState);
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
                 _declaredState.DeclareConstruction(this);
@@ -795,6 +796,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </para>
     /// </remarks>
     protected ILossFunction<T> LossFunction;
+
+    /// <summary>
+    /// The rows the running training call restricts its loss to (a graph model's masked node training), or null when the
+    /// loss covers every row. A compiled plan traces the loss it commits with, so this is part of the plan's identity.
+    /// </summary>
+    private protected bool[]? TrainingRowMask;
+
+    // The TrainingRowMask the fused plan was traced under; compared on every step once the plan has committed.
+    private bool[]? _fusedPlanTrainingRowMask;
 
     /// <summary>
     /// Optional pluggable credit-assignment (learning) rule. When null (the default), gradients are produced
@@ -8445,6 +8455,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </returns>
     public virtual Tensor<T> Predict(Tensor<T> input)
     {
+        if (TryPredictWithWeightAverage(input, out var averaged)) return averaged;
         if (PredictionBatchRows(input) is not int rows) return PredictFunnel(input, differentiable: false);
         // Also for an override of PredictInBatches that calls Predict, which would split the same input again.
         using var chosen = new ChosenBatchSize(this);
@@ -17151,12 +17162,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             bool succeeded = false;
             try
             {
+                BeginWeightAverageStep();
                 step();
                 succeeded = true;
                 foreach (var layer in Layers)
                     (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
                 // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
                 PruningSchedule?.AfterOptimizerStep(this);
+                // The weight average (ModelOptions.EmaDecay) follows the constrained, pruned weights.
+                UpdateWeightAverage();
             }
             finally
             {
@@ -21894,6 +21908,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (loss is null)
             return EmitFusedMissAndFallback("loss function not derived from LossFunctionBase<T>");
 
+        // A committed plan replays the loss it was traced with, a row-masked loss included, and never reads LossFunction
+        // again: replayed under another mask, or none, it would keep training on the first call's rows. Its optimizer
+        // moments cannot move to the eager optimizer or to a plan traced again, so the change is refused.
+        if (!FusedSession.IsCommitted)
+            _fusedPlanTrainingRowMask = TrainingRowMask is { } rowMask ? (bool[])rowMask.Clone() : null;
+        else if (!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(_fusedPlanTrainingRowMask, TrainingRowMask))
+            throw new InvalidOperationException(
+                $"{GetType().Name}'s compiled training plan was traced with a different training mask (or none). The plan keeps " +
+                "the loss of the mask it committed with, and its optimizer moments cannot move to the eager optimizer, so " +
+                "training under another mask would silently keep the first split. Train each split on its own model instance.");
+
         // Everything below is the shared fused lifecycle (optimizer mapping, regularization and clip rules, the
         // per-step transient arena, the #1822 persistence check, the committed state): FusedTrainingSession owns it
         // for every base class. What stays here is what only a NeuralNetworkBase knows: its gates above, its
@@ -24162,17 +24187,26 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <param name="optimizer">The optimizer of the step. When its options leave biases and normalization parameters out of
     /// weight decay, every parameter with at most one dimension is excluded too (the rule of BEiT and MAE).</param>
-    internal HashSet<Tensor<T>> DecayExcludedParameters(object? optimizer)
+    /// <param name="exemptVectors">False leaves that rule out, for a caller that applies it itself.</param>
+    internal HashSet<Tensor<T>> DecayExcludedParameters(object? optimizer, bool exemptVectors = true)
     {
         var excluded = new List<Tensor<T>>();
         var seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var layer in Layers)
             if (layer is not null && ExcludesFromWeightDecay(layer))
                 Training.TapeTrainingStep<T>.CollectLayerParameters(layer, excluded, seen, materializedOnly: false);
-        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { ExcludesBiasAndNormFromWeightDecay: true })
+        if (exemptVectors && optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { ExcludesBiasAndNormFromWeightDecay: true })
         {
             foreach (var parameter in CollectModelTrainableTensors())
                 if (parameter.Rank <= 1) seen.Add(parameter);
+        }
+
+        if (optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> stepping
+            && OptimizerRegularizationOf(stepping) is FirstLayerWeightsL2Regularization<T>)
+        {
+            var first = Layers.OfType<Layers.GraphConvolutionalLayer<T>>().FirstOrDefault()?.GetTrainableParameters().FirstOrDefault();
+            foreach (var parameter in CollectModelTrainableTensors())
+                if (!ReferenceEquals(parameter, first)) seen.Add(parameter);
         }
 
         return seen;
@@ -29218,47 +29252,57 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </para>
     /// </remarks>
     /// <summary>
-    /// The per-layer <see cref="Layers.LayerBase{T}.RandomSeed"/> values in the order
-    /// <see cref="CopyLayerRandomSeedRecursive"/> walks them, so a loaded model draws the same dropout and other
-    /// stochastic streams as a copy of the model it was saved from.
+    /// Writes the per-layer random seeds and the seed-wiring latch, in the order
+    /// <see cref="CopyLayerRandomSeedsTo"/> walks the layers, so a saved model carries what a deep copy carries.
     /// </summary>
     /// <remarks>
-    /// Layer serialization does not carry the seed. Without it a loaded model kept the seeds of the fresh instance it
-    /// was loaded into, and training it again diverged from training a copy (MobileNetV3's dropout, for one).
+    /// A loaded model is built fresh, and its stochastic non-trainable layers (dropout) took seeds of their own. Those
+    /// layers hold no weights, so the file did not restore them: training a loaded model further drew other dropout
+    /// masks than training a copy of the same model, and the two ended with different weights.
     /// </remarks>
     private string? CaptureLayerRandomSeeds()
     {
         var seeds = new List<string>();
         foreach (var layer in _layers) CollectLayerRandomSeeds(layer, seeds);
-        return seeds.Count == 0 ? null : string.Join(",", seeds);
+        var sb = new System.Text.StringBuilder();
+        sb.Append(_layerRandomSeedsWired ? '1' : '0').Append('|');
+        sb.Append(_wiredLayerRandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+        sb.Append(string.Join(",", seeds));
+        return sb.ToString();
     }
 
     private static void CollectLayerRandomSeeds(ILayer<T> layer, List<string> seeds)
     {
-        if (layer is not Layers.LayerBase<T> layerBase) return;
-        seeds.Add(layerBase.RandomSeed is int seed ? seed.ToString(System.Globalization.CultureInfo.InvariantCulture) : "-");
-        foreach (var sub in layerBase.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
+        if (layer is not Layers.LayerBase<T> baseLayer) return;
+        seeds.Add(baseLayer.RandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+        foreach (var sub in baseLayer.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
     }
 
-    private void RestoreLayerRandomSeeds(string? serialized)
+    private void RestoreLayerRandomSeeds(string? text)
     {
-        // A file saved before the seeds were recorded leaves the layers as constructed.
-        if (serialized is null || serialized.Length == 0) return;
-        var seeds = new Queue<string>(serialized.Split(','));
-        foreach (var layer in _layers)
-        {
-            if (seeds.Count == 0) return;
-            RestoreLayerRandomSeedRecursive(layer, seeds);
-        }
+        // A null test the older frameworks' flow analysis follows: their IsNullOrEmpty carries no annotation.
+        if (text is null || text.Length == 0) return;
+        var parts = text.Split('|');
+        if (parts.Length != 3) return;
+        var seeds = parts[2].Length == 0 ? Array.Empty<string>() : parts[2].Split(',');
+        // A model whose layers are not the ones saved keeps its own seeds rather than taking shifted ones.
+        var current = new List<string>();
+        foreach (var layer in _layers) CollectLayerRandomSeeds(layer, current);
+        if (current.Count != seeds.Length) return;
+        int index = 0;
+        foreach (var layer in _layers) ApplyLayerRandomSeeds(layer, seeds, ref index);
+        _layerRandomSeedsWired = parts[0] == "1";
+        _wiredLayerRandomSeed = int.TryParse(parts[1], System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int wired) ? wired : null;
     }
 
-    private static void RestoreLayerRandomSeedRecursive(ILayer<T> layer, Queue<string> seeds)
+    private static void ApplyLayerRandomSeeds(ILayer<T> layer, string[] seeds, ref int index)
     {
-        if (layer is not Layers.LayerBase<T> layerBase || seeds.Count == 0) return;
-        string entry = seeds.Dequeue();
-        layerBase.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
+        if (layer is not Layers.LayerBase<T> baseLayer || index >= seeds.Length) return;
+        string entry = seeds[index++];
+        baseLayer.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
             System.Globalization.CultureInfo.InvariantCulture, out int seed) ? seed : null;
-        foreach (var sub in layerBase.GetSubLayers()) RestoreLayerRandomSeedRecursive(sub, seeds);
+        foreach (var sub in baseLayer.GetSubLayers()) ApplyLayerRandomSeeds(sub, seeds, ref index);
     }
 
     private void CopyLayerRandomSeedsTo(NeuralNetworkBase<T> destination)
@@ -31686,4 +31730,160 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 internal static class WeightStreamingAutoDetectGate
 {
     internal static readonly object Sync = new();
+}
+
+/// <summary>
+/// The exponential moving average (EMA) of the weights that <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> asks for, kept as a
+/// separate copy of the network.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The copy is a whole network rather than a vector so that a model can run it: self-distillation models (DINOv3)
+/// forward their teacher through it at every step, and <see cref="AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights"/> predicts with it.
+/// It is updated in the optimizer-step hook every training path goes through (each <c>Train</c> step, gradient
+/// accumulation, and the builder's in-memory and streaming loops), so no path trains without averaging.
+/// </para>
+/// <para>
+/// Update, after every successful optimizer step: <c>average = decay * average + (1 - decay) * weights</c>
+/// (Polyak and Juditsky 1992). The average starts from the weights before the first step, as the teacher of
+/// DINO (Caron et al. 2021, Alg. 1) does. Only trainable parameters are averaged.
+/// </para>
+/// </remarks>
+public abstract partial class NeuralNetworkBase<T>
+{
+    // The averaged copy, or null while averaging is off or before the first step. A copy never keeps one of its own.
+    [AiDotNet.Attributes.Scratch]
+    private NeuralNetworkBase<T>? _weightAverage;
+
+    // A restored average whose copy has not been built yet; the copy is built on first use.
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T>? _pendingWeightAverage;
+
+    // True on the averaged copy itself, which must neither average nor redirect its predictions.
+    [AiDotNet.Attributes.Scratch]
+    private bool _isWeightAverageCopy;
+
+    /// <summary>The averaged copy as it stands, without building one; for tests and diagnostics.</summary>
+    internal NeuralNetworkBase<T>? GetCurrentWeightAverage() => _weightAverage;
+
+    /// <summary>The configured decay, or 0 when no average is kept.</summary>
+    private protected double WeightAverageDecay
+    {
+        get
+        {
+            if (_isWeightAverageCopy) return 0.0;
+            double decay = GetOptions()?.EmaDecay ?? 0.0;
+            if (double.IsNaN(decay) || decay < 0.0 || decay >= 1.0)
+                throw new InvalidOperationException(
+                    $"EmaDecay must be in [0, 1); it is {decay}. 0 keeps no average.");
+            return decay;
+        }
+    }
+
+    /// <summary>
+    /// The averaged copy of this network, built from the current weights if it does not exist yet; null when
+    /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> is 0 or the weights are not initialized yet.
+    /// </summary>
+    /// <remarks>
+    /// A self-distillation model reads its teacher from here. The copy is in inference mode and its parameters are
+    /// never stepped by an optimizer; only the average update writes them.
+    /// </remarks>
+    private protected NeuralNetworkBase<T>? WeightAverageModel()
+    {
+        if (WeightAverageDecay == 0.0) return null;
+        if (_weightAverage is not null) return _weightAverage;
+        if (HasUninitializedParameters) return null;
+
+        var pending = _pendingWeightAverage;
+        _pendingWeightAverage = null;
+        if (DeepCopy() is not NeuralNetworkBase<T> copy)
+            throw new InvalidOperationException($"{GetType().Name}.DeepCopy did not return a network, so no weight average can be kept.");
+        copy._isWeightAverageCopy = true;
+        copy._weightAverage = null;
+        copy._pendingWeightAverage = null;
+        copy.SetTrainingMode(false);
+        if (pending is not null)
+        {
+            if (pending.Length != copy.ParameterCount)
+                throw new InvalidOperationException(
+                    $"The saved weight average has {pending.Length} values but the network has {copy.ParameterCount} parameters.");
+            copy.SetParameters(pending);
+        }
+
+        _weightAverage = copy;
+        return copy;
+    }
+
+    /// <summary>
+    /// The averaged copy if training or a restored checkpoint has produced one, otherwise null. Before any step the
+    /// average equals the weights, so evaluation reads the weights rather than building a copy.
+    /// </summary>
+    private protected NeuralNetworkBase<T>? TrainedWeightAverageModel()
+        => _weightAverage ?? (_pendingWeightAverage is null ? null : WeightAverageModel());
+
+    /// <summary>Called before every optimizer step: makes sure the average starts from the weights before it.</summary>
+    private void BeginWeightAverageStep()
+    {
+        _ = WeightAverageModel();
+    }
+
+    /// <summary>Called after every successful optimizer step: moves the average toward the new weights.</summary>
+    private void UpdateWeightAverage()
+    {
+        double decay = WeightAverageDecay;
+        if (decay == 0.0) return;
+        // A copy that does not exist yet could not be built before the step (lazy layers took their shapes in it):
+        // the average starts from the weights after it.
+        if (_weightAverage is not { } average)
+        {
+            _ = WeightAverageModel();
+            return;
+        }
+
+        var live = CollectModelTrainableTensors();
+        var averaged = average.CollectModelTrainableTensors();
+        if (live.Count != averaged.Count)
+            throw new InvalidOperationException(
+                $"The weight average holds {averaged.Count} parameter tensors but the network trains {live.Count}.");
+
+        T keep = NumOps.FromDouble(decay);
+        T take = NumOps.FromDouble(1.0 - decay);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            for (int i = 0; i < live.Count; i++)
+            {
+                var source = live[i];
+                var target = averaged[i];
+                if (source.Length != target.Length)
+                    throw new InvalidOperationException(
+                        $"Parameter tensor {i} has {source.Length} values but its average has {target.Length}.");
+                var updated = Engine.TensorAdd(Engine.TensorMultiplyScalar(target, keep), Engine.TensorMultiplyScalar(source, take));
+                updated.AsSpan().CopyTo(target.AsWritableSpan());
+            }
+        }
+
+        average.InvalidateLayerWeightCaches();
+    }
+
+    /// <summary>
+    /// Predicts with the averaged copy when <see cref="AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights"/> is set and an average exists.
+    /// </summary>
+    private bool TryPredictWithWeightAverage(Tensor<T> input, out Tensor<T> output)
+    {
+        output = input;
+        if (_isWeightAverageCopy || GetOptions() is not { EvalWithEmaWeights: true }) return false;
+        if (TrainedWeightAverageModel() is not { } average) return false;
+        output = average.Predict(input);
+        return true;
+    }
+
+    /// <summary>Saves, loads and clones the average with the model.</summary>
+    private void DeclareWeightAverageState(AiDotNet.Models.ModelStateRegistry<T> registry)
+        => registry.Declare("NeuralNetworkBase._weightAverage",
+            () => _isWeightAverageCopy ? null : _weightAverage?.GetParameters() ?? _pendingWeightAverage,
+            restored =>
+            {
+                _weightAverage = null;
+                _pendingWeightAverage = restored;
+            });
 }

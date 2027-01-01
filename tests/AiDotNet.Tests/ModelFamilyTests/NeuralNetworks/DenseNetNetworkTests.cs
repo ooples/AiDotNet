@@ -27,7 +27,7 @@ public class DenseNetNetworkTests : NeuralNetworkModelTestBase<float>
             CustomBlockLayers = [4, 4, 4] // 3 blocks per CIFAR paper
         };
 
-        return new DenseNetNetwork<float>(options,
-            lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<float>());
+        // The model's own default loss: cross-entropy on the raw class scores, as the paper trains.
+        return new DenseNetNetwork<float>(options);
     }
 }

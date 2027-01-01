@@ -88,9 +88,10 @@ public class MetaDDPMOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
 
     /// <summary>
     /// Weight for EMA (exponential moving average) of model parameters for stable generation.
-    /// Default: 0.999.
+    /// Default: 0.999. This algorithm's own average, which it applies itself; it replaces the base weight average of
+    /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> for this algorithm.
     /// </summary>
-    public double EmaDecay { get; set; } = 0.999;
+    public new double EmaDecay { get; set; } = 0.999;
 
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>

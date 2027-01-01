@@ -53,7 +53,7 @@ public class GatedDeltaNetOptions : SequenceModelOptions
     /// <para><b>For Beginners:</b> How big a step the model takes each time it learns. The default is the
     /// value the paper's authors used, so training here starts from the same recipe they published.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 3e-4;
+    public double LearningRate { get; set; } = 4e-4;
 
     /// <summary>
     /// Throws if a required model dimension or consumed training setting is invalid.

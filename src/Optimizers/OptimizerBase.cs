@@ -36,15 +36,12 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <typeparam name="TInput">The type of input data for the model.</typeparam>
 /// <typeparam name="TOutput">The type of output data for the model.</typeparam>
-public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape,
-    IModelBoundAtConstruction
+public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape, IRecordsConstructionModel
 {
-    /// <inheritdoc/>
-    bool IModelBoundAtConstruction.ModelBoundAtConstruction => _modelBoundAtConstruction;
+    /// <inheritdoc />
+    bool IRecordsConstructionModel.ModelGivenAtConstruction => _modelGivenAtConstruction;
 
-    // Whether the constructor was handed a model. An optimizer a caller builds for a model's constructor cannot name
-    // that model yet, so it is bound later (by training); one the model's constructor builds names it from the start.
-    private readonly bool _modelBoundAtConstruction;
+    private readonly bool _modelGivenAtConstruction;
 
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -315,7 +312,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         OptimizationAlgorithmOptions<T, TInput, TOutput> options)
     {
         _model = model;
-        _modelBoundAtConstruction = model is not null;
+        _modelGivenAtConstruction = model is not null;
         NumOps = MathHelper.GetNumericOperations<T>();
         ApplyOptions(options ?? new OptimizationAlgorithmOptions<T, TInput, TOutput>());
         FitnessList = new List<T>();
@@ -4356,13 +4353,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
 }
 
-/// <summary>Tells whether an optimizer was given its model when it was constructed.</summary>
+/// <summary>
+/// Tells whether an optimizer was constructed already bound to its model.
+/// </summary>
 /// <remarks>
-/// A model's constructor that builds its own default optimizer passes itself; an optimizer a caller made and handed to
-/// that constructor could not, because the model did not exist yet. Copying a model relies on telling the two apart.
+/// A model that builds its default optimizer hands itself to the optimizer's constructor. An optimizer a caller made and
+/// passed to the model's constructor cannot name that model yet, and is bound to it only later. Copying a model tells
+/// the two apart by this, once both are bound to the model.
 /// </remarks>
-internal interface IModelBoundAtConstruction
+internal interface IRecordsConstructionModel
 {
-    /// <summary>Whether the optimizer's constructor received a model.</summary>
-    bool ModelBoundAtConstruction { get; }
+    /// <summary>Whether the optimizer's constructor was given a model.</summary>
+    bool ModelGivenAtConstruction { get; }
 }

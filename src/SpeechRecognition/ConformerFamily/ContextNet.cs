@@ -48,7 +48,7 @@ namespace AiDotNet.SpeechRecognition.ConformerFamily;
 [ResearchPaper("ContextNet: Improving Convolutional Neural Networks for Automatic Speech Recognition with Global Context", "https://arxiv.org/abs/2005.03191", Year = 2020, Authors = "Han et al.")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.0025, WeightDecay = 1e-6,
                 Schedule = LearningRateSchedulerType.Noam, WarmupSteps = 15000,
-                Source = "Han et al. 2020, Sec. 3: Adam with the transformer (Noam) learning rate schedule, 15k warm-up steps, a peak learning rate of 0.0025, and L2 regularization of 1e-6 on all trainable weights. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
+                Source = "Han et al. 2020, Sec. 3: Adam with the transformer (Noam) learning rate schedule, 15k warm-up steps, a peak learning rate of 0.0025, and L2 regularization of 1e-6 on all trainable weights.")]
 public partial class ContextNet<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
 {
     private readonly ContextNetOptions _options;
@@ -92,17 +92,16 @@ public partial class ContextNet<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         Options = _options;
         _options.Validate();
         _useNativeMode = true;
-        // Global-norm gradient clipping. The default-constructed optimizer applied no
-        // clipping at all, so a single update could move a deep CTC stack far enough to
-        // swing the output by orders of magnitude. Same remedy, and the same 1.0 bound,
-        // that the video models here already use (MoG, VideoCLIP) and that fixed the
-        // N-BEATS blow-up. Paired with the residual connections restored in
-        // CreateDefaultDeepCNNCTCLayers -- the architecture bounds the gain, this bounds
-        // the step.
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+        // Han et al. 2020, Sec. 3: Adam under the Noam schedule with 15k warm-up steps, a peak of 0.0025 and
+        // an L2 of 1e-6, built from the [PaperOptimizer] declaration and published to the trainer. Before, the
+        // field was verified but never reached training, which ran on the base default instead.
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { EnableGradientClipping = true, MaxGradientNorm = 1.0 }));
+                { EnableGradientClipping = true, MaxGradientNorm = 1.0 });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
         MelSpec = CreateMelSpectrogram(_options.SampleRate, _options.NumMels);

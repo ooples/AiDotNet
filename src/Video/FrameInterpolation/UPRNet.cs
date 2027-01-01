@@ -97,7 +97,8 @@ public partial class UPRNet<T> : FrameInterpolationBase<T>
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate
+                    InitialLearningRate = _options.LearningRate,
+                    WeightDecay = 1e-4,
                 }));
         SupportsArbitraryTimestep = true;
         InitializeLayers();

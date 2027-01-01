@@ -46,7 +46,8 @@ public partial class TNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TIn
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        attentionHeads: Math.Min(MaxAttentionHeads, RepresentationDim));
+        attentionHeads: Math.Min(MaxAttentionHeads, RepresentationDim),
+        architecture: NeuralProcessArchitecture.Transformer);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

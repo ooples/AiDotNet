@@ -102,7 +102,7 @@ public class YuEOptions : ModelOptions
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 1e-4;
+    public double LearningRate { get; set; } = 3e-4;
 
     /// <summary>Gets or sets the dropout rate.</summary>
     public double DropoutRate { get; set; } = 0.1;

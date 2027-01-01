@@ -369,9 +369,10 @@ internal sealed class TapeTrainingStepper<T>
             // Recording off: theta is a trainable parameter, and recording g + lambda * theta would join the
             // optimizer's arithmetic to the next step's graph.
             using var noGrad = new NoGradScope<T>();
+            var exempt = (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.SteppedNetwork?.DecayExcludedParameters(optimizer);
             foreach (var parameter in parameters)
             {
-                if (!gradients.TryGetValue(parameter, out var gradient) || gradient is null) continue;
+                if (!gradients.TryGetValue(parameter, out var gradient) || gradient is null || exempt?.Contains(parameter) == true) continue;
                 var theta = parameter._shape.SequenceEqual(gradient._shape) ? parameter : engine.Reshape(parameter, gradient._shape);
                 gradients[parameter] = regularization is AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>> l2
                     ? engine.TensorAdd(gradient, engine.TensorMultiplyScalar(theta, NumOps.FromDouble(l2.GetOptions().Strength)))

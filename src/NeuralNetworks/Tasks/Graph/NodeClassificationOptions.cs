@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Tasks.Graph;
@@ -12,6 +13,9 @@ namespace AiDotNet.NeuralNetworks.Tasks.Graph;
 /// so you can use it without configuring anything.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(HiddenDim), 16, Source = "Kipf and Welling 2017, Sec. 5.2: 16 hidden units for Citeseer, Cora and Pubmed")]
+[PaperDefault(nameof(DropoutRate), 0.5, Source = "Kipf and Welling 2017, Sec. 5.2: dropout rate 0.5 for Citeseer, Cora and Pubmed")]
+[PaperDefault(nameof(NumLayers), 2, Source = "Kipf and Welling 2017, Sec. 3.1 and 5.2: a two-layer GCN")]
 public class NodeClassificationOptions : GraphModelOptions
 {
     /// <summary>
@@ -19,7 +23,7 @@ public class NodeClassificationOptions : GraphModelOptions
     /// </summary>
     public NodeClassificationOptions()
     {
-        HiddenDim = 64;
+        HiddenDim = 16;
         NumLayers = 2;
         DropoutRate = 0.5;
     }

@@ -54,11 +54,12 @@ namespace AiDotNet.Video.FrameInterpolation;
     Year = 2022,
     Authors = "Duolikun Danier, Fan Zhang, David Bull")]
 [PaperOptimizer(OptimizerKind.Adamax, LearningRate = 0.001, Beta1 = 0.9, Beta2 = 0.999,
-                DecayRate = 0.5, EarlyStoppingPatience = 5,
+                DecayRate = 0.5, StepSize = 5,
                 Schedule = LearningRateSchedulerType.ReduceOnPlateau,
                 Source = "Danier et al. 2022, Sec. 4: the AdaMax optimizer with beta1 0.9 and beta2 "
                         + "0.999, a learning rate of 0.001 reduced by a factor of 0.5 whenever "
-                        + "validation performance stops improving for 5 epochs.")]
+                        + "validation performance stops improving for 5 epochs: the plateau schedule's patience. "
+                        + "Training does not stop early; it runs 60 epochs, then 10 more with the flow estimator unfrozen.")]
 public partial class STMFNet<T> : FrameInterpolationBase<T>
 {
     #region Fields

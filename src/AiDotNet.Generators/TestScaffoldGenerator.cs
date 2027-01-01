@@ -1238,6 +1238,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // ViLT draws a fresh dropout mask in each update. Training-mode samples rose from
             // 1.285921 to 1.355341 while evaluating the same two updates gave 1.341075 to 1.336422.
             { "ViLT", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
+            // UNITER trains its 12-layer single-stream encoder with dropout 0.1 (Chen et al. 2020, the
+            // authors' released config), so GetLastLoss() is one dropout draw taken before each update.
+            // On the 15-step probe those draws read 1.195, 1.224, 1.338, 1.341, 1.183, 1.193, 1.075 ...
+            // 1.217 (the reported 1.1954 -> 1.2166 "rise"), while the evaluation loss at the same weights
+            // fell at every step, 1.4096 -> 1.2400: the recipe's warmup rate (5e-9 rising to 8e-8) moves
+            // the weights by at most 1.2e-7 each and still descends. Judge the fixed example on that.
+            { "UNITER", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
             // DiTTo samples a fresh timestep and Gaussian noise during each update.
             // Compare its seeded evaluation objective at both endpoints, retaining 100 steps and 1%.
             { "DiTToTTS", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
@@ -13595,7 +13602,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 112, inputWidth: 112, inputDepth: 3, outputSize: 4), " +
-                    $"new AiDotNet.VisionLanguage.Encoders.{model.ClassName}Options {{ NumLayers = 4, EmbeddingDim = 128, NumHeads = 4 }})";
+                    $"new AiDotNet.VisionLanguage.Encoders.{model.ClassName}Options {{ NumLayers = 4, EmbeddingDim = 128, NumHeads = 4"
+                    // DINOv3's self-distillation heads: 262,144 prototypes at paper scale, 64 at smoke scale.
+                    + (model.ClassName == "DINOv3" ? ", DINOHeadDim = 64" : "") + " })";
             }
             else if (model.ClassName == "DocOwl"
                      && typeName.StartsWith(

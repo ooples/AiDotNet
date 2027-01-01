@@ -23,6 +23,9 @@ public enum PaperFidelityCheck
     /// <summary>One default a model trains with, compared with its recorded source (<see cref="TrainingDefaultsGate"/>).</summary>
     TrainingDefaults,
 
+    /// <summary>A model that contradicts its declared recipe, or classifies on a regression loss (<see cref="TrainingDefaultsGate"/>).</summary>
+    RecipeAndLoss,
+
     /// <summary>One step of the train, save, load and copy check (<see cref="ModelLifecycleGate"/>).</summary>
     Lifecycle,
 

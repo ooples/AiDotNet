@@ -436,14 +436,16 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// Initializes a new instance of the VisionLanguageModelBase class.
     /// </summary>
     /// <param name="architecture">The neural network architecture.</param>
-    /// <param name="lossFunction">The loss function to use. If null, a default MSE loss is used.</param>
+    /// <param name="lossFunction">The loss function to use. If null, a classification task trains with the
+    /// with-logits cross-entropy (the heads emit raw scores), and any other task with MSE.</param>
     /// <param name="maxGradNorm">Maximum gradient norm for gradient clipping.</param>
     protected VisionLanguageModelBase(
         NeuralNetworkArchitecture<T> architecture,
         ILossFunction<T>? lossFunction = null,
         double maxGradNorm = 1.0
     )
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm) { }
+        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForRawScoreHead(
+            architecture, new MeanSquaredErrorLoss<T>()), maxGradNorm) { }
 
     /// <summary>
     /// Gets whether this network supports training.

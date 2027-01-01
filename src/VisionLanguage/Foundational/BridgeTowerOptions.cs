@@ -63,6 +63,9 @@ public class BridgeTowerOptions : FoundationalVLMOptions
     {
         FusionType = FusionType.BridgeLayers;
         VisualFeatureType = VisualFeatureType.PatchEmbeddings;
+        // Xu et al. 2023, appendix G, pre-training hyperparameters of BridgeTower-Base: learning rate 1e-5 (the
+        // released scripts/pre_train.sh passes learning_rate=1e-5).
+        LearningRate = 1e-5;
         VisionDim = 768;
         TextDim = 768;
         FusionDim = 768;

@@ -211,9 +211,12 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
 
         // The first moment averages the clipped update already multiplied by this step's size, as the reference
         // implementations do (transformers' Adafactor: clip, multiply by lr, then average).
+        // A stated rate is the current one, so a schedule or a changed rate reaches the step; the options' rate only
+        // stands in before one is set.
+        double current = NumOps.ToDouble(CurrentLearningRate);
         double rate = _options.UseRelativeStepSize
             ? Math.Min(1e-2, 1.0 / Math.Sqrt(_tapeStep))
-            : _options.InitialLearningRate > 0 ? _options.InitialLearningRate : NumOps.ToDouble(CurrentLearningRate);
+            : current > 0 ? current : _options.InitialLearningRate;
         bool scaleByParameters = _options.MultiplyByParameterScale is bool explicitScale
             ? explicitScale
             : _options.UseRelativeStepSize;
