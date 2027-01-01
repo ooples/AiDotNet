@@ -457,8 +457,14 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
     private bool IsActivated(FeedForwardProjection projection)
         => projection == (_gated ? FeedForwardProjection.Gate : FeedForwardProjection.Up);
 
+    // What the constructor rebuilds on reload: a dense layer with the block's bias mode, and no activation of its own where
+    // the block does not apply one. Anything else describes itself in the metadata.
     private bool IsBuiltIn(FeedForwardProjection projection, LayerBase<T> layer)
-        => layer is DenseLayer<T> && !(IsActivated(projection) && _activatesProjection);
+        => layer is DenseLayer<T> dense
+            && dense.UseBias == (_ffnBiasMode != BiasMode.Never)
+            && (IsActivated(projection)
+                ? !_activatesProjection
+                : dense.ScalarActivation is null or IdentityActivation<T> && dense.VectorActivation is null);
 
     /// <summary>
     /// One of the FFN projections as a linear layer: the layer put there with <see cref="ReplaceProjection"/>, the

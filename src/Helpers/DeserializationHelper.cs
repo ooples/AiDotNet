@@ -5036,10 +5036,16 @@ public static class DeserializationHelper
         if (additionalParams.TryGetValue(LayerBase<T>.FrozenInsideMetadataKey, out var frozenInside))
         {
             var paths = frozenInside?.ToString()?.Split(',') ?? [];
-            if (paths.Length == 0 || paths.Any(path => path.Split('.').Any(part => part.Length == 0 || !part.All(char.IsDigit))))
+            if (paths.Length == 0 || paths.Any(path => path.Split('.').Any(part => !IsCanonicalIndex(part))))
                 throw Unreadable(LayerBase<T>.FrozenInsideMetadataKey);
             restored.RestoreFrozenInside(paths);
         }
+
+        // RestoreFrozenChild matches a child by the invariant form of its index ("0", never "00" or "+0"), so any other
+        // spelling would pass here and then never be applied.
+        static bool IsCanonicalIndex(string part)
+            => int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int index)
+                && string.Equals(index.ToString(System.Globalization.CultureInfo.InvariantCulture), part, StringComparison.Ordinal);
 
         // Other state in its place would load without an error and answer differently.
         static InvalidOperationException Unreadable(string key) => new($"The saved layer's '{key}' is missing or unreadable.");

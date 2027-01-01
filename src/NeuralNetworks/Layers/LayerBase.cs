@@ -9927,13 +9927,36 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             (child as LayerBase<T>)?.SetAllParametersFrozen(frozen);
     }
 
-    /// <summary>Refuses a replacement for a projection whose known sizes do not fit. An unknown size (-1) is left to its first input.</summary>
+    /// <summary>
+    /// Refuses a replacement for a projection whose sizes do not fit. A replacement that learns its sizes from its first
+    /// input is first given the shape this projection reads ([1, inputs]); one whose sizes are still unknown is refused,
+    /// since nothing could tell whether it fits before it runs.
+    /// </summary>
     private protected static void RequireWidths(LayerBase<T> replacement, int inputs, int outputs)
     {
-        int[] reads = replacement.GetInputShape(), gives = replacement.GetOutputShape();
-        int read = reads.Length > 0 ? reads[reads.Length - 1] : -1, given = gives.Length > 0 ? gives[gives.Length - 1] : -1;
-        if ((read > 0 && read != inputs) || (given > 0 && given != outputs))
+        var (read, given) = LastWidths(replacement);
+        if (read <= 0 || given <= 0)
+        {
+            try
+            {
+                replacement.ResolveFromShape(new[] { 1, inputs });
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+            {
+                throw new ArgumentException($"The replacement cannot read the {inputs} values this projection reads.", nameof(replacement), ex);
+            }
+
+            (read, given) = LastWidths(replacement);
+        }
+
+        if (read != inputs || given != outputs)
             throw new ArgumentException($"The replacement maps {read} values to {given}, and this projection maps {inputs} to {outputs}.", nameof(replacement));
+    }
+
+    private static (int Read, int Given) LastWidths(LayerBase<T> layer)
+    {
+        int[] reads = layer.GetInputShape(), gives = layer.GetOutputShape();
+        return (reads.Length > 0 ? reads[reads.Length - 1] : -1, gives.Length > 0 ? gives[gives.Length - 1] : -1);
     }
 
     /// <summary>

@@ -453,35 +453,59 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     }
 
     /// <summary>
-    /// Puts an adapter on each targeted projection of a decoder block or a grouped-query attention, and freezes the rest
-    /// of it. A projection that already has an adapter keeps it. Attention of another kind inside a block has no such
-    /// projections and gets no adapter.
-    /// </summary>
-    /// <summary>
     /// Refuses <paramref name="layer"/> when a projection this configuration adapts already has an adapter with another
-    /// <see cref="Dropout"/>: that adapter stays, so it would train with a rate nobody asked for.
+    /// <see cref="Dropout"/>, or one whose rate cannot be read: that adapter stays, so it would train with a rate nobody
+    /// asked for.
     /// </summary>
     internal void RequireSameDropout(ILayer<T> layer)
     {
         foreach (var slot in LoRAAdapterSlots.In(layer))
         {
             if (_targetModules is not null && !_targetModules.Contains(slot.Module)) continue;
-            if (slot.Get() is LoRAAdapterBase<T> existing && existing.Dropout != _dropout)
-                throw new InvalidOperationException(FormattableString.Invariant(
-                    $"'{slot.Module}' already has an adapter with dropout {existing.Dropout}, and this configuration asks for {_dropout}. Merge it first or use the same rate."));
+            var projection = slot.Get();
+            if (projection is LoRAAdapterBase<T> existing)
+            {
+                if (existing.Dropout != _dropout)
+                    throw new InvalidOperationException(FormattableString.Invariant(
+                        $"'{slot.Module}' already has an adapter with dropout {existing.Dropout}, and this configuration asks for {_dropout}. Merge it first or use the same rate."));
+            }
+            else if (projection is ILoRAAdapter<T>)
+            {
+                throw new NotSupportedException(
+                    $"'{slot.Module}' already has an adapter of type {projection.GetType().Name}, whose dropout cannot be checked. Merge it first.");
+            }
         }
     }
 
+    /// <summary>
+    /// Puts an adapter on each targeted projection of a decoder block or a grouped-query attention, and freezes the rest
+    /// of it. A projection that already has an adapter keeps it. Attention of another kind inside a block has no such
+    /// projections and gets no adapter. A failure leaves the layer as it was.
+    /// </summary>
     private void AdaptProjections(LayerBase<T> layer)
     {
         RequireSameDropout(layer);
-        if (FreezeBaseLayer) LoRAAdapterSlots.FreezeAllButAdapters(layer);
 
+        // Every adapter is built before the layer changes, so a projection no adapter fits leaves the layer as it was.
+        var adapters = new List<KeyValuePair<LoRAAdapterSlots.Slot<T>, LayerBase<T>>>();
         foreach (var slot in LoRAAdapterSlots.In(layer))
         {
             if (_targetModules is not null && !_targetModules.Contains(slot.Module)) continue;
             var projection = slot.Get();
-            if (projection is not ILoRAAdapter<T>) slot.Replace((LayerBase<T>)CreateAdapter(projection));
+            if (projection is not ILoRAAdapter<T>)
+                adapters.Add(new KeyValuePair<LoRAAdapterSlots.Slot<T>, LayerBase<T>>(slot, (LayerBase<T>)CreateAdapter(projection)));
+        }
+
+        var before = new LoRAAdapterSlots.Snapshot<T>(new ILayer<T>[] { layer });
+        try
+        {
+            if (FreezeBaseLayer) LoRAAdapterSlots.FreezeAllButAdapters(layer);
+            foreach (var adapter in adapters) adapter.Key.Replace(adapter.Value);
+        }
+        catch
+        {
+            before.Restore();
+            throw;
         }
     }
 

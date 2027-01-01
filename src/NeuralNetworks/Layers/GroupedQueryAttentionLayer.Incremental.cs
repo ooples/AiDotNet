@@ -125,10 +125,18 @@ public partial class GroupedQueryAttentionLayer<T>
         return Engine.Reshape(output, input._shape);
     }
 
-    // The layer put in place of a projection (an adapter) runs instead of this layer's own weights, as in Forward.
+    // The layer put in place of a projection (an adapter) runs instead of this layer's own weights, as in Forward. Like
+    // the activation below, outside a tape it runs in a no-grad scope, so it keeps no activations for a backward that never
+    // comes.
     private Tensor<T> StepProjection(Tensor<T> rows, LayerBase<T>? replacement, Tensor<T> weights, Tensor<T> bias)
     {
-        if (replacement is not null) return replacement.Forward(rows);
+        if (replacement is not null)
+        {
+            if (GradientTape<T>.Current is not null) return replacement.Forward(rows);
+            using var noGrad = new NoGradScope<T>();
+            return replacement.Forward(rows);
+        }
+
         var projected = Engine.TensorMatMul(rows, weights);
         return bias.Length > 0 ? Engine.TensorAdd(projected, Engine.Reshape(bias, new[] { 1, bias.Length })) : projected;
     }

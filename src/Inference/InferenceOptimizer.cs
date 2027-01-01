@@ -615,14 +615,33 @@ internal class InferenceOptimizer<T>
 
         // KV-cache is only beneficial for incremental decoding patterns; default to enabling it only when causal masking applies.
         bool enableKVCache = _config.EnableKVCache && useCausalMask;
-        // Decoding with a cache feeds one token at a time, so every attention must have one, and an adapted attention can't.
-        if (enableKVCache && EnumerateAttentionHosts(model).Any(layer => layer is GroupedQueryAttentionLayer<T> { HasReplacedProjections: true }))
-        {
-            enableKVCache = false;
-            InferenceDiagnostics.RecordDecision(area: "InferenceOptimizer", feature: "KVCache", enabled: false,
-                reason: "AdaptersOnAttentionProjections(merge them first)");
-        }
         bool enablePagedKVCache = enableKVCache && _config.EnablePagedKVCache;
+
+        // Decoding with a cache feeds one token at a time, so every grouped-query attention must get one: an attention
+        // left uncached would see only the newest token. The replacements are built first and used only if all of them
+        // can be (an adapted projection, a sliding window, a length-dependent rope scaling, ... cannot).
+        var gqaReplacements = new Dictionary<GroupedQueryAttentionLayer<T>, LayerBase<T>>();
+        if (enableKVCache)
+        {
+            foreach (var gqa in EnumerateAttentionHosts(model).OfType<GroupedQueryAttentionLayer<T>>())
+            {
+                LayerBase<T>? replacement = enablePagedKVCache ? BuildPagedGqaReplacement(gqa, useCausalMask) : null;
+                replacement ??= BuildCachedGqaReplacement(gqa, enableFlashAttention: _config.EnableFlashAttention, useCausalMask);
+                if (replacement is null)
+                {
+                    enableKVCache = false;
+                    enablePagedKVCache = false;
+                    gqaReplacements.Clear();
+                    InferenceDiagnostics.RecordDecision(area: "InferenceOptimizer", feature: "KVCache", enabled: false,
+                        reason: gqa.HasReplacedProjections
+                            ? "AdaptersOnAttentionProjections(merge them first)"
+                            : "AttentionWithoutKVCacheSupport");
+                    break;
+                }
+
+                gqaReplacements[gqa] = replacement;
+            }
+        }
         bool enableFlashAttention = _config.EnableFlashAttention;
 
         bool anyRewritten = false;
@@ -767,11 +786,7 @@ internal class InferenceOptimizer<T>
             // paged layer cannot represent the source (e.g. Qwen2-style Q/K/V projection bias).
             if (layer is GroupedQueryAttentionLayer<T> gqa && enableKVCache)
             {
-                LayerBase<T>? replacement = enablePagedKVCache
-                    ? BuildPagedGqaReplacement(gqa, useCausalMask)
-                    : null;
-                replacement ??= BuildCachedGqaReplacement(gqa, enableFlashAttention, useCausalMask);
-                if (replacement is not null)
+                if (gqaReplacements.TryGetValue(gqa, out var replacement))
                 {
                     model.Layers[i] = replacement;
                     anyRewritten = true;
@@ -785,11 +800,7 @@ internal class InferenceOptimizer<T>
             if (layer is PreLNTransformerBlock<T> preLnBlock && enableKVCache
                 && preLnBlock.AttentionLayer is GroupedQueryAttentionLayer<T> blockGqa)
             {
-                LayerBase<T>? replacement = enablePagedKVCache
-                    ? BuildPagedGqaReplacement(blockGqa, useCausalMask)
-                    : null;
-                replacement ??= BuildCachedGqaReplacement(blockGqa, enableFlashAttention, useCausalMask);
-                if (replacement is not null)
+                if (gqaReplacements.TryGetValue(blockGqa, out var replacement))
                 {
                     preLnBlock.ReplaceAttention(replacement);
                     anyRewritten = true;

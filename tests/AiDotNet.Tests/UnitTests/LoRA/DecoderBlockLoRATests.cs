@@ -30,15 +30,15 @@ public class DecoderBlockLoRATests
 
     public static IEnumerable<object[]> Kinds => Enum.GetValues(typeof(LoRAAdapterKind)).Cast<object>().Select(kind => new[] { kind });
 
-    private static NeuralNetwork<double> Decoder(bool gated = true, bool projectionBias = false)
+    private static NeuralNetwork<double> Decoder(bool gated = true, bool projectionBias = false, int secondWindow = 0, BiasMode ffnBias = BiasMode.Auto)
     {
         var layers = new List<ILayer<double>> { new EmbeddingLayer<double>(Vocab, Hidden) };
         for (int i = 0; i < 2; i++)
         {
             var attention = new GroupedQueryAttentionLayer<double>(Steps, Hidden, Heads, KeyValueHeads,
-                useProjectionBias: projectionBias, useCausalMask: true);
+                useProjectionBias: projectionBias, useCausalMask: true, slidingWindowSize: i == 1 ? secondWindow : 0);
             attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, 10000.0, Steps);
-            layers.Add(new PreLNTransformerBlock<double>(Hidden, Ffn, attention, new SiLUActivation<double>(), gated, 1e-5));
+            layers.Add(new PreLNTransformerBlock<double>(Hidden, Ffn, attention, new SiLUActivation<double>(), gated, 1e-5, ffnBias));
         }
 
         layers.Add(new RMSNormalizationLayer<double>(Hidden, 1e-5));
@@ -717,5 +717,138 @@ public class DecoderBlockLoRATests
         Assert.Empty(((GroupedQueryAttentionLayer<double>)block.AttentionLayer).GetSubLayers().Where(layer => layer is DenseLayer<double>));
         Assert.False(block.HasReplacedProjections);
         Assert.Equal(attention, block.AttentionLayer.ParameterCount - (((GroupedQueryAttentionLayer<double>)block.AttentionLayer).UsesOutputBias ? Hidden : 0));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OneAttentionThatCannotBeCached_LeavesTheWholeModelWithoutAKeyValueCache()
+    {
+        await Task.Yield();
+        var (optimized, _) = new InferenceOptimizer<double>(new InferenceOptimizationConfig
+        {
+            EnableKVCache = true, AttentionMasking = AttentionMaskingMode.Causal
+        }).OptimizeForInference(Decoder(secondWindow: 3), cloneModel: true);
+        Assert.Equal(2, optimized.Layers.OfType<PreLNTransformerBlock<double>>()
+            .Count(block => block.AttentionLayer is GroupedQueryAttentionLayer<double>));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AConfigurationThatFailsHalfway_LeavesTheLayerAsItWas()
+    {
+        await Task.Yield();
+        // Rank 4 fits the query (8 outputs) but not the key (2 outputs).
+        var attention = new GroupedQueryAttentionLayer<double>(4, 8, 4, 1);
+        attention.SetTrainingMode(false);
+        var x = new Tensor<double>([1, 4, 8], new Vector<double>(Enumerable.Range(0, 32).Select(i => Math.Sin(i * .3)).ToArray()));
+        var before = attention.Forward(x).ToArray();
+        DefaultLoRAConfiguration<double> Both(int rank) => new(rank, 4) { TargetModules = new[] { "q_proj", "k_proj" } };
+
+        Assert.ThrowsAny<Exception>(() => Both(4).ApplyLoRA(attention));
+        Assert.False(attention.HasReplacedProjections);
+        Assert.False(attention.OwnParametersFrozen);
+        Assert.Equal(before, attention.Forward(x).ToArray());
+
+        Both(2).ApplyLoRA(attention);
+        Assert.Equal(2, LoRAAdapterSlots.In<double>(attention).Count(slot => slot.Get() is ILoRAAdapter<double>));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ABuilderThatRefusesAConfiguration_LeavesTheModelAsItWas()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        var before = Output(network);
+        // Rank 9 fits the query (16 outputs) but not the key (8): the embedding is frozen first, then the block fails.
+        await Assert.ThrowsAnyAsync<Exception>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network)
+            .ConfigureLoRA(new DefaultLoRAConfiguration<double>(9, 18) { TargetModules = new[] { "q_proj", "k_proj" } })
+            .BuildAsync(Tokens(), Targets()));
+
+        Assert.Empty(Adapters(network));
+        Assert.DoesNotContain(network.Layers, layer => layer is ILoRAAdapter<double>);
+        Assert.All(network.Layers.OfType<LayerBase<double>>(), layer => Assert.False(layer.OwnParametersFrozen));
+        Assert.Equal(before, Output(network));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AnAdapterWhoseDropoutCannotBeRead_IsRefused()
+    {
+        await Task.Yield();
+        var block = (PreLNTransformerBlock<double>)Decoder().Layers[1];
+        var custom = new UnknownAdapter(Hidden);
+        custom.ResolveFromShape([1, Ffn]);
+        block.ReplaceProjection(FeedForwardProjection.Down, custom);
+        var refused = Assert.Throws<NotSupportedException>(() =>
+            new DefaultLoRAConfiguration<double>(Rank, 4) { TargetModules = new[] { "down_proj" } }.ApplyLoRA(block));
+        Assert.Contains("down_proj", refused.Message);
+        Assert.False(block.OwnParametersFrozen);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AReplacementWhoseSizesAreNotKnownYet_MustFitToo()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        var block = (PreLNTransformerBlock<double>)network.Layers[1];
+        var attention = (GroupedQueryAttentionLayer<double>)block.AttentionLayer;
+        var before = Output(network);
+        // The key projection gives 8 values; a flatten layer would give back all 16 it reads.
+        Assert.Throws<ArgumentException>(() => attention.ReplaceProjection(AttentionProjection.Key, new FlattenLayer<double>()));
+        Assert.Throws<ArgumentException>(() => attention.ReplaceProjection(AttentionProjection.Key, new DenseLayer<double>(Hidden)));
+        Assert.Throws<ArgumentException>(() => block.ReplaceProjection(FeedForwardProjection.Down, new DenseLayer<double>(Ffn)));
+        Assert.False(attention.HasReplacedProjections);
+        Assert.Equal(before, Output(network));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ASavedChildIndex_MustBeWrittenAsTheSaverWritesIt()
+    {
+        await Task.Yield();
+        var restore = typeof(AiDotNet.Helpers.DeserializationHelper)
+            .GetMethod("RestoreAdaptersAndFreezing", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?
+            .MakeGenericMethod(typeof(double));
+        Assert.NotNull(restore);
+        foreach (var path in new[] { "00", "+0", "0.01", " 0", "0." })
+        {
+            var block = (LayerBase<double>)Decoder().Layers[1];
+            var thrown = Assert.Throws<System.Reflection.TargetInvocationException>(() =>
+                restore?.Invoke(null, new object?[] { block, new Dictionary<string, object> { [LayerBase<double>.FrozenInsideMetadataKey] = path } }));
+            Assert.IsType<InvalidOperationException>(thrown.InnerException);
+        }
+
+        var accepted = (LayerBase<double>)Decoder().Layers[1];
+        restore?.Invoke(null, new object?[] { accepted, new Dictionary<string, object> { [LayerBase<double>.FrozenInsideMetadataKey] = "0" } });
+        Assert.True(((LayerBase<double>)accepted.GetSubLayers()[0]).OwnParametersFrozen);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AReplacementWithABiasTheBlockLacks_SurvivesSaveAndClone()
+    {
+        await Task.Yield();
+        var network = Decoder(ffnBias: BiasMode.Never);
+        var down = new DenseLayer<double>(Hidden, activationFunction: new IdentityActivation<double>(), biasMode: BiasMode.Always);
+        down.ResolveFromShape([1, Ffn]);
+        var values = down.GetParameters();
+        for (int j = 0; j < values.Length; j++) values[j] = 0.05 * Math.Cos(j);
+        down.SetParameters(values);
+        ((PreLNTransformerBlock<double>)network.Layers[1]).ReplaceProjection(FeedForwardProjection.Down, down);
+        var expected = Output(network);
+
+        var loaded = Decoder(ffnBias: BiasMode.Never);
+        loaded.Deserialize(network.Serialize());
+        Assert.True(((DenseLayer<double>)((PreLNTransformerBlock<double>)loaded.Layers[1]).GetProjection(FeedForwardProjection.Down)).UseBias);
+        Assert.True(Largest(expected, Output(loaded)) < 1e-12);
+        Assert.True(Largest(expected, Output((NeuralNetwork<double>)network.Clone())) < 1e-12);
+    }
+
+    // An adapter from outside the library: nothing says what dropout it uses.
+    private sealed class UnknownAdapter : DenseLayer<double>, ILoRAAdapter<double>
+    {
+        public UnknownAdapter(int outputs) : base(outputs, activationFunction: new IdentityActivation<double>()) { }
+        public ILayer<double> BaseLayer => this;
+        public LoRALayer<double> LoRALayer => throw new NotSupportedException();
+        public bool IsBaseLayerFrozen => false;
+        public int Rank => 1;
+        public double Alpha => 1;
+        public ILayer<double> MergeToOriginalLayer() => this;
     }
 }

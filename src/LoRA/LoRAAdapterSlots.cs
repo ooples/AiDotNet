@@ -70,6 +70,54 @@ internal static class LoRAAdapterSlots
             if (child is LayerBase<T> inside) FreezeAllButAdapters(inside);
     }
 
+    /// <summary>
+    /// What a configuration changes inside some layers: which weights are frozen and which adapters are on their
+    /// projections. A configuration that fails halfway puts it back, so a retry starts from the model the caller had.
+    /// </summary>
+    internal sealed class Snapshot<T>
+    {
+        private readonly ILayer<T>[] _roots;
+        private readonly List<KeyValuePair<LayerBase<T>, bool>> _frozen = new List<KeyValuePair<LayerBase<T>, bool>>();
+        // Layers do not override Equals, so this set compares references.
+        private readonly HashSet<ILayer<T>> _adapters = new HashSet<ILayer<T>>();
+
+        internal Snapshot(IEnumerable<ILayer<T>> roots)
+        {
+            _roots = roots.ToArray();
+            foreach (var root in _roots) Record(root);
+        }
+
+        private void Record(ILayer<T> layer)
+        {
+            if (layer is ILoRAAdapter<T>) _adapters.Add(layer);
+            if (layer is not LayerBase<T> known) return;
+            _frozen.Add(new KeyValuePair<LayerBase<T>, bool>(known, known.OwnParametersFrozen));
+            foreach (var child in known.GetSubLayers()) Record(child);
+        }
+
+        /// <summary>Takes out the adapters added since, with the projections they wrap back in place, and the freezing.</summary>
+        internal void Restore()
+        {
+            RestoreFrozen();
+            foreach (var root in _roots)
+            {
+                foreach (var slot in In(root).ToList())
+                {
+                    if (slot.Get() is ILoRAAdapter<T> added && !_adapters.Contains(added) && added.BaseLayer is LayerBase<T> original)
+                        slot.Replace(original);
+                }
+            }
+
+            // Putting a projection back in a frozen parent freezes it, whatever it was before.
+            RestoreFrozen();
+        }
+
+        private void RestoreFrozen()
+        {
+            foreach (var entry in _frozen) entry.Key.SetOwnParametersFrozen(entry.Value);
+        }
+    }
+
     /// <summary>True when <paramref name="layer"/> has an adapter on one of its projections.</summary>
     internal static bool HasAdapters<T>(ILayer<T> layer)
         => layer is GroupedQueryAttentionLayer<T> or PreLNTransformerBlock<T>
