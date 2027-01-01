@@ -71,10 +71,7 @@ internal static class LoRAAdapterSlots
     }
 
     /// <summary>True when <paramref name="layer"/> has an adapter on one of its projections.</summary>
-    internal static bool HasAdapters<T>(ILayer<T> layer) => layer switch
-    {
-        GroupedQueryAttentionLayer<T> attention => attention.HasReplacedProjections,
-        PreLNTransformerBlock<T> block => block.HasReplacedProjections,
-        _ => false
-    };
+    internal static bool HasAdapters<T>(ILayer<T> layer)
+        => layer is GroupedQueryAttentionLayer<T> or PreLNTransformerBlock<T>
+            && layer.GetSubLayers().Any(child => child is ILoRAAdapter<T> || HasAdapters(child));
 }

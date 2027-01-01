@@ -327,7 +327,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
             // Gated SwiGLU: act(gate(x)) * up(x). The gate carries the activation
             // (applied inside _ffnGate); the up path is linear.
             var gateOut = _ffnGate.Forward(normed2Flat);
-            if (_activatesProjection) gateOut = _ffnActivation.Activate(gateOut);
+            if (_activatesProjection) gateOut = ActivationHelper.ApplyActivation(_ffnActivation, gateOut, Engine);
             var upOut = _ffnUp.Forward(normed2Flat);
             ffnHidden = Engine.TensorMultiply(gateOut, upOut);
         }
@@ -335,7 +335,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
         {
             // Classic FFN: activation is applied inside _ffnUp.
             ffnHidden = _ffnUp.Forward(normed2Flat);
-            if (_activatesProjection) ffnHidden = _ffnActivation.Activate(ffnHidden);
+            if (_activatesProjection) ffnHidden = ActivationHelper.ApplyActivation(_ffnActivation, ffnHidden, Engine);
         }
 
         var ffnDownOut = _ffnDown.Forward(ffnHidden);
@@ -487,6 +487,8 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
     {
         if (replacement is null) throw new ArgumentNullException(nameof(replacement));
         var previous = Installed(projection) ?? throw new InvalidOperationException("This block's feed-forward network has no gate projection.");
+        bool down = projection == FeedForwardProjection.Down;
+        RequireWidths(replacement, down ? _ffnDim : _hiddenSize, down ? _hiddenSize : _ffnDim);
 
         if (IsActivated(projection))
         {

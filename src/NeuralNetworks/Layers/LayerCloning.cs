@@ -95,6 +95,9 @@ public static class LayerCloning
         // The reference changes the bias layout and must precede shape resolution.
         if (source is InvertedResidualBlock<T> block && clone is InvertedResidualBlock<T> clonedBlock)
             clonedBlock.Reference = block.Reference;
+        // The constructor takes the seed in use now, which may have changed since the original was made.
+        if (source is AiDotNet.LoRA.Adapters.VeRAAdapter<T> vera && clone is AiDotNet.LoRA.Adapters.VeRAAdapter<T> clonedVera)
+            clonedVera.UseProjectionSeed(vera.ProjectionSeed);
 
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.

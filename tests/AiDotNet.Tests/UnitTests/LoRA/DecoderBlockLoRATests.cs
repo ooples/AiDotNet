@@ -512,6 +512,92 @@ public class DecoderBlockLoRATests
         Assert.Equal(before, Adapters(network));
     }
 
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Kinds))]
+    public async Task EveryKind_ReadsOneVector_AndStepsThroughASequence(LoRAAdapterKind kind)
+    {
+        await Task.Yield();
+        var dense = new DenseLayer<double>(6, activationFunction: new IdentityActivation<double>());
+        dense.ResolveFromShape([8]);
+        var adapter = (LayerBase<double>)new DefaultLoRAConfiguration<double>(Rank, 4) { AdapterKind = kind }.ApplyLoRA(dense);
+        adapter.SetTrainingMode(false);
+        Assert.Equal(new[] { 6 }, adapter.Forward(new Tensor<double>([8])).Shape.ToArray());
+
+        var network = Decoder(projectionBias: true);
+        Adapt(network, AllProjections(kind));
+        Train(network);
+        var attention = (GroupedQueryAttentionLayer<double>)((PreLNTransformerBlock<double>)network.Layers[1]).AttentionLayer;
+        var x = new Tensor<double>([1, Steps, Hidden], new Vector<double>(Enumerable.Range(0, Steps * Hidden).Select(i => Math.Sin(i * .7)).ToArray()));
+        var whole = attention.Forward(x).ToArray();
+        var state = attention.CreateStepState(1);
+        var stepped = new List<double>();
+        for (int s = 0; s < Steps; s++)
+            stepped.AddRange(attention.Step(new Tensor<double>([1, 1, Hidden], new Vector<double>(x.ToArray().Skip(s * Hidden).Take(Hidden).ToArray())), state).ToArray());
+        Assert.True(Largest(whole, stepped.ToArray()) < 1e-9);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AVeRACopy_KeepsTheMatricesOfItsOriginal_AfterTheSharedSeedChanged()
+    {
+        await Task.Yield();
+        var dense = new DenseLayer<double>(6, activationFunction: new IdentityActivation<double>());
+        dense.ResolveFromShape([8]);
+        var adapter = new VeRAAdapter<double>(dense, Rank, 4);
+        adapter.UseProjectionSeed(12345);
+        var learned = adapter.GetParameters();
+        for (int i = 0; i < learned.Length; i++) learned[i] = 0.5 + i;
+        adapter.SetParameters(learned);
+        adapter.SetTrainingMode(false);
+        var x = new Tensor<double>([1, 8], new Vector<double>([1.0, 2, 3, 4, 5, 6, 7, 8]));
+        Assert.Equal(adapter.Forward(x).ToArray(), adapter.Clone().Forward(x).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AReplacementThatIsNoAdapter_IsNotCountedAsOne_AndMustFit()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        var block = (PreLNTransformerBlock<double>)network.Layers[1];
+        var attention = (GroupedQueryAttentionLayer<double>)block.AttentionLayer;
+        var before = Output(network);
+        foreach (var (inputs, outputs) in new[] { (Hidden, Hidden), (Hidden + 1, Hidden / 2) })
+        {
+            var wrong = new DenseLayer<double>(outputs, activationFunction: new IdentityActivation<double>());
+            wrong.ResolveFromShape([inputs]);
+            Assert.Throws<ArgumentException>(() => attention.ReplaceProjection(AttentionProjection.Key, wrong));
+            Assert.Throws<ArgumentException>(() => block.ReplaceProjection(FeedForwardProjection.Down, wrong));
+        }
+
+        Assert.Equal(before, Output(network));
+        attention.ReplaceProjection(AttentionProjection.Query, new FullyConnectedLayer<double>(Hidden, (IActivationFunction<double>)new IdentityActivation<double>()));
+        Assert.True(attention.HasReplacedProjections);
+        Assert.False(LoRAAdapterMerger.HasAdapters(network));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AChildAFrozenLayerCreatesLater_IsFrozen()
+    {
+        await Task.Yield();
+        var block = new BottleneckBlock<double>(8, stride: 2);
+        new DefaultLoRAConfiguration<double>(Rank, 4) { TargetModules = new[] { "q_proj" } }.ApplyLoRA(block);
+        block.Forward(new Tensor<double>([1, 4, 8, 8]));
+        Assert.NotEmpty(block.GetSubLayers());
+        Assert.Empty(TapeTrainingStep<double>.CollectParameters([(ILayer<double>)block], -1));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AnUntrainedAdapter_KeepsTheOutputOfAnEluBlock()
+    {
+        await Task.Yield();
+        var attention = new GroupedQueryAttentionLayer<double>(Steps, Hidden, Heads, KeyValueHeads);
+        var block = new PreLNTransformerBlock<double>(Hidden, Ffn, attention, new ELUActivation<double>(0.3), true, 1e-5);
+        var x = new Tensor<double>([1, Steps, Hidden], new Vector<double>(Enumerable.Range(0, Steps * Hidden).Select(i => Math.Sin(i * .7)).ToArray()));
+        block.SetTrainingMode(false);
+        var before = block.Forward(x).ToArray();
+        new DefaultLoRAConfiguration<double>(Rank, 4).ApplyLoRA(block);
+        Assert.True(Largest(before, block.Forward(x).ToArray()) < 1e-9);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ABlockWithoutAdapters_HasTheParametersItAlwaysHad()
     {

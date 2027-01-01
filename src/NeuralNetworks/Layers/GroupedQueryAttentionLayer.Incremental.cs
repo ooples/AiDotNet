@@ -89,15 +89,9 @@ public partial class GroupedQueryAttentionLayer<T>
         int start = state.Position;
 
         var x = Engine.Reshape(input, new[] { b * s, d });
-        var qFlat = Engine.TensorMatMul(x, _queryWeights);
-        var kFlat = Engine.TensorMatMul(x, _keyWeights);
-        var vFlat = Engine.TensorMatMul(x, _valueWeights);
-        if (_queryBias.Length > 0)
-        {
-            qFlat = Engine.TensorAdd(qFlat, Engine.Reshape(_queryBias, new[] { 1, _numHeads * _headDimension }));
-            kFlat = Engine.TensorAdd(kFlat, Engine.Reshape(_keyBias, new[] { 1, _numKVHeads * _headDimension }));
-            vFlat = Engine.TensorAdd(vFlat, Engine.Reshape(_valueBias, new[] { 1, _numKVHeads * _headDimension }));
-        }
+        var qFlat = StepProjection(x, _queryProjection, _queryWeights, _queryBias);
+        var kFlat = StepProjection(x, _keyProjection, _keyWeights, _keyBias);
+        var vFlat = StepProjection(x, _valueProjection, _valueWeights, _valueBias);
         if (_queryProjectionNorm is not null && _keyProjectionNorm is not null)
         {
             qFlat = Engine.RMSNorm(qFlat, _queryProjectionNorm, _projectionNormEpsilon, out _);
@@ -122,16 +116,21 @@ public partial class GroupedQueryAttentionLayer<T>
             softcap: _attnLogitSoftcap);
 
         var flat = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { b * s, _numHeads * _headDimension });
-        var projectedNoBias = Engine.Reshape(Engine.TensorMatMul(flat, _outputWeights), new[] { b, s, d });
-        var projected = _useOutputBias
-            ? Engine.TensorAdd(projectedNoBias, Engine.Reshape(_outputBias, new[] { 1, 1, d }))
-            : projectedNoBias;
+        var projected = Engine.Reshape(StepProjection(flat, _outputProjection, _outputWeights, _outputBias), new[] { b, s, d });
         var output = StepActivation(projected);
 
         state.Keys = allKeys;
         state.Values = allValues;
         state.Position = start + s;
         return Engine.Reshape(output, input._shape);
+    }
+
+    // The layer put in place of a projection (an adapter) runs instead of this layer's own weights, as in Forward.
+    private Tensor<T> StepProjection(Tensor<T> rows, LayerBase<T>? replacement, Tensor<T> weights, Tensor<T> bias)
+    {
+        if (replacement is not null) return replacement.Forward(rows);
+        var projected = Engine.TensorMatMul(rows, weights);
+        return bias.Length > 0 ? Engine.TensorAdd(projected, Engine.Reshape(bias, new[] { 1, bias.Length })) : projected;
     }
 
     // A step is never followed by the eager backward that drains the layer's caches, and a new layer is in training
