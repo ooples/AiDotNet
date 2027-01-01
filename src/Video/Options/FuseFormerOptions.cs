@@ -71,7 +71,8 @@ public class FuseFormerOptions : ModelOptions
     /// <summary>
     /// Patch size for the soft split operation that divides features into overlapping patches.
     /// </summary>
-    /// <value>Defaults to 7, the paper's patch size (Liu et al. 2021, Sec. 4). The patches lie three sevenths of it apart.</value>
+    /// <value>Defaults to 7, the patch size of the paper's best model (Liu et al. 2021, Sec. 4.2, Table 1). The patches
+    /// lie 3 apart whatever their size, as in the paper, or side by side when they are smaller than that.</value>
     public int PatchSize { get; set; } = 7;
 
     /// <summary>

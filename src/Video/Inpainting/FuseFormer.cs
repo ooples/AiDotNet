@@ -133,9 +133,10 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
             var layers = LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
                 inputChannels: ch, inputHeight: h, inputWidth: w,
                 numFeatures: features).ToList();
-            // The transformer works on the encoded frames, before the decoder's first upsampling (Liu et al. 2021, Sec. 3).
+            // The transformer works on the encoded frames, before the decoder's first upsampling (Liu et al. 2021, Sec. 3.1).
+            // The encoder halves the frames twice, rounding up.
             layers.Insert(layers.FindIndex(layer => layer is UpsamplingLayer<T>), new FuseFormerTransformerLayer<T>(
-                2 * features, _options.NumTransformerLayers, _options.NumHeads, _options.PatchSize));
+                2 * features, _options.NumTransformerLayers, _options.NumHeads, _options.PatchSize, (h + 3) / 4, (w + 3) / 4));
             Layers.AddRange(layers);
         }
     }

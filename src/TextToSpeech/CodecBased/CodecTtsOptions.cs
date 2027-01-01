@@ -38,7 +38,7 @@ public class CodecTtsOptions : TtsModelOptions
 
     /// <summary>Gets or sets the codebook vocabulary size.</summary>
     [AiDotNet.Attributes.NotScaled("the codec's codes per codebook, which it must equal")]
-    [AiDotNet.Attributes.OptionBehaviourExempt("OpenVoice V2 converts tone color with a continuous posterior encoder, an invertible flow and a HiFi-GAN decoder (Qin et al. 2023, tone color converter). It has no quantizer, so there is no codebook to size; the option is inherited from the codec models' base.", ModelType = typeof(AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("OpenVoice V2 converts tone color with a convolutional encoder, an invertible flow and a HiFi-GAN decoder (Qin et al. 2023, Sec. 2.2). It has no quantizer, so there is no codebook to size; the option is inherited from the codec models' base.", ModelType = typeof(AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<>))]
     public virtual int CodebookSize { get; set; } = 1024;
 
     /// <summary>Gets or sets the codec frame rate in Hz.</summary>

@@ -410,6 +410,48 @@ public class VideoMemoryAndInpaintingRegressionTests
         Assert.Equal(frames > 1, activations.ContainsKey("Flow_Forward_0"));
     }
 
+    [Theory]
+    [InlineData(7, 598922)]
+    [InlineData(5, 404116)]
+    [InlineData(3, 259682)]
+    public void FuseFormerTransformer_HasTheWidthsOfThePaper_AndTakesOtherFrameSizes(int patchSize, int parameters)
+    {
+        // Tokens of 128 values, one block, 8 x 8 encoded frames and a stride of 3, so 3 x 3 patches a frame. F3N holds
+        // 10 x floor(4d / (10 k^2)) values per pixel (Liu et al. 2021, Sec. 3.3): 10, 20 and 50.
+        using var layer = new FuseFormerTransformerLayer<float>(32, 1, 4, patchSize, 8, 8);
+
+        Assert.Equal(parameters, layer.GetParameters().Length);
+        foreach (var (height, width) in new[] { (8, 8), (9, 12), (1, 2) })
+        {
+            var frames = new Tensor<float>(new[] { 2, 32, height, width });
+            for (int i = 0; i < frames.Length; i++) frames[i] = (float)Math.Sin(0.7 * i);
+            var output = layer.Forward(frames);
+            Assert.Equal(frames.Shape.ToArray(), output.Shape.ToArray());
+            Assert.All(output.ToArray(), v => Assert.False(float.IsNaN(v) || float.IsInfinity(v)));
+        }
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(32)]
+    public void FuseFormer_KeepsItsPositionsAndBias_WhenClonedAndSaved(int frameSize)
+    {
+        // Built for frames of 16; those of 32 get the positions and the bias resized.
+        const int size = 16;
+        using var model = Inpainter("FuseFormer", size);
+        var trained = Pixels(size, 0, 1);
+        model.Train(trained, trained);
+        var clip = Pixels(frameSize, 0, 1);
+        var expected = model.Predict(clip).ToArray();
+
+        using var restored = Inpainter("FuseFormer", size);
+        restored.Deserialize(model.Serialize());
+
+        Assert.Equal(model.GetParameters().ToArray(), restored.GetParameters().ToArray());
+        Assert.Equal(expected, restored.Predict(clip).ToArray());
+        Assert.Equal(expected, model.Clone().Predict(clip).ToArray());
+    }
+
     private static AiDotNet.Video.VideoInpaintingBase<float> Inpainter(string name, int size) => name switch
     {
         "STTN" => new STTN<float>(PixelArch(size), new STTNOptions { NumFeatures = 8 }),
