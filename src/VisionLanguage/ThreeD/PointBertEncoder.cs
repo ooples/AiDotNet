@@ -112,67 +112,86 @@ internal sealed class PointBertEncoder<T>
 
     private Tensor<T> Value(BiasFreeLinearLayer<T> holder) => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
 
-    /// <summary>
-    /// The indices of <paramref name="count"/> points, each the farthest from those already chosen, starting at point 0
-    /// (pointnet2's <c>furthest_point_sample</c>); the first of equally far points wins.
-    /// </summary>
-    internal static int[] FarthestPoints(double[] points, int channels, int count)
+    private Tensor<T> Cloud(Tensor<T> batch, int index)
     {
-        int n = points.Length / channels;
-        if (count > n) throw new ArgumentException($"{count} points were asked of a cloud of {n}.", nameof(count));
-        var distance = new double[n];
-        for (int i = 0; i < n; i++) distance[i] = double.PositiveInfinity;
-        var chosen = new int[count];
-        for (int k = 1; k < count; k++)
-        {
-            int last = chosen[k - 1] * channels, farthest = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double dx = points[i * channels] - points[last], dy = points[i * channels + 1] - points[last + 1], dz = points[i * channels + 2] - points[last + 2];
-                double d = dx * dx + dy * dy + dz * dz;
-                if (d < distance[i]) distance[i] = d;
-                if (distance[i] > distance[farthest]) farthest = i;
-            }
-            chosen[k] = farthest;
-        }
-        return chosen;
+        int n = batch.Shape[1], channels = batch.Shape[2];
+        return _engine.Reshape(_engine.TensorSlice(batch, new[] { index, 0, 0 }, new[] { 1, n, channels }), new[] { n, channels });
     }
 
-    // Every group's points relative to its centre (only the position is relative), and the centres.
-    private (Tensor<T> Groups, Tensor<T> Centres) Group(double[] points, int batch)
+    private Tensor<T> Xyz(Tensor<T> points)
+        => _engine.TensorSlice(points, new[] { 0, 0 }, new[] { points.Shape[0], 3 });
+
+    private Tensor<T> WithAttributes(Tensor<T> xyz, Tensor<T> points)
+        => points.Shape[1] == 3 ? xyz : _engine.TensorConcatenate(new[] { xyz,
+            _engine.TensorSlice(points, new[] { 0, 3 }, new[] { points.Shape[0], points.Shape[1] - 3 }) }, 1);
+
+    private Tensor<T> SquaredLengths(Tensor<T> xyz)
+        => _engine.ReduceSum(_engine.TensorMultiply(xyz, xyz), new[] { 1 }, false);
+
+    // Pointnet2 starts at row zero, then maximizes the minimum distance to a chosen point.
+    // TensorTopK refreshes its index tensor on replay. Keep it intact for TensorIndexSelect.
+    private Tensor<T> Sample(Tensor<T> cloud, int count, Tensor<T>[]? groups = null, int offset = 0)
     {
         var c = Configuration;
-        int ch = c.Channels, n = points.Length / (batch * ch);
-        var groups = new double[batch * c.Groups * c.GroupSize * ch];
-        var centres = new double[batch * c.Groups * 3];
-        for (int b = 0; b < batch; b++)
+        int n = cloud.Shape[0];
+        var xyz = Xyz(cloud);
+        var rows = new Tensor<T>[count];
+        rows[0] = _engine.TensorSlice(cloud, new[] { 0, 0 }, new[] { 1, c.Channels });
+        Tensor<T>? nearest = null;
+        for (int i = 0; i < count; i++)
         {
-            var cloud = new double[n * ch];
-            Array.Copy(points, b * n * ch, cloud, 0, cloud.Length);
-            var chosen = FarthestPoints(cloud, ch, c.Groups);
-            var distance = new double[n];
-            var order = new int[n];
-            for (int g = 0; g < c.Groups; g++)
+            if (groups is null && i + 1 == count) break;
+            var centre = Xyz(rows[i]);
+            var distances = SquaredLengths(_engine.TensorSubtract(xyz,
+                _engine.TensorBroadcastTo(centre, new[] { n, 3 })));
+            if (groups is not null)
             {
-                int centre = chosen[g] * ch;
-                for (int i = 0; i < n; i++)
-                {
-                    double dx = cloud[i * ch] - cloud[centre], dy = cloud[i * ch + 1] - cloud[centre + 1], dz = cloud[i * ch + 2] - cloud[centre + 2];
-                    distance[i] = dx * dx + dy * dy + dz * dz;
-                    order[i] = i;
-                }
-                Array.Sort(distance, order);
-                Array.Copy(cloud, centre, centres, (b * c.Groups + g) * 3, 3);
-                for (int k = 0; k < c.GroupSize; k++)
-                {
-                    int from = order[k] * ch, to = ((b * c.Groups + g) * c.GroupSize + k) * ch;
-                    Array.Copy(cloud, from, groups, to, ch);
-                    for (int axis = 0; axis < 3; axis++) groups[to + axis] -= cloud[centre + axis];
-                }
+                _engine.TensorTopK(_engine.TensorNegate(distances), c.GroupSize, 0, out var neighbours);
+                var points = _engine.TensorIndexSelect(cloud, neighbours, 0);
+                var relative = _engine.TensorSubtract(Xyz(points),
+                    _engine.TensorBroadcastTo(centre, new[] { c.GroupSize, 3 }));
+                groups[offset + i] = WithAttributes(relative, points);
             }
+            if (i + 1 == count) break;
+            nearest = nearest is null ? distances : _engine.TensorMin(nearest, distances);
+            _engine.TensorTopK(nearest, 1, 0, out var farthest);
+            rows[i + 1] = _engine.TensorIndexSelect(cloud, farthest, 0);
         }
-        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(groups), new[] { batch * c.Groups * c.GroupSize, ch }),
-            new Tensor<T>(ConversionsHelper.FromDoubles<T>(centres), new[] { batch * c.Groups, 3 }));
+        return _engine.TensorConcatenate(rows, 0);
+    }
+
+    // Sampling and normalization must also use the current invocation's points on a compiled replay.
+    internal Tensor<T> Prepare(Tensor<T> input, int maxPoints)
+    {
+        int b = input.Rank == 3 ? input.Shape[0] : 1, n = input.Shape[input.Rank - 2], kept = Math.Min(n, maxPoints);
+        if (kept < Math.Max(Configuration.Groups, Configuration.GroupSize))
+            throw new ArgumentException("Too few points for the configured groups.", nameof(input));
+        var batch = _engine.Reshape(input, new[] { b, n, Configuration.Channels });
+        var prepared = new Tensor<T>[b];
+        for (int i = 0; i < b; i++)
+        {
+            var cloud = Cloud(batch, i);
+            if (n > kept) cloud = Sample(cloud, kept);
+            var xyz = Xyz(cloud);
+            var centre = _engine.ReduceMean(xyz, new[] { 0 }, true);
+            var centred = _engine.TensorSubtract(xyz, _engine.TensorBroadcastTo(centre, new[] { kept, 3 }));
+            var radius = _engine.TensorSqrt(_engine.ReduceMax(SquaredLengths(centred), new[] { 0 }, true));
+            // A cloud of coincident points has zero radius. Leave its centred coordinates at zero.
+            var divisor = _engine.TensorAdd(radius, _engine.TensorEquals(radius, NumOps.Zero));
+            prepared[i] = WithAttributes(_engine.TensorDivide(centred,
+                _engine.TensorBroadcastTo(divisor, new[] { kept, 3 })), cloud);
+        }
+        return _engine.Reshape(_engine.TensorConcatenate(prepared, 0), new[] { b, kept, Configuration.Channels });
+    }
+
+    private (Tensor<T> Groups, Tensor<T> Centres) Group(Tensor<T> points)
+    {
+        int batch = points.Shape[0], count = Configuration.Groups;
+        var groups = new Tensor<T>[batch * count];
+        var centres = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+            centres[b] = Xyz(Sample(Cloud(points, b), count, groups, b * count));
+        return (_engine.TensorConcatenate(groups, 0), _engine.TensorConcatenate(centres, 0));
     }
 
     /// <summary>The features <c>[B, 1 + Groups, Hidden]</c> of point clouds <c>[B, N, Channels]</c>, class token first.</summary>
@@ -184,7 +203,7 @@ internal sealed class PointBertEncoder<T>
         int b = points.Shape[0], n = points.Shape[1];
         if (n < Math.Max(c.Groups, c.GroupSize))
             throw new ArgumentException($"The cloud has {n} points; the encoder needs at least {Math.Max(c.Groups, c.GroupSize)}.", nameof(points));
-        var (grouped, centres) = Group(ConversionsHelper.ToDoubles<T>(points.ToArray()), b);
+        var (grouped, centres) = Group(points);
 
         // A PointNet per group, with the group's maximum joined to each point's features halfway.
         int all = b * c.Groups;
