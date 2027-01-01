@@ -496,8 +496,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Encoders.DINOv2Options.DINOHeadDim",
             "AiDotNet.VisionLanguage.Encoders.DINOv2Options.IBOTMaskRatio",
             "AiDotNet.VisionLanguage.Encoders.DINOv2Options.UseRegisterTokens",
-            "AiDotNet.VisionLanguage.Encoders.DINOv3Options.DINOHeadDim",
-            "AiDotNet.VisionLanguage.Encoders.DINOv3Options.IBOTMaskRatio",
             "AiDotNet.VisionLanguage.Encoders.DINOv3Options.NumRegisterTokens",
             "AiDotNet.VisionLanguage.Encoders.DINOv3Options.UseRegisterTokens",
             "AiDotNet.VisionLanguage.Encoders.DeCLIPOptions.LossType",

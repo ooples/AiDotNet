@@ -520,7 +520,7 @@ internal static class PaperOptimizerFactory
             else
                 ApplyCoupledWeightDecay<T, TInput, TOutput, TOptions>(options, recipe.WeightDecay);
 
-            ReportUnsupportedElements(recipe);
+            ReportUnsupportedElements(recipe, (model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions());
             ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch, batchSizeOverride);
             double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
             scheduleForRun = ConfigureScheduleAndClipping(
@@ -920,14 +920,18 @@ internal static class PaperOptimizerFactory
     /// about how this model was configured, not a running log.
     /// </para>
     /// </remarks>
-    private static void ReportUnsupportedElements(PaperOptimizerAttribute recipe)
+    private static void ReportUnsupportedElements(PaperOptimizerAttribute recipe, AiDotNet.Models.Options.ModelOptions? options)
     {
-        if (!double.IsNaN(recipe.EmaDecay))
+        // A model whose options keep the paper's average and evaluate it (ModelOptions.EmaDecay, EvalWithEmaWeights)
+        // trains and reports the model the paper does.
+        if (!double.IsNaN(recipe.EmaDecay)
+            && !(options is { EvalWithEmaWeights: true } && options.EmaDecay == recipe.EmaDecay))
         {
             _pendingUnhonoured.Value?.Add(
                 $"the paper keeps an exponential moving average of the weights at decay "
-                + $"{recipe.EmaDecay:G6} and evaluates the averaged weights; this library trains the "
-                + "raw weights, so the model produced here is not the one the paper reports");
+                + $"{recipe.EmaDecay:G6} and evaluates the averaged weights; this model's options do not "
+                + "(set EmaDecay to that value and EvalWithEmaWeights), so the model produced here is not "
+                + "the one the paper reports");
         }
 
         if (recipe.EarlyStoppingPatience > 0)

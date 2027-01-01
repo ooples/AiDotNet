@@ -235,7 +235,9 @@ public class MusicGenOptions : AiDotNet.Models.Options.ModelOptions
     public int TrainingSteps { get; set; } = 1_000_000;
 
     /// <summary>Gets or sets the EMA decay (0.99, §3.1).</summary>
-    public double EmaDecay { get; set; } = 0.99;
+    /// <remarks>This model's own average, which it applies itself; it replaces the base weight average of
+    /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> for this model.</remarks>
+    public new double EmaDecay { get; set; } = 0.99;
 
     /// <summary>Gets or sets how many optimizer updates pass between EMA updates (10, the reference's).</summary>
     public int EmaEveryUpdates { get; set; } = 10;

@@ -13602,7 +13602,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 112, inputWidth: 112, inputDepth: 3, outputSize: 4), " +
-                    $"new AiDotNet.VisionLanguage.Encoders.{model.ClassName}Options {{ NumLayers = 4, EmbeddingDim = 128, NumHeads = 4 }})";
+                    $"new AiDotNet.VisionLanguage.Encoders.{model.ClassName}Options {{ NumLayers = 4, EmbeddingDim = 128, NumHeads = 4"
+                    // DINOv3's self-distillation heads: 262,144 prototypes at paper scale, 64 at smoke scale.
+                    + (model.ClassName == "DINOv3" ? ", DINOHeadDim = 64" : "") + " })";
             }
             else if (model.ClassName == "DocOwl"
                      && typeName.StartsWith(

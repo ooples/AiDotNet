@@ -340,6 +340,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (!_declaredStateRegistered)
             {
                 _declaredStateRegistered = true;
+                DeclareWeightAverageState(_declaredState);
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
                 _declaredState.DeclareConstruction(this);
@@ -8454,6 +8455,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </returns>
     public virtual Tensor<T> Predict(Tensor<T> input)
     {
+        if (TryPredictWithWeightAverage(input, out var averaged)) return averaged;
         if (PredictionBatchRows(input) is not int rows) return PredictFunnel(input, differentiable: false);
         // Also for an override of PredictInBatches that calls Predict, which would split the same input again.
         using var chosen = new ChosenBatchSize(this);
@@ -17152,12 +17154,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             bool succeeded = false;
             try
             {
+                BeginWeightAverageStep();
                 step();
                 succeeded = true;
                 foreach (var layer in Layers)
                     (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
                 // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
                 PruningSchedule?.AfterOptimizerStep(this);
+                // The weight average (ModelOptions.EmaDecay) follows the constrained, pruned weights.
+                UpdateWeightAverage();
             }
             finally
             {
@@ -29263,7 +29268,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private void RestoreLayerRandomSeeds(string? text)
     {
-        if (string.IsNullOrEmpty(text)) return;
+        // A null test the older frameworks' flow analysis follows: their IsNullOrEmpty carries no annotation.
+        if (text is null || text.Length == 0) return;
         var parts = text.Split('|');
         if (parts.Length != 3) return;
         var seeds = parts[2].Length == 0 ? Array.Empty<string>() : parts[2].Split(',');
@@ -31712,4 +31718,160 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 internal static class WeightStreamingAutoDetectGate
 {
     internal static readonly object Sync = new();
+}
+
+/// <summary>
+/// The exponential moving average (EMA) of the weights that <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> asks for, kept as a
+/// separate copy of the network.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The copy is a whole network rather than a vector so that a model can run it: self-distillation models (DINOv3)
+/// forward their teacher through it at every step, and <see cref="AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights"/> predicts with it.
+/// It is updated in the optimizer-step hook every training path goes through (each <c>Train</c> step, gradient
+/// accumulation, and the builder's in-memory and streaming loops), so no path trains without averaging.
+/// </para>
+/// <para>
+/// Update, after every successful optimizer step: <c>average = decay * average + (1 - decay) * weights</c>
+/// (Polyak and Juditsky 1992). The average starts from the weights before the first step, as the teacher of
+/// DINO (Caron et al. 2021, Alg. 1) does. Only trainable parameters are averaged.
+/// </para>
+/// </remarks>
+public abstract partial class NeuralNetworkBase<T>
+{
+    // The averaged copy, or null while averaging is off or before the first step. A copy never keeps one of its own.
+    [AiDotNet.Attributes.Scratch]
+    private NeuralNetworkBase<T>? _weightAverage;
+
+    // A restored average whose copy has not been built yet; the copy is built on first use.
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T>? _pendingWeightAverage;
+
+    // True on the averaged copy itself, which must neither average nor redirect its predictions.
+    [AiDotNet.Attributes.Scratch]
+    private bool _isWeightAverageCopy;
+
+    /// <summary>The averaged copy as it stands, without building one; for tests and diagnostics.</summary>
+    internal NeuralNetworkBase<T>? GetCurrentWeightAverage() => _weightAverage;
+
+    /// <summary>The configured decay, or 0 when no average is kept.</summary>
+    private protected double WeightAverageDecay
+    {
+        get
+        {
+            if (_isWeightAverageCopy) return 0.0;
+            double decay = GetOptions()?.EmaDecay ?? 0.0;
+            if (double.IsNaN(decay) || decay < 0.0 || decay >= 1.0)
+                throw new InvalidOperationException(
+                    $"EmaDecay must be in [0, 1); it is {decay}. 0 keeps no average.");
+            return decay;
+        }
+    }
+
+    /// <summary>
+    /// The averaged copy of this network, built from the current weights if it does not exist yet; null when
+    /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> is 0 or the weights are not initialized yet.
+    /// </summary>
+    /// <remarks>
+    /// A self-distillation model reads its teacher from here. The copy is in inference mode and its parameters are
+    /// never stepped by an optimizer; only the average update writes them.
+    /// </remarks>
+    private protected NeuralNetworkBase<T>? WeightAverageModel()
+    {
+        if (WeightAverageDecay == 0.0) return null;
+        if (_weightAverage is not null) return _weightAverage;
+        if (HasUninitializedParameters) return null;
+
+        var pending = _pendingWeightAverage;
+        _pendingWeightAverage = null;
+        if (DeepCopy() is not NeuralNetworkBase<T> copy)
+            throw new InvalidOperationException($"{GetType().Name}.DeepCopy did not return a network, so no weight average can be kept.");
+        copy._isWeightAverageCopy = true;
+        copy._weightAverage = null;
+        copy._pendingWeightAverage = null;
+        copy.SetTrainingMode(false);
+        if (pending is not null)
+        {
+            if (pending.Length != copy.ParameterCount)
+                throw new InvalidOperationException(
+                    $"The saved weight average has {pending.Length} values but the network has {copy.ParameterCount} parameters.");
+            copy.SetParameters(pending);
+        }
+
+        _weightAverage = copy;
+        return copy;
+    }
+
+    /// <summary>
+    /// The averaged copy if training or a restored checkpoint has produced one, otherwise null. Before any step the
+    /// average equals the weights, so evaluation reads the weights rather than building a copy.
+    /// </summary>
+    private protected NeuralNetworkBase<T>? TrainedWeightAverageModel()
+        => _weightAverage ?? (_pendingWeightAverage is null ? null : WeightAverageModel());
+
+    /// <summary>Called before every optimizer step: makes sure the average starts from the weights before it.</summary>
+    private void BeginWeightAverageStep()
+    {
+        _ = WeightAverageModel();
+    }
+
+    /// <summary>Called after every successful optimizer step: moves the average toward the new weights.</summary>
+    private void UpdateWeightAverage()
+    {
+        double decay = WeightAverageDecay;
+        if (decay == 0.0) return;
+        // A copy that does not exist yet could not be built before the step (lazy layers took their shapes in it):
+        // the average starts from the weights after it.
+        if (_weightAverage is not { } average)
+        {
+            _ = WeightAverageModel();
+            return;
+        }
+
+        var live = CollectModelTrainableTensors();
+        var averaged = average.CollectModelTrainableTensors();
+        if (live.Count != averaged.Count)
+            throw new InvalidOperationException(
+                $"The weight average holds {averaged.Count} parameter tensors but the network trains {live.Count}.");
+
+        T keep = NumOps.FromDouble(decay);
+        T take = NumOps.FromDouble(1.0 - decay);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            for (int i = 0; i < live.Count; i++)
+            {
+                var source = live[i];
+                var target = averaged[i];
+                if (source.Length != target.Length)
+                    throw new InvalidOperationException(
+                        $"Parameter tensor {i} has {source.Length} values but its average has {target.Length}.");
+                var updated = Engine.TensorAdd(Engine.TensorMultiplyScalar(target, keep), Engine.TensorMultiplyScalar(source, take));
+                updated.AsSpan().CopyTo(target.AsWritableSpan());
+            }
+        }
+
+        average.InvalidateLayerWeightCaches();
+    }
+
+    /// <summary>
+    /// Predicts with the averaged copy when <see cref="AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights"/> is set and an average exists.
+    /// </summary>
+    private bool TryPredictWithWeightAverage(Tensor<T> input, out Tensor<T> output)
+    {
+        output = input;
+        if (_isWeightAverageCopy || GetOptions() is not { EvalWithEmaWeights: true }) return false;
+        if (TrainedWeightAverageModel() is not { } average) return false;
+        output = average.Predict(input);
+        return true;
+    }
+
+    /// <summary>Saves, loads and clones the average with the model.</summary>
+    private void DeclareWeightAverageState(AiDotNet.Models.ModelStateRegistry<T> registry)
+        => registry.Declare("NeuralNetworkBase._weightAverage",
+            () => _isWeightAverageCopy ? null : _weightAverage?.GetParameters() ?? _pendingWeightAverage,
+            restored =>
+            {
+                _weightAverage = null;
+                _pendingWeightAverage = restored;
+            });
 }
