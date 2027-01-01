@@ -336,21 +336,27 @@ public partial class PPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         ComputeAdvantages();
 
         // Train for multiple epochs on collected data
+        int trajLen = _trajectory.Length;
+        var indices = new int[trajLen];
+        for (int i = 0; i < trajLen; i++) indices[i] = i;
+
         var losses = new List<T>();
         int numUpdates = 0;
 
         for (int epoch = 0; epoch < _ppoOptions.TrainingEpochs; epoch++)
         {
             AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-            // Shuffle indices for minibatch sampling
-            var indices = Enumerable.Range(0, _trajectory.Length).OrderBy(_ => Random.Next()).ToList();
-
-            for (int start = 0; start < _trajectory.Length; start += _ppoOptions.MiniBatchSize)
+            // Fisher-Yates shuffle for O(N) minibatch sampling with zero allocations
+            for (int i = trajLen - 1; i > 0; i--)
             {
-                int end = Math.Min(start + _ppoOptions.MiniBatchSize, _trajectory.Length);
-                var batchIndices = indices.Skip(start).Take(end - start).ToList();
+                int j = Random.Next(i + 1);
+                (indices[i], indices[j]) = (indices[j], indices[i]);
+            }
 
-                losses.Add(UpdateNetworks(batchIndices));
+            for (int start = 0; start < trajLen; start += _ppoOptions.MiniBatchSize)
+            {
+                int batchCount = Math.Min(_ppoOptions.MiniBatchSize, trajLen - start);
+                losses.Add(UpdateNetworks(indices, start, batchCount));
                 numUpdates++;
             }
         }
@@ -390,36 +396,51 @@ public partial class PPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         _trajectory.Returns = returns.ToList();
     }
 
-    private T UpdateNetworks(List<int> batchIndices)
+    private T UpdateNetworks(int[] indices, int start, int batchCount)
     {
         int stateSize = _ppoOptions.StateSize;
-        int batchCount = batchIndices.Count;
         var advantages = _trajectory.Advantages ?? throw new InvalidOperationException("Advantages not initialized.");
         var returns = _trajectory.Returns ?? throw new InvalidOperationException("Returns not initialized.");
 
-        // Build batched state tensor [batchCount, stateSize]
-        // (gathered row by row from the trajectory in minibatch order)
-        var batchStates = RLTensorOps.StackRows(batchIndices.Select(idx => RLTensorOps.Head(_trajectory.States[idx], stateSize)).ToList());
-        var batchReturns = RLTensorOps.FromList(batchIndices.Select(idx => returns[idx]).ToList(), batchCount, 1);
-        var batchActions = batchIndices.Select(idx => _trajectory.Actions[idx]).ToList();
+        // Build batched tensors directly in a single pass (zero intermediate LINQ lists)
+        var batchStates = new Tensor<T>(new[] { batchCount, stateSize });
+        var batchReturns = new Tensor<T>(new[] { batchCount, 1 });
+        var oldLogProbsTensor = new Tensor<T>(new[] { batchCount });
+        var advantagesTensor = new Tensor<T>(new[] { batchCount });
+
+        var statesSpan = batchStates.AsWritableSpan();
+        var returnsSpan = batchReturns.AsWritableSpan();
+        var oldLogProbsSpan = oldLogProbsTensor.AsWritableSpan();
+        var advantagesSpan = advantagesTensor.AsWritableSpan();
+
+        int[] actionIndices = _ppoOptions.IsContinuous ? Array.Empty<int>() : new int[batchCount];
+        Tensor<T>? actionsTensor = _ppoOptions.IsContinuous ? new Tensor<T>(new[] { batchCount, _ppoOptions.ActionSize }) : null;
+        var actionsSpan = actionsTensor is not null ? actionsTensor.AsWritableSpan() : default;
+        int actionSize = _ppoOptions.ActionSize;
+
+        for (int b = 0; b < batchCount; b++)
+        {
+            int idx = indices[start + b];
+            var state = _trajectory.States[idx];
+            state.AsSpan().Slice(0, Math.Min(state.Length, stateSize)).CopyTo(statesSpan.Slice(b * stateSize, stateSize));
+            returnsSpan[b] = returns[idx];
+            oldLogProbsSpan[b] = _trajectory.LogProbs[idx];
+            advantagesSpan[b] = advantages[idx];
+
+            var action = _trajectory.Actions[idx];
+            if (_ppoOptions.IsContinuous)
+            {
+                action.AsSpan().Slice(0, Math.Min(action.Length, actionSize)).CopyTo(actionsSpan.Slice(b * actionSize, actionSize));
+            }
+            else
+            {
+                actionIndices[b] = ArgMax(action);
+            }
+        }
 
         // --- Update value network (standard MSE regression) ---
         _valueNetwork.Train(batchStates, batchReturns);
         T valueLoss = _valueNetwork.GetLastLoss();
-
-        // Build batched old log-probs and advantages tensors for engine ops
-        var oldLogProbsTensor = RLTensorOps.FromList(batchIndices.Select(idx => _trajectory.LogProbs[idx]).ToList(), batchCount);
-        var advantagesTensor = RLTensorOps.FromList(batchIndices.Select(idx => advantages[idx]).ToList(), batchCount);
-
-        // Build action indices/tensors for log-prob computation
-        int[] actionIndices = _ppoOptions.IsContinuous ? Array.Empty<int>() : batchActions.Select(ArgMax).ToArray();
-        Tensor<T>? actionsTensor = null;
-
-        if (_ppoOptions.IsContinuous)
-        {
-            int actionSize = _ppoOptions.ActionSize;
-            actionsTensor = RLTensorOps.StackRows(batchActions.Select(actionRow => RLTensorOps.Head(actionRow, actionSize)).ToList());
-        }
 
         // --- Update policy network (PPO clipped surrogate via engine ops) ---
         var trainablePolicy = (NeuralNetworkBase<T>)_policyNetwork;

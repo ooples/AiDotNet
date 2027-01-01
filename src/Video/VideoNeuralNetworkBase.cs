@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -6,6 +8,9 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Video;
 
@@ -484,10 +489,7 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         int frameSize = channels * height * width;
         int dstOffset = frameIndex * frameSize;
 
-        for (int i = 0; i < frameSize; i++)
-        {
-            output.Data.Span[dstOffset + i] = frame.Data.Span[i];
-        }
+        frame.Data.Span.Slice(0, frameSize).CopyTo(output.Data.Span.Slice(dstOffset, frameSize));
     }
 
     /// <summary>
@@ -528,6 +530,213 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
                 $"A flow shaped [{string.Join(", ", flow.Shape.ToArray())}] does not warp a feature with {batch} " +
                 $"sample(s) of {height}x{width}; expected [{batch}, 2, {height}, {width}] (or [2, {height}, {width}]).",
                 nameof(flow));
+        }
+
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && feature is not SparseTensor<T> && feature.IsContiguous && !feature.HasPendingGpuData
+            && flow is not SparseTensor<T> && flow.IsContiguous && !flow.HasPendingGpuData
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            && (padding == GridSamplePadding.Border || padding == GridSamplePadding.Zeros))
+        {
+            var outShape = hasBatch
+                ? new[] { batch, channels, height, width }
+                : new[] { channels, height, width };
+            var result = new Tensor<T>(outShape);
+            if (batch == 0 || channels == 0 || height == 0 || width == 0)
+                return result;
+
+            bool borderPad = padding == GridSamplePadding.Border;
+            int maxX = width - 1;
+            int maxY = height - 1;
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float featRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(feature.AsSpan()));
+                ref float flowRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(flow.AsSpan()));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+                for (int b = 0; b < batch; b++)
+                {
+                    int flowDxBase = b * 2 * pixels;
+                    int flowDyBase = flowDxBase + pixels;
+                    int featBatchBase = b * channels * pixels;
+
+                    for (int y = 0; y < height; y++)
+                    {
+                        int rowOff = y * width;
+                        for (int x = 0; x < width; x++)
+                        {
+                            int pix = rowOff + x;
+                            float sx = width > 1 ? x + Unsafe.Add(ref flowRef, flowDxBase + pix) : 0f;
+                            float sy = height > 1 ? y + Unsafe.Add(ref flowRef, flowDyBase + pix) : 0f;
+
+                            if (borderPad)
+                            {
+                                if (!(sx >= 0f)) sx = 0f;
+                                else if (sx > maxX) sx = maxX;
+                                if (!(sy >= 0f)) sy = 0f;
+                                else if (sy > maxY) sy = maxY;
+
+                                int x0 = (int)Math.Floor(sx);
+                                int y0 = (int)Math.Floor(sy);
+                                int x1 = x0 < maxX ? x0 + 1 : maxX;
+                                int y1 = y0 < maxY ? y0 + 1 : maxY;
+                                float wx = sx - x0;
+                                float wy = sy - y0;
+                                float w00 = (1f - wy) * (1f - wx);
+                                float w01 = (1f - wy) * wx;
+                                float w10 = wy * (1f - wx);
+                                float w11 = wy * wx;
+
+                                int r0 = y0 * width;
+                                int r1 = y1 * width;
+                                int idx00 = r0 + x0;
+                                int idx01 = r0 + x1;
+                                int idx10 = r1 + x0;
+                                int idx11 = r1 + x1;
+
+                                for (int c = 0; c < channels; c++)
+                                {
+                                    int cBase = featBatchBase + c * pixels;
+                                    Unsafe.Add(ref dstRef, cBase + pix) =
+                                        w00 * Unsafe.Add(ref featRef, cBase + idx00) +
+                                        w01 * Unsafe.Add(ref featRef, cBase + idx01) +
+                                        w10 * Unsafe.Add(ref featRef, cBase + idx10) +
+                                        w11 * Unsafe.Add(ref featRef, cBase + idx11);
+                                }
+                            }
+                            else
+                            {
+                                int x0 = (int)Math.Floor(sx);
+                                int y0 = (int)Math.Floor(sy);
+                                int x1 = x0 + 1;
+                                int y1 = y0 + 1;
+                                float wx = sx - x0;
+                                float wy = sy - y0;
+                                float w00 = (1f - wy) * (1f - wx);
+                                float w01 = (1f - wy) * wx;
+                                float w10 = wy * (1f - wx);
+                                float w11 = wy * wx;
+
+                                bool inX0 = (uint)x0 < (uint)width;
+                                bool inX1 = (uint)x1 < (uint)width;
+                                bool inY0 = (uint)y0 < (uint)height;
+                                bool inY1 = (uint)y1 < (uint)height;
+
+                                int r0 = y0 * width;
+                                int r1 = y1 * width;
+
+                                for (int c = 0; c < channels; c++)
+                                {
+                                    int cBase = featBatchBase + c * pixels;
+                                    float acc = 0f;
+                                    if (inY0 && inX0) acc += w00 * Unsafe.Add(ref featRef, cBase + r0 + x0);
+                                    if (inY0 && inX1) acc += w01 * Unsafe.Add(ref featRef, cBase + r0 + x1);
+                                    if (inY1 && inX0) acc += w10 * Unsafe.Add(ref featRef, cBase + r1 + x0);
+                                    if (inY1 && inX1) acc += w11 * Unsafe.Add(ref featRef, cBase + r1 + x1);
+                                    Unsafe.Add(ref dstRef, cBase + pix) = acc;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref double featRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(feature.AsSpan()));
+                ref double flowRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(flow.AsSpan()));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+                for (int b = 0; b < batch; b++)
+                {
+                    int flowDxBase = b * 2 * pixels;
+                    int flowDyBase = flowDxBase + pixels;
+                    int featBatchBase = b * channels * pixels;
+
+                    for (int y = 0; y < height; y++)
+                    {
+                        int rowOff = y * width;
+                        for (int x = 0; x < width; x++)
+                        {
+                            int pix = rowOff + x;
+                            double sx = width > 1 ? x + Unsafe.Add(ref flowRef, flowDxBase + pix) : 0.0;
+                            double sy = height > 1 ? y + Unsafe.Add(ref flowRef, flowDyBase + pix) : 0.0;
+
+                            if (borderPad)
+                            {
+                                if (!(sx >= 0.0)) sx = 0.0;
+                                else if (sx > maxX) sx = maxX;
+                                if (!(sy >= 0.0)) sy = 0.0;
+                                else if (sy > maxY) sy = maxY;
+
+                                int x0 = (int)Math.Floor(sx);
+                                int y0 = (int)Math.Floor(sy);
+                                int x1 = x0 < maxX ? x0 + 1 : maxX;
+                                int y1 = y0 < maxY ? y0 + 1 : maxY;
+                                double wx = sx - x0;
+                                double wy = sy - y0;
+                                double w00 = (1.0 - wy) * (1.0 - wx);
+                                double w01 = (1.0 - wy) * wx;
+                                double w10 = wy * (1.0 - wx);
+                                double w11 = wy * wx;
+
+                                int r0 = y0 * width;
+                                int r1 = y1 * width;
+                                int idx00 = r0 + x0;
+                                int idx01 = r0 + x1;
+                                int idx10 = r1 + x0;
+                                int idx11 = r1 + x1;
+
+                                for (int c = 0; c < channels; c++)
+                                {
+                                    int cBase = featBatchBase + c * pixels;
+                                    Unsafe.Add(ref dstRef, cBase + pix) =
+                                        w00 * Unsafe.Add(ref featRef, cBase + idx00) +
+                                        w01 * Unsafe.Add(ref featRef, cBase + idx01) +
+                                        w10 * Unsafe.Add(ref featRef, cBase + idx10) +
+                                        w11 * Unsafe.Add(ref featRef, cBase + idx11);
+                                }
+                            }
+                            else
+                            {
+                                int x0 = (int)Math.Floor(sx);
+                                int y0 = (int)Math.Floor(sy);
+                                int x1 = x0 + 1;
+                                int y1 = y0 + 1;
+                                double wx = sx - x0;
+                                double wy = sy - y0;
+                                double w00 = (1.0 - wy) * (1.0 - wx);
+                                double w01 = (1.0 - wy) * wx;
+                                double w10 = wy * (1.0 - wx);
+                                double w11 = wy * wx;
+
+                                bool inX0 = (uint)x0 < (uint)width;
+                                bool inX1 = (uint)x1 < (uint)width;
+                                bool inY0 = (uint)y0 < (uint)height;
+                                bool inY1 = (uint)y1 < (uint)height;
+
+                                int r0 = y0 * width;
+                                int r1 = y1 * width;
+
+                                for (int c = 0; c < channels; c++)
+                                {
+                                    int cBase = featBatchBase + c * pixels;
+                                    double acc = 0.0;
+                                    if (inY0 && inX0) acc += w00 * Unsafe.Add(ref featRef, cBase + r0 + x0);
+                                    if (inY0 && inX1) acc += w01 * Unsafe.Add(ref featRef, cBase + r0 + x1);
+                                    if (inY1 && inX0) acc += w10 * Unsafe.Add(ref featRef, cBase + r1 + x0);
+                                    if (inY1 && inX1) acc += w11 * Unsafe.Add(ref featRef, cBase + r1 + x1);
+                                    Unsafe.Add(ref dstRef, cBase + pix) = acc;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return result;
         }
 
         // The flow is read as its first batch x 2 planes, dx then dy.
@@ -863,6 +1072,86 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
             int half = Math.Min(numFrames - 1, effectiveWindow / 2);
             double centerWeight = 1.0 / (1.0 + 0.1 * effectiveWindow);
             double neighborTotal = 1.0 - centerWeight;
+
+            if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+                && !GraphMode.IsActive
+                && GradientTape<T>.Current is null
+                && frames is not SparseTensor<T> && frames.IsContiguous && !frames.HasPendingGpuData
+                && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+            {
+                int frameSize = frames.Shape[1] * frames.Shape[2] * frames.Shape[3];
+                var result = new Tensor<T>(frames.Shape.ToArray());
+                if (frameSize == 0) return result;
+
+                if (typeof(T) == typeof(float))
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(frames.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+                    for (int f = 0; f < numFrames; f++)
+                    {
+                        int start = Math.Max(0, f - half);
+                        int end = Math.Min(numFrames - 1, f + half);
+                        int neighborCount = end - start;
+                        float wCenter = neighborCount > 0 ? (float)centerWeight : 1f;
+                        int fOff = f * frameSize;
+
+                        for (int i = 0; i < frameSize; i++)
+                        {
+                            Unsafe.Add(ref dst, fOff + i) = Unsafe.Add(ref src, fOff + i) * wCenter;
+                        }
+
+                        if (neighborCount > 0)
+                        {
+                            float wNeighbor = (float)(neighborTotal / neighborCount);
+                            for (int n = start; n <= end; n++)
+                            {
+                                if (n == f) continue;
+                                int nOff = n * frameSize;
+                                for (int i = 0; i < frameSize; i++)
+                                {
+                                    Unsafe.Add(ref dst, fOff + i) += Unsafe.Add(ref src, nOff + i) * wNeighbor;
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(frames.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+                    for (int f = 0; f < numFrames; f++)
+                    {
+                        int start = Math.Max(0, f - half);
+                        int end = Math.Min(numFrames - 1, f + half);
+                        int neighborCount = end - start;
+                        double wCenter = neighborCount > 0 ? centerWeight : 1.0;
+                        int fOff = f * frameSize;
+
+                        for (int i = 0; i < frameSize; i++)
+                        {
+                            Unsafe.Add(ref dst, fOff + i) = Unsafe.Add(ref src, fOff + i) * wCenter;
+                        }
+
+                        if (neighborCount > 0)
+                        {
+                            double wNeighbor = neighborTotal / neighborCount;
+                            for (int n = start; n <= end; n++)
+                            {
+                                if (n == f) continue;
+                                int nOff = n * frameSize;
+                                for (int i = 0; i < frameSize; i++)
+                                {
+                                    Unsafe.Add(ref dst, fOff + i) += Unsafe.Add(ref src, nOff + i) * wNeighbor;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return result;
+            }
 
             var slices = new Tensor<T>[numFrames];
             for (int f = 0; f < numFrames; f++)

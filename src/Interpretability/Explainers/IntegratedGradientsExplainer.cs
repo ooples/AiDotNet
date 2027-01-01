@@ -50,6 +50,7 @@ public class IntegratedGradientsExplainer<T> : ILocalExplainer<T, IntegratedGrad
     private readonly int _numSteps;
     private readonly Vector<T>? _baseline;
     private readonly string[]? _featureNames;
+    private string[]? _defaultFeatureNames;
     private GPUExplainerHelper<T>? _gpuHelper;
 
     /// <inheritdoc/>
@@ -216,6 +217,7 @@ public class IntegratedGradientsExplainer<T> : ILocalExplainer<T, IntegratedGrad
     /// large models and high numSteps values.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("On-the-fly path interpolation and trapezoidal accumulation avoids allocating the full (numSteps+1) x numFeatures path and gradient tensors.")]
     public IntegratedGradientsExplanation<T> Explain(Vector<T> instance, int outputIndex)
     {
         if (instance.Length != _numFeatures)
@@ -245,33 +247,65 @@ public class IntegratedGradientsExplainer<T> : ILocalExplainer<T, IntegratedGrad
         }
         else
         {
-            // Standard sequential computation
-            // Create interpolated inputs along the path
-            var scaledInputs = ExplainerTensorOps<T>.InterpolationPath(
-                baseline, instance, ExplainerTensorOps<T>.UniformAlphasWithEndpoints(_numSteps));
-            var gradients = new Vector<T>[_numSteps + 1];
+            // Standard sequential computation: interpolate on the fly and accumulate trapezoidal sum
+            // without allocating the full (numSteps + 1) x numFeatures path tensor or gradient array.
+            var diff = new T[_numFeatures];
+            for (int j = 0; j < _numFeatures; j++)
+            {
+                diff[j] = NumOps.Subtract(instance[j], baseline[j]);
+            }
 
-            // Compute gradients at each step and integrate using trapezoidal rule
-            // We need to include both endpoints (step 0 and step _numSteps)
+            var scaledInput = new Vector<T>(_numFeatures);
+            var acc = new T[_numFeatures];
+            T half = NumOps.FromDouble(0.5);
+            double invSteps = 1.0 / _numSteps;
+
             for (int step = 0; step <= _numSteps; step++)
             {
-                var gradient = ComputeGradient(scaledInputs.GetSlice(step).ToVector(), outputIndex);
+                T alpha = NumOps.FromDouble(step * invSteps);
+                for (int j = 0; j < _numFeatures; j++)
+                {
+                    scaledInput[j] = NumOps.Add(baseline[j], NumOps.Multiply(alpha, diff[j]));
+                }
+
+                var gradient = ComputeGradient(scaledInput, outputIndex);
 
                 // Validate gradient length matches expected number of features
                 if (gradient.Length != _numFeatures)
                     throw new InvalidOperationException($"Gradient function returned {gradient.Length} values but expected {_numFeatures}.");
 
-                gradients[step] = gradient;
+                if (step == 0 || step == _numSteps)
+                {
+                    for (int j = 0; j < _numFeatures; j++)
+                    {
+                        acc[j] = NumOps.Add(acc[j], NumOps.Multiply(half, gradient[j]));
+                    }
+                }
+                else
+                {
+                    for (int j = 0; j < _numFeatures; j++)
+                    {
+                        acc[j] = NumOps.Add(acc[j], gradient[j]);
+                    }
+                }
             }
 
-            // Trapezoidal rule (endpoints get half weight), then multiply by (input - baseline)
-            var engine = AiDotNetEngine.Current;
-            attributionsVector = engine.Multiply(ExplainerTensorOps<T>.TrapezoidAverage(gradients),
-                engine.Subtract(instance, baseline));
+            // Divide by numSteps and multiply by (input - baseline)
+            T invStepsT = NumOps.FromDouble(invSteps);
+            for (int j = 0; j < _numFeatures; j++)
+            {
+                acc[j] = NumOps.Multiply(NumOps.Multiply(acc[j], invStepsT), diff[j]);
+            }
+
+            attributionsVector = new Vector<T>(acc);
         }
 
         // Compute convergence delta (how close attributions sum to prediction difference)
-        T attrSum = AiDotNetEngine.Current.Sum(attributionsVector);
+        T attrSum = NumOps.Zero;
+        for (int j = 0; j < _numFeatures; j++)
+        {
+            attrSum = NumOps.Add(attrSum, attributionsVector[j]);
+        }
         T convergenceDelta = NumOps.Abs(NumOps.Subtract(attrSum, predDiff));
 
         return new IntegratedGradientsExplanation<T>
@@ -282,10 +316,24 @@ public class IntegratedGradientsExplainer<T> : ILocalExplainer<T, IntegratedGrad
             BaselinePrediction = baselinePredVal,
             InputPrediction = inputPredVal,
             ConvergenceDelta = convergenceDelta,
-            FeatureNames = _featureNames ?? Enumerable.Range(0, _numFeatures).Select(i => $"Feature {i}").ToArray(),
+            FeatureNames = _featureNames ?? (string[])GetDefaultFeatureNames().Clone(),
             OutputIndex = outputIndex,
             NumSteps = _numSteps
         };
+    }
+
+    private string[] GetDefaultFeatureNames()
+    {
+        if (_defaultFeatureNames == null)
+        {
+            var names = new string[_numFeatures];
+            for (int i = 0; i < _numFeatures; i++)
+            {
+                names[i] = $"Feature {i}";
+            }
+            _defaultFeatureNames = names;
+        }
+        return _defaultFeatureNames;
     }
 
     /// <inheritdoc/>

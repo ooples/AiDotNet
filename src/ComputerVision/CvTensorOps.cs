@@ -204,9 +204,166 @@ internal static class CvTensorOps<T>
     /// <c>interpolate(mode="bilinear", align_corners=False)</c>.
     /// </summary>
     public static Tensor<T> ResizeBilinearHalfPixel(Tensor<T> x, int targetH, int targetW)
-        => x.Shape[2] == targetH && x.Shape[3] == targetW
-            ? x
-            : Interpolate(x, HalfPixelTaps(x.Shape[3], targetW), HalfPixelTaps(x.Shape[2], targetH));
+    {
+        int srcH = x.Shape[2];
+        int srcW = x.Shape[3];
+        if (srcH == targetH && srcW == targetW)
+            return x;
+
+        if (IsDirectCpu() && IsDirectTensor(x) && x.Rank == 4 && srcH > 0 && srcW > 0
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = x.Shape[0];
+            int c = x.Shape[1];
+            int nc = n * c;
+            var result = new Tensor<T>(new[] { n, c, targetH, targetW });
+            if (nc == 0 || targetH == 0 || targetW == 0)
+                return result;
+
+            var ixBuf = ArrayPool<int>.Shared.Rent((targetW + targetH) * 2);
+            var wBuf = ArrayPool<double>.Shared.Rent((targetW + targetH) * 2);
+            try
+            {
+                int x1Off = targetW;
+                int y0Off = targetW * 2;
+                int y1Off = targetW * 2 + targetH;
+
+                long denomW = 2L * targetW;
+                double invDenomW = 1.0 / denomW;
+                for (int i = 0; i < targetW; i++)
+                {
+                    long num = ((2L * i + 1) * srcW) - targetW;
+                    if (num <= 0)
+                    {
+                        ixBuf[i] = 0;
+                        ixBuf[x1Off + i] = 0;
+                        wBuf[i] = 1.0;
+                        wBuf[x1Off + i] = 0.0;
+                    }
+                    else
+                    {
+                        long i0 = num / denomW;
+                        if (i0 >= srcW - 1)
+                        {
+                            ixBuf[i] = srcW - 1;
+                            ixBuf[x1Off + i] = srcW - 1;
+                            wBuf[i] = 1.0;
+                            wBuf[x1Off + i] = 0.0;
+                        }
+                        else
+                        {
+                            ixBuf[i] = (int)i0;
+                            ixBuf[x1Off + i] = (int)i0 + 1;
+                            double wHi = (num - (i0 * denomW)) * invDenomW;
+                            wBuf[i] = 1.0 - wHi;
+                            wBuf[x1Off + i] = wHi;
+                        }
+                    }
+                }
+
+                long denomH = 2L * targetH;
+                double invDenomH = 1.0 / denomH;
+                for (int i = 0; i < targetH; i++)
+                {
+                    long num = ((2L * i + 1) * srcH) - targetH;
+                    if (num <= 0)
+                    {
+                        ixBuf[y0Off + i] = 0;
+                        ixBuf[y1Off + i] = 0;
+                        wBuf[y0Off + i] = 1.0;
+                        wBuf[y1Off + i] = 0.0;
+                    }
+                    else
+                    {
+                        long i0 = num / denomH;
+                        if (i0 >= srcH - 1)
+                        {
+                            ixBuf[y0Off + i] = srcH - 1;
+                            ixBuf[y1Off + i] = srcH - 1;
+                            wBuf[y0Off + i] = 1.0;
+                            wBuf[y1Off + i] = 0.0;
+                        }
+                        else
+                        {
+                            ixBuf[y0Off + i] = (int)i0;
+                            ixBuf[y1Off + i] = (int)i0 + 1;
+                            double wHi = (num - (i0 * denomH)) * invDenomH;
+                            wBuf[y0Off + i] = 1.0 - wHi;
+                            wBuf[y1Off + i] = wHi;
+                        }
+                    }
+                }
+
+                int srcPlane = srcH * srcW;
+                int dstPlane = targetH * targetW;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int p = 0; p < nc; p++)
+                    {
+                        int sp = p * srcPlane;
+                        int dp = p * dstPlane;
+                        for (int dy = 0; dy < targetH; dy++)
+                        {
+                            int r0 = sp + ixBuf[y0Off + dy] * srcW;
+                            int r1 = sp + ixBuf[y1Off + dy] * srcW;
+                            double wy0v = wBuf[y0Off + dy];
+                            double wy1v = wBuf[y1Off + dy];
+                            int dr = dp + dy * targetW;
+                            for (int dx = 0; dx < targetW; dx++)
+                            {
+                                int c0 = ixBuf[dx];
+                                int c1 = ixBuf[x1Off + dx];
+                                double wx0v = wBuf[dx];
+                                double wx1v = wBuf[x1Off + dx];
+                                double topV = wx0v * Unsafe.Add(ref src, r0 + c0) + wx1v * Unsafe.Add(ref src, r0 + c1);
+                                double botV = wx0v * Unsafe.Add(ref src, r1 + c0) + wx1v * Unsafe.Add(ref src, r1 + c1);
+                                Unsafe.Add(ref dst, dr + dx) = wy0v * topV + wy1v * botV;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                    for (int p = 0; p < nc; p++)
+                    {
+                        int sp = p * srcPlane;
+                        int dp = p * dstPlane;
+                        for (int dy = 0; dy < targetH; dy++)
+                        {
+                            int r0 = sp + ixBuf[y0Off + dy] * srcW;
+                            int r1 = sp + ixBuf[y1Off + dy] * srcW;
+                            float wy0v = (float)wBuf[y0Off + dy];
+                            float wy1v = (float)wBuf[y1Off + dy];
+                            int dr = dp + dy * targetW;
+                            for (int dx = 0; dx < targetW; dx++)
+                            {
+                                int c0 = ixBuf[dx];
+                                int c1 = ixBuf[x1Off + dx];
+                                float wx0v = (float)wBuf[dx];
+                                float wx1v = (float)wBuf[x1Off + dx];
+                                float topV = wx0v * Unsafe.Add(ref src, r0 + c0) + wx1v * Unsafe.Add(ref src, r0 + c1);
+                                float botV = wx0v * Unsafe.Add(ref src, r1 + c0) + wx1v * Unsafe.Add(ref src, r1 + c1);
+                                Unsafe.Add(ref dst, dr + dx) = wy0v * topV + wy1v * botV;
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(ixBuf);
+                ArrayPool<double>.Shared.Return(wBuf);
+            }
+
+            return result;
+        }
+
+        return Interpolate(x, HalfPixelTaps(srcW, targetW), HalfPixelTaps(srcH, targetH));
+    }
 
     /// <summary>
     /// Resizes images as OpenCV's <c>cv2.resize(INTER_LINEAR)</c> resizes the 8-bit images detectors are published with:
@@ -263,6 +420,70 @@ internal static class CvTensorOps<T>
     /// <summary>Subtracts each channel's mean from an NCHW image and divides by its standard deviation.</summary>
     public static Tensor<T> NormalizeChannels(Tensor<T> image, double[] mean, double[] std)
     {
+        if (IsDirectCpu() && IsDirectTensor(image) && image.Rank == 4
+            && image.Shape[1] == mean.Length && image.Shape[1] == std.Length
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = image.Shape[0];
+            int c = image.Shape[1];
+            int plane = image.Shape[2] * image.Shape[3];
+            var result = new Tensor<T>(image.Shape.ToArray());
+            if (n == 0 || c == 0 || plane == 0)
+                return result;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(image.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int b = 0; b < n; b++)
+                {
+                    int bOff = b * c * plane;
+                    for (int ch = 0; ch < c; ch++)
+                    {
+                        double m = mean[ch];
+                        double s = std[ch];
+                        double invS = 1.0 / s;
+                        int off = bOff + ch * plane;
+                        if (double.IsInfinity(invS))
+                        {
+                            for (int i = 0; i < plane; i++)
+                            {
+                                Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - m) / s;
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < plane; i++)
+                            {
+                                Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - m) * invS;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(image.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int b = 0; b < n; b++)
+                {
+                    int bOff = b * c * plane;
+                    for (int ch = 0; ch < c; ch++)
+                    {
+                        float m = (float)mean[ch];
+                        float invS = (float)(1.0 / std[ch]);
+                        int off = bOff + ch * plane;
+                        for (int i = 0; i < plane; i++)
+                        {
+                            Unsafe.Add(ref dst, off + i) = (Unsafe.Add(ref src, off + i) - m) * invS;
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
         Tensor<T> PerChannel(double[] values)
             => Engine.TensorBroadcastTo(new Tensor<double>(values, new[] { 1, values.Length, 1, 1 }).Cast<T>(), image.Shape.ToArray());
         return Engine.TensorDivide(Engine.TensorSubtract(image, PerChannel(mean)), PerChannel(std));

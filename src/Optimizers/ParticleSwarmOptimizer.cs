@@ -208,35 +208,32 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
     /// <param name="position">The current position vector of the particle.</param>
     /// <param name="personalBest">The personal best position vector of the particle.</param>
     /// <param name="globalBest">The global best position vector of the swarm.</param>
+    [AiDotNet.Attributes.ScalarKernel("Fused velocity update with per-coordinate cognitive and social RNG")]
     private Vector<T> UpdateVelocity(Vector<T> velocity, Vector<T> position, Vector<T> personalBest, Vector<T> globalBest)
     {
-        // === Partially Vectorized Velocity Update using IEngine (Phase B: US-GPU-015) ===
-        // velocity = inertia * velocity + cognitive * (personalBest - position) + social * (globalBest - position)
+        // velocity = inertia * velocity + cognitive * r1 * (personalBest - position) + social * r2 * (globalBest - position)
+        int len = velocity.Length;
+        var result = new Vector<T>(len);
+        var velSpan = velocity.AsSpan();
+        var posSpan = position.AsSpan();
+        var pbSpan = personalBest.AsSpan();
+        var gbSpan = globalBest.AsSpan();
+        var resSpan = result.AsWritableSpan();
 
-        var inertia = NumOps.FromDouble(_currentInertia);
-        var cognitiveWeight = NumOps.FromDouble(_currentCognitiveWeight);
-        var socialWeight = NumOps.FromDouble(_currentSocialWeight);
+        double inertia = _currentInertia;
+        double cognitive = _currentCognitiveWeight;
+        double social = _currentSocialWeight;
 
-        // Vectorized position differences
-        var personalDiff = (Vector<T>)Engine.Subtract(personalBest, position);
-        var globalDiff = (Vector<T>)Engine.Subtract(globalBest, position);
-
-        // Vectorized velocity update with random factors
-        // Generate random vectors for cognitive and social components
-        var cognitiveRandom = new Vector<T>(velocity.Length);
-        var socialRandom = new Vector<T>(velocity.Length);
-        for (int i = 0; i < velocity.Length; i++)
+        for (int i = 0; i < len; i++)
         {
-            cognitiveRandom[i] = NumOps.Multiply(cognitiveWeight, NumOps.FromDouble(Random.NextDouble()));
-            socialRandom[i] = NumOps.Multiply(socialWeight, NumOps.FromDouble(Random.NextDouble()));
+            double pos = NumOps.ToDouble(posSpan[i]);
+            double v = inertia * NumOps.ToDouble(velSpan[i])
+                + cognitive * Random.NextDouble() * (NumOps.ToDouble(pbSpan[i]) - pos)
+                + social * Random.NextDouble() * (NumOps.ToDouble(gbSpan[i]) - pos);
+            resSpan[i] = NumOps.FromDouble(v);
         }
 
-        // Vectorized computation: velocity = inertia*velocity + cognitive*personalDiff + social*globalDiff
-        var inertiaVel = (Vector<T>)Engine.Multiply(velocity, Engine.Fill<T>(velocity.Length, inertia));
-        var cognitiveTerm = (Vector<T>)Engine.Multiply(personalDiff, cognitiveRandom);
-        var socialTerm = (Vector<T>)Engine.Multiply(globalDiff, socialRandom);
-        var cogSocSum = (Vector<T>)Engine.Add(cognitiveTerm, socialTerm);
-        return (Vector<T>)Engine.Add(inertiaVel, cogSocSum);
+        return result;
     }
 
     /// <summary>
@@ -307,6 +304,7 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
     /// new.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fused particle swarm velocity and position update with per-coordinate RNG")]
     public Vector<T> Minimize(
         Vector<T> initialParameters, Func<Vector<T>, T> objective, int maxIterations, T tolerance)
     {
@@ -321,7 +319,7 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
         double inertia = _psoOptions.InertiaWeight;
         double cognitive = _psoOptions.CognitiveParameter;
         double social = _psoOptions.SocialParameter;
-        double stop = Convert.ToDouble(tolerance);
+        double stop = NumOps.ToDouble(tolerance);
 
         var positions = new Vector<T>[swarmSize];
         var velocities = new Vector<T>[swarmSize];
@@ -349,24 +347,31 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
             var globalBest = search.BestPoint;
+            var gbSpan = globalBest.AsSpan();
 
             double spread = 0.0;
 
             for (int p = 0; p < swarmSize; p++)
             {
+                var posSpan = positions[p].AsWritableSpan();
+                var velSpan = velocities[p].AsWritableSpan();
+                var pbSpan = personalBest[p].AsSpan();
+
                 for (int i = 0; i < dimension; i++)
                 {
+                    double pos = NumOps.ToDouble(posSpan[i]);
                     double toPersonal = cognitive * random.NextDouble()
-                        * Convert.ToDouble(NumOps.Subtract(personalBest[p][i], positions[p][i]));
+                        * (NumOps.ToDouble(pbSpan[i]) - pos);
 
                     double toGlobal = social * random.NextDouble()
-                        * Convert.ToDouble(NumOps.Subtract(globalBest[i], positions[p][i]));
+                        * (NumOps.ToDouble(gbSpan[i]) - pos);
 
                     double updated =
-                        inertia * Convert.ToDouble(velocities[p][i]) + toPersonal + toGlobal;
+                        inertia * NumOps.ToDouble(velSpan[i]) + toPersonal + toGlobal;
 
-                    velocities[p][i] = NumOps.FromDouble(updated);
-                    positions[p][i] = NumOps.Add(positions[p][i], velocities[p][i]);
+                    T updatedT = NumOps.FromDouble(updated);
+                    velSpan[i] = updatedT;
+                    posSpan[i] = NumOps.Add(posSpan[i], updatedT);
 
                     spread += Math.Abs(updated);
                 }
@@ -376,7 +381,7 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
                 if (NumOps.LessThan(value, personalBestValue[p]))
                 {
                     personalBestValue[p] = value;
-                    personalBest[p] = positions[p].Clone();
+                    positions[p].AsSpan().CopyTo(personalBest[p].AsWritableSpan());
                 }
             }
 

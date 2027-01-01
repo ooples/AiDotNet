@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Interpretability.Helpers;
@@ -162,6 +163,7 @@ public class PermutationFeatureImportance<T> : IGlobalExplainer<T, FeatureImport
     /// <param name="X">The feature matrix.</param>
     /// <param name="y">The target values.</param>
     /// <returns>Feature importance results.</returns>
+    [AiDotNet.Attributes.ScalarKernel("In-place column permutation and restoration on a single cloned Matrix<T> eliminates per-repeat matrix clones and tensor gather allocations.")]
     public FeatureImportanceResult<T> Calculate(Matrix<T> X, Vector<T> y)
     {
         if (X.Rows != y.Length)
@@ -171,51 +173,77 @@ public class PermutationFeatureImportance<T> : IGlobalExplainer<T, FeatureImport
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
+        int n = X.Rows;
         int numFeatures = X.Columns;
 
         // Compute baseline score
         var basePredictions = _predictFunction(X);
         var baselineScore = _scoreFunction(y, basePredictions);
+        double baselineDouble = NumOps.ToDouble(baselineScore);
 
-        // Compute importance for each feature
-        var permutedScores = new List<Vector<T>>(numFeatures);
+        var importancesArr = new T[numFeatures];
+        var importanceStdsArr = new T[numFeatures];
 
-        for (int j = 0; j < numFeatures; j++)
-        {
-            var scores = new List<T>(_nRepeats);
-
-            for (int r = 0; r < _nRepeats; r++)
-            {
-                // Create permuted copy
-                var XPermuted = X.Clone();
-                PermuteColumn(XPermuted, j, rand);
-
-                // Compute score with permuted feature
-                var permutedPredictions = _predictFunction(XPermuted);
-                scores.Add(_scoreFunction(y, permutedPredictions));
-            }
-
-            permutedScores.Add(new Vector<T>(scores));
-        }
-
-        // Importance = drop in score; mean and (population) std over the repeats
-        var engine = AiDotNetEngine.Current;
-        var importances = new Vector<T>(numFeatures);
-        var importanceStds = new Vector<T>(numFeatures);
         if (numFeatures > 0 && _nRepeats > 0)
         {
-            var stacked = ExplainerTensorOps<T>.Stack(permutedScores);
-            var drops = engine.TensorSubtract(engine.TensorFullLike(stacked, baselineScore), stacked);
-            var mean = engine.ReduceMean(drops, new[] { 1 }, true);
-            var deviations = engine.TensorSubtract(drops, engine.TensorBroadcastTo(mean, drops.Shape.ToArray()));
-            importances = mean.ToVector();
-            importanceStds = ExplainerTensorOps<T>.ColumnRootMeanSquares(engine.TensorTranspose(deviations), _nRepeats)
-                .ToVector();
+            // Clone X once and permute/restore one column at a time instead of cloning per repeat
+            var XPermuted = X.Clone();
+            var origCol = new T[n];
+            var shuffledCol = new T[n];
+            var drops = new double[_nRepeats];
+
+            for (int j = 0; j < numFeatures; j++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    origCol[i] = X[i, j];
+                }
+
+                double sumDrop = 0.0;
+                for (int r = 0; r < _nRepeats; r++)
+                {
+                    // Fisher-Yates shuffle directly on column values (same draws as shuffling indices)
+                    Array.Copy(origCol, shuffledCol, n);
+                    for (int i = n - 1; i > 0; i--)
+                    {
+                        int swapIdx = rand.Next(i + 1);
+                        (shuffledCol[i], shuffledCol[swapIdx]) = (shuffledCol[swapIdx], shuffledCol[i]);
+                    }
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        XPermuted[i, j] = shuffledCol[i];
+                    }
+
+                    var permutedPredictions = _predictFunction(XPermuted);
+                    double score = NumOps.ToDouble(_scoreFunction(y, permutedPredictions));
+                    double drop = baselineDouble - score;
+                    drops[r] = drop;
+                    sumDrop += drop;
+                }
+
+                // Restore column j for the next feature
+                for (int i = 0; i < n; i++)
+                {
+                    XPermuted[i, j] = origCol[i];
+                }
+
+                double meanDrop = sumDrop / _nRepeats;
+                double sumSqDev = 0.0;
+                for (int r = 0; r < _nRepeats; r++)
+                {
+                    double dev = drops[r] - meanDrop;
+                    sumSqDev += dev * dev;
+                }
+
+                importancesArr[j] = NumOps.FromDouble(meanDrop);
+                importanceStdsArr[j] = NumOps.FromDouble(Math.Sqrt(sumSqDev / _nRepeats));
+            }
         }
 
         return new FeatureImportanceResult<T>(
-            importances: importances,
-            importanceStds: importanceStds,
+            importances: new Vector<T>(importancesArr),
+            importanceStds: new Vector<T>(importanceStdsArr),
             baselineScore: baselineScore,
             featureNames: _featureNames);
     }
