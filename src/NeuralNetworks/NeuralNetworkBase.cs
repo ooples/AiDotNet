@@ -68,7 +68,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
-        state.DeclareString("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
+        // After the parameters: a model that builds its layers again while a load reads them (ProDiff) gave the new layers
+        // seeds of their own, so a loaded model trained on other dropout streams than a copy.
+        state.DeclareStringAfterParameters("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
         state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
         if (this is IInternalStateRegistrant registrant)
