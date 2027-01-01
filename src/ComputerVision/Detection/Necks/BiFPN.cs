@@ -45,8 +45,8 @@ public partial class BiFPN<T> : NeckBase<T>
     /// <inheritdoc />
     /// <remarks>
     /// Every trainable tensor this neck holds, in the order the forward pass uses them: the lateral projections, then
-    /// each repeat's node convolutions and fast-normalized-fusion weights, then the node batch norms (scale and
-    /// shift; their running statistics are buffers the layers persist themselves).
+    /// each repeat's node convolutions and fast-normalized-fusion weights, then the node batch norms with
+    /// their running statistics.
     /// </remarks>
     protected override void RegisterComponents()
     {
@@ -61,12 +61,10 @@ public partial class BiFPN<T> : NeckBase<T>
             () => _bottomUpPointwiseBiases,
             // The learnable fast-normalized-fusion weights, flattened from their per-node lists.
             () => _topDownFusionWeights.SelectMany(level => level).ToList(),
-            () => _bottomUpFusionWeights.SelectMany(level => level).ToList(),
-            // Each node batch norm's scale and shift only. Registering the layers themselves exposed their whole
-            // flat surface, which also carries the running mean and variance, so the vector disagreed with
-            // GetParameterCount and handed the statistics to the optimizer. WriteParameters persists them.
-            () => _topDownNorms.Concat(_bottomUpNorms)
-                .SelectMany(norm => new[] { norm.GetGamma(), norm.GetBeta() }).ToList()));
+            () => _bottomUpFusionWeights.SelectMany(level => level).ToList()));
+        // The node batch norms as layers, so that a saved or copied neck keeps their running statistics. Those carry the
+        // Buffer role, which the optimizer leaves alone; GetParameterCount counts the trainable tensors only.
+        RegisterParameterComponent(new DelegatingCvParameterModule<T>(() => _topDownNorms.Concat(_bottomUpNorms)));
     }
 
     private readonly int _outputChannels;

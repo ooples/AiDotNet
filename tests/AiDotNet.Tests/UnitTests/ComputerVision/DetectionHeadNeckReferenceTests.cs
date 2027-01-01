@@ -252,7 +252,41 @@ public class DetectionHeadNeckReferenceTests
         // per repeat: 2 top-down nodes with 2 fusion weights, bottom-up nodes with 3 and 2: 2*87 + 88 + 87 = 349.
         var neck = new BiFPN<double>(new[] { 4, 6, 8 }, 5, repeats);
         Assert.Equal(expected, neck.GetParameterCount());
-        Assert.Equal(expected, neck.GetParameters().Length);
+        // The optimizer gets exactly those. The vector also carries each node's running mean and variance (2C), to be saved.
+        Assert.Equal(expected, neck.GetParameterStateChunks()
+            .Where(chunk => chunk.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable).Sum(chunk => (long)chunk.Tensor.Length));
+        Assert.Equal(expected + (repeats * 4 * 2 * 5), neck.GetParameters().Length);
+    }
+
+    [Fact]
+    public void BiFPN_CopyKeepsTheRunningStatistics()
+    {
+        var neck = new BiFPN<double>(new[] { 4, 6, 8 }, 5, 1);
+        var features = new List<Tensor<double>>();
+        for (int i = 0; i < 3; i++)
+        {
+            var map = new Tensor<double>(new[] { 1, 4 + (2 * i), 16 >> i, 16 >> i });
+            for (int k = 0; k < map.Length; k++) map[k] = ((k * 0.37) + i) % 1.0;
+            features.Add(map);
+        }
+
+        var before = neck.Forward(features)[0].ToArray();
+        neck.SetTrainingMode(true);
+        neck.Forward(features);
+        neck.SetTrainingMode(false);
+        var after = neck.Forward(features)[0].ToArray();
+        Assert.NotEqual(before, after);
+
+        var copy = Assert.IsType<BiFPN<double>>(neck.DeepCopy());
+        Assert.Equal(after, copy.Forward(features)[0].ToArray());
+
+        // A file from before the statistics were saved is refused instead of answering with those of a new neck.
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+        {
+            var earlier = EarlierPayload.WithoutStatistics(neck.Serialize(), neck.GetParameterStateChunks(), _ => true);
+            var refused = Assert.Throws<System.IO.InvalidDataException>(() => copy.Deserialize(earlier));
+            Assert.Contains("Train the model again", refused.Message);
+        }
     }
 
     [Fact]

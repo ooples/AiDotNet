@@ -403,15 +403,45 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         if (forward is null) throw new ArgumentNullException(nameof(forward));
         if (loss is null) throw new ArgumentNullException(nameof(loss));
         bool wasTraining = IsTrainingMode;
-        SetTrainingModeCore(true);
+        bool evaluates = EvaluationRandom is not null;
+        SetTrainingModeCore(!evaluates);
         try
         {
-            RecordTrainingLoss(TensorModelTrainer<T>.StepWithTargets(
+            RecordTrainingLoss(evaluates
+                ? PictureSampleObjective<T>.Evaluate(input, targets, forward, loss)
+                : TensorModelTrainer<T>.StepWithTargets(
                 this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss, TrainingOptimizer));
         }
         finally
         {
             SetTrainingModeCore(wasTraining);
+        }
+    }
+
+    /// <summary>
+    /// The random draws of a loss that is evaluated without updating the model, or null while the model trains. When it is
+    /// set, <see cref="TrainWithTargets{TTarget}"/> only measures the loss, in inference mode.
+    /// </summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected Random? EvaluationRandom { get; private set; }
+
+    /// <summary>
+    /// Trains on, or only evaluates, a batch of pictures with the model's own typed step and returns the mean loss per
+    /// picture. An evaluation leaves <see cref="GetLastLoss"/> as it was.
+    /// </summary>
+    private protected T RunPictureSamples<TTarget>(IReadOnlyList<(Tensor<T> Image, TTarget Target)> pictures, bool update,
+        Action<Tensor<T>, IReadOnlyList<TTarget>> step)
+    {
+        T previousLoss = _lastTrainingLoss;
+        EvaluationRandom = update ? null : PictureSampleObjective<T>.CreateEvaluationRandom();
+        try
+        {
+            return PictureSampleObjective<T>.Mean(pictures, step, GetLastLoss);
+        }
+        finally
+        {
+            EvaluationRandom = null;
+            if (!update) RecordTrainingLoss(previousLoss);
         }
     }
 

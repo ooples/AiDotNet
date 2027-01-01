@@ -84,6 +84,30 @@ public class GenreClassifierPaperTests
         }
     }
 
+    /// <summary>The fast transform of the pitch analysis gives the numbers of its definition: |DFT|^0.67, transformed back.</summary>
+    [Theory]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(400)]
+    public void GeneralizedAutocorrelation_IsItsDefinition(int n)
+    {
+        var random = new Random(n);
+        var frame = Enumerable.Range(0, n).Select(t => Harmonic(t / (double)Rate, 440) + 0.1 * random.NextDouble()).ToArray();
+        double Angle(int k, int t) => 2 * Math.PI * ((long)k * t % n) / n;
+        var compressed = Enumerable.Range(0, n).Select(k =>
+        {
+            double re = Enumerable.Range(0, n).Sum(t => frame[t] * Math.Cos(Angle(k, t)));
+            double im = Enumerable.Range(0, n).Sum(t => frame[t] * Math.Sin(Angle(k, t)));
+            return Math.Pow(re * re + im * im, 0.67 / 2);
+        }).ToArray();
+
+        var features = new MusicalSurfaceFeatures(Rate, n, n, 43, 65536, 32768);
+        var actual = features.GeneralizedAutocorrelation(frame);
+        Assert.Equal(n, actual.Length);
+        for (int lag = 0; lag < n; lag++)
+            Assert.Equal(Enumerable.Range(0, n).Sum(k => compressed[k] * Math.Cos(Angle(k, lag))) / n, actual[lag], 9);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task PitchHistograms_PlaceAHarmonicToneOnItsNoteAndPitchClass()
     {
