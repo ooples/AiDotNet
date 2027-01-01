@@ -45,7 +45,9 @@ public partial class ConvCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T,
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        attentionHeads: Math.Min(4, RepresentationDim));
+        architecture: NeuralProcessArchitecture.Convolutional,
+        gridPoints: _algoOptions.GridResolution,
+        kernelSize: _algoOptions.KernelSize);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

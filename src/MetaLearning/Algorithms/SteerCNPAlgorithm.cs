@@ -46,7 +46,7 @@ public partial class SteerCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        attentionHeads: Math.Min(4, RepresentationDim));
+        architecture: NeuralProcessArchitecture.Steerable);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

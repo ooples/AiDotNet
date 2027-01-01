@@ -29,6 +29,9 @@ internal readonly struct NeuralProcessSpec
     /// <param name="trainingSamples">Posterior draws per task in the training objective.</param>
     /// <param name="predictiveSamples">Prior draws the predictive distribution is averaged over.</param>
     /// <param name="equivarianceWeight">The weight of the norm-spread penalty on the refined context representations.</param>
+    /// <param name="architecture">The paper architecture of the representation path (see <see cref="NeuralProcessArchitecture"/>).</param>
+    /// <param name="gridPoints">Grid points of a convolutional variant's discretized functional representation.</param>
+    /// <param name="kernelSize">Width of a convolutional variant's grid convolutions.</param>
     internal NeuralProcessSpec(
         int representation,
         int latent = 0,
@@ -38,8 +41,13 @@ internal readonly struct NeuralProcessSpec
         double klWeight = 1.0,
         int trainingSamples = 1,
         int predictiveSamples = 1,
-        double equivarianceWeight = 0.0)
+        double equivarianceWeight = 0.0,
+        NeuralProcessArchitecture architecture = NeuralProcessArchitecture.Attentive,
+        int gridPoints = 64,
+        int kernelSize = 5)
     {
+        if (gridPoints < 2) throw new ArgumentOutOfRangeException(nameof(gridPoints), "A grid needs at least two points.");
+        if (kernelSize < 1) throw new ArgumentOutOfRangeException(nameof(kernelSize), "The convolution width must be positive.");
         if (representation <= 0) throw new ArgumentOutOfRangeException(nameof(representation), "The representation width must be positive.");
         if (latent < 0) throw new ArgumentOutOfRangeException(nameof(latent), "The latent width must not be negative.");
         if (double.IsNaN(klWeight) || double.IsInfinity(klWeight) || klWeight < 0)
@@ -55,7 +63,19 @@ internal readonly struct NeuralProcessSpec
         TrainingSamples = Math.Max(1, trainingSamples);
         PredictiveSamples = Math.Max(1, predictiveSamples);
         EquivarianceWeight = equivarianceWeight;
+        Architecture = architecture;
+        GridPoints = gridPoints;
+        KernelSize = kernelSize;
     }
+
+    /// <summary>The paper architecture of the representation path.</summary>
+    internal NeuralProcessArchitecture Architecture { get; }
+
+    /// <summary>Grid points of a convolutional variant's functional representation.</summary>
+    internal int GridPoints { get; }
+
+    /// <summary>Width of a convolutional variant's grid convolutions.</summary>
+    internal int KernelSize { get; }
 
     internal int Representation { get; }
 
@@ -90,7 +110,7 @@ internal readonly struct NeuralProcessSpec
 /// flat vector and the decoder MLP another; both are cut into blocks with tape-recorded slices, so gradients reach
 /// every block.
 /// </remarks>
-internal sealed class NeuralProcessHead<T>
+internal sealed partial class NeuralProcessHead<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
     private static IEngine Engine => AiDotNetEngine.Current;
@@ -116,6 +136,15 @@ internal sealed class NeuralProcessHead<T>
         Spec = spec;
         ClassLoss = classLoss;
         int r = spec.Representation;
+        if (spec.Architecture != NeuralProcessArchitecture.Attentive)
+        {
+            AddVariantBlocks(_encoderLayout, inputWidth, outputWidth, spec);
+            // The variant decoders read only the representation at the target, as in each paper: the target input
+            // enters through the representation (a target token, a relative encoding or a kernel on displacements).
+            HeadOps<T>.AddMlp(_decoderLayout, r, r, classLoss is null ? 2 * outputWidth : outputWidth, hiddenLayers: 1);
+            return;
+        }
+
         HeadOps<T>.AddMlp(_encoderLayout, inputWidth + outputWidth, r, r, hiddenLayers: 1);
         if (spec.AttentionHeads > 0)
         {
@@ -183,6 +212,8 @@ internal sealed class NeuralProcessHead<T>
         var e = _encoderLayout.Split(encoder);
         var dp = _decoderLayout.Split(decoder);
         int m = targetZ.Shape[0];
+        if (Spec.Architecture != NeuralProcessArchitecture.Attentive)
+            return VariantLoss(e, dp, contextZ, contextY, targetZ, targetY, epsilons);
         var encoded = Encode(e, contextZ, contextY, positions);
         var perTarget = TargetRepresentation(e, contextZ, encoded, targetZ);
         Tensor<T> loss;
@@ -232,6 +263,8 @@ internal sealed class NeuralProcessHead<T>
         var engine = Engine;
         var e = _encoderLayout.Split(encoder);
         var dp = _decoderLayout.Split(decoder);
+        if (Spec.Architecture != NeuralProcessArchitecture.Attentive)
+            return VariantPredict(e, dp, contextZ, contextY, targetZ, epsilons);
         var encoded = Encode(e, contextZ, contextY, positions);
         var perTarget = TargetRepresentation(e, contextZ, encoded, targetZ);
         if (Spec.Latent == 0)
@@ -338,7 +371,9 @@ internal sealed class NeuralProcessHead<T>
         var engine = Engine;
         int m = targetZ.Shape[0];
         int dy = OutputWidth;
-        var input = latent is null
+        var input = Spec.Architecture != NeuralProcessArchitecture.Attentive
+            ? perTarget
+            : latent is null
             ? engine.TensorConcatenate(new[] { targetZ, perTarget }, 1)
             : engine.TensorConcatenate(new[] { targetZ, perTarget, engine.TensorBroadcastTo(latent, new[] { m, latent.Shape[1] }) }, 1);
         var output = HeadOps<T>.Mlp(input, dp, 0, hiddenLayers: 1);

@@ -137,11 +137,14 @@ public sealed class MetaLearningEpisodicStabilityTests
         var options = Activator.CreateInstance(optType, net)
             ?? throw new InvalidOperationException($"Failed to create '{optBase}'.");
 
+        // The transformer neural processes (TNP, Swin-TNP, LBANP) train at 5e-4 to 1e-3 in their papers, and 0.001
+        // is their options' default; at 0.01 Adam leaves the attention layers' stable range.
+        double learningRate = algorithmName is "TNPAlgorithm" or "SwinTNPAlgorithm" or "LBANPAlgorithm" ? 0.001 : 0.01;
         var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
             net,
-            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 });
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = learningRate });
 
-        optType.GetProperty("OuterLearningRate")?.SetValue(options, 0.01);
+        optType.GetProperty("OuterLearningRate")?.SetValue(options, learningRate);
         if (string.Equals(algorithmName, "ICMFusionAlgorithm", StringComparison.Ordinal))
             optType.GetProperty("InnerLearningRate")?.SetValue(options, 0.1);
         optType.GetProperty("RandomSeed")?.SetValue(options, seed);

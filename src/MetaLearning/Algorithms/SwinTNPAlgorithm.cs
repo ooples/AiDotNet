@@ -44,7 +44,8 @@ public partial class SwinTNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T,
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        attentionHeads: Math.Min(4, RepresentationDim));
+        attentionHeads: Math.Min(4, RepresentationDim),
+        architecture: NeuralProcessArchitecture.SwinTransformer);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
