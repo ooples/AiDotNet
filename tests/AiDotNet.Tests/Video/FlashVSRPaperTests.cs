@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Enhancement;
 using AiDotNet.Video.Options;
@@ -123,6 +124,74 @@ public class FlashVSRPaperTests
         Assert.False(Sees(4, 0));
         Assert.Equal(3, Kept(4));
         Assert.Equal(3, Kept(3));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SparseMask_SelectsEachHeadIndependentlyAndDropsTies()
+    {
+        await Task.Yield();
+        const int window = 2 * 8 * 8, tokens = 3 * window;
+        var plan = new WanSparsePlan(6, 8, 8, 2.0, 3, 11);
+        var q = new Tensor<float>(new[] { 2, tokens, 1 });
+        var k = new Tensor<float>(new[] { 2, tokens, 1 });
+        for (int i = 0; i < tokens; i++)
+        {
+            q[i] = 1;
+            q[tokens + i] = -1;
+            k[i] = k[tokens + i] = i / window;
+        }
+
+        using var cache = new CompiledModelCache<float>();
+        Tensor<float> Replay(Tensor<float> keys) => cache.GetOrCompileInference(
+            new[] { q, keys }, inputs => WanSparseMask.Build(inputs[0], inputs[1], plan)).Execute();
+
+        // Opposite queries select opposite ends of the same cache. Each chunk keeps one block.
+        var mask = Replay(k);
+        Assert.Equal(WanSparseMask.Build(q, k, plan).ToArray(), mask.ToArray());
+        for (int head = 0; head < 2; head++)
+            for (int row = 0; row < tokens; row += window)
+                for (int col = 0; col < tokens; col++)
+                    Assert.Equal(col / window == (head == 0 ? 2 : 0) ? 1f : 0f, mask[(head * tokens + row) * tokens + col]);
+
+        // No preferred block when the two largest scores tie at the cutoff.
+        var changed = new Tensor<float>(k.ToArray(), new[] { 2, tokens, 1 });
+        for (int i = window; i < 2 * window; i++) changed[i] = 2;
+        var tied = Replay(changed);
+        Assert.Equal(1, cache.InferencePlanCount);
+        Assert.Equal(WanSparseMask.Build(q, changed, plan).ToArray(), tied.ToArray());
+        for (int col = 0; col < tokens; col++) Assert.Equal(0f, tied[col]);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task DecoderPrefix_MatchesEveryRetainedFrameOfTheFullDecode()
+    {
+        await Task.Yield();
+        const int batch = 2, side = 16;
+        var decoder = new FlashVsrTcDecoder<double>(new[] { 4, 4, 4, 4 }, 16);
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(13);
+        var latents = new Tensor<double>(new[] { batch, 16, 6, side / 8, side / 8 });
+        var clip = new Tensor<double>(new[] { batch, 3, 21, side, side });
+        for (int i = 0; i < latents.Length; i++) latents[i] = random.NextDouble() * 2 - 1;
+        for (int i = 0; i < clip.Length; i++) clip[i] = random.NextDouble() * 2 - 1;
+
+        var full = decoder.Forward(latents, clip).ToArray();
+        foreach (var (requested, retained) in new[] { (1, 5), (2, 5), (5, 5), (6, 9), (10, 13), (21, 21) })
+        {
+            var prefix = decoder.ForwardPrefix(latents, clip, requested);
+            Assert.Equal(new[] { batch, 3, retained, side, side }, prefix.Shape.ToArray());
+            var actual = prefix.ToArray();
+            for (int plane = 0; plane < batch * 3; plane++)
+            {
+                int length = retained * side * side;
+                for (int i = 0; i < length; i++)
+                {
+                    double expected = full[plane * 21 * side * side + i];
+                    Assert.InRange(expected, double.MinValue, double.MaxValue);
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(expected),
+                        BitConverter.DoubleToInt64Bits(actual[plane * length + i]));
+                }
+            }
+        }
     }
 
     private static (Tensor<double> Q, Tensor<double> K) SparseQueriesAndKeys(int tokens, int headDim)
