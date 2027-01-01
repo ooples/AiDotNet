@@ -403,6 +403,14 @@ public class RowGeneratorBuildTests
         Assert.InRange(loss, 1e-6, 1e6);
         // One trial of one epoch: the last row's loss alone is not the mean of all sixty.
         Assert.NotEqual(generator.GetLastLoss(), loss);
+
+        // Sixty rows in batches of thirty: the trial's loss is the two batches' summed losses over all sixty rows. Keeping
+        // only the last batch, or averaging the two batch sums, gives another number.
+        var batches = Field<List<double>>(generator, "_trialBatchLosses");
+        Assert.Equal(2, batches.Count);
+        Assert.NotEqual(batches[0], batches[1]);
+        Assert.Equal((batches[0] + batches[1]) / table.Rows, loss, 12);
+        Assert.NotEqual(batches[1] / table.Rows, loss);
     }
 
     /// <summary>The search of AutoDiffTab is part of the fit: its epochs are counted and come first.</summary>
@@ -553,6 +561,52 @@ public class RowGeneratorBuildTests
         var rows = generator.Generate(made);
         Assert.InRange(Enumerable.Range(0, made).Count(i => rows[i, 0] == rows[i, 1]) / (double)made, 0.8, 1);
         Assert.InRange(Enumerable.Range(0, made).Count(i => rows[i, 0] == 1) / (double)made, 0.25, 0.75);
+    }
+
+    /// <summary>
+    /// Two number columns that are equal in the data. Once one is drawn the other is predicted from it, so it gets the
+    /// small spread left given that column, not the spread measured over all contexts; the made-up pairs stay close.
+    /// </summary>
+    [Fact(Timeout = 240000)]
+    public async Task TabTransformerGen_KeepsNumbersThatAgreeClose()
+    {
+        await Task.Yield();
+        var table = new Matrix<double>(120, 2);
+        for (int i = 0; i < table.Rows; i++) table[i, 0] = table[i, 1] = (i * 37 % 120) / 12.0;
+        var columns = new[]
+        {
+            new ColumnMetadata("left", ColumnDataType.Continuous, columnIndex: 0),
+            new ColumnMetadata("right", ColumnDataType.Continuous, columnIndex: 1),
+        };
+        var generator = new TabTransformerGenGenerator<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2),
+            new TabTransformerGenOptions<double>
+            {
+                Seed = 1, NumLayers = 1, NumHeads = 2, EmbeddingDimension = 16, FeedForwardDimension = 32, BatchSize = 30,
+                VGMModes = 1, DropoutRate = 0, LearningRate = 5e-3, Columns = columns,
+            });
+        generator.Fit(table, columns, 300);
+
+        var spreadGiven = typeof(TabTransformerGenGenerator<double>).GetMethod("SpreadGiven", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("TabTransformerGen has no SpreadGiven.");
+        double Spread(int column, bool otherKnown)
+        {
+            var known = new bool[2];
+            known[1 - column] = otherKnown;
+            return spreadGiven.Invoke(generator, new object[] { column, known }) is double value ? value : double.NaN;
+        }
+
+        for (int column = 0; column < 2; column++)
+        {
+            Assert.True(Spread(column, otherKnown: true) < 0.5 * Spread(column, otherKnown: false),
+                $"Column {column}: spread {Spread(column, true)} with the other known, {Spread(column, false)} without.");
+        }
+
+        const int made = 400;
+        var rows = generator.Generate(made);
+        double together = Enumerable.Range(0, made).Average(i => Math.Abs(rows[i, 0] - rows[i, 1]));
+        double apart = Enumerable.Range(0, made).Average(i => Math.Abs(rows[i, 0] - rows[(i + made / 2) % made, 1]));
+        Assert.True(together < 0.5 * apart, $"Pairs differ by {together} on average; unrelated rows by {apart}.");
     }
 
     /// <summary>

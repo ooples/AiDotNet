@@ -90,6 +90,35 @@ public class LiquidStateMachineStateTests
     }
 
     [Fact]
+    public void ASeriesCarriesItsStateFromStepToStepWhileItTrains()
+    {
+        // Control: one step of a series trains like one separate step. From the second step on, the series reads the
+        // state the first step left, and separate steps each start from an empty state, so their updates differ. A
+        // series that reset the reservoir before every step would train like the separate steps.
+        var steps = StepsOfTheFirstSequence();
+        var targets = Enumerable.Range(0, Steps).Select(t => new Tensor<double>(new[] { Math.Cos(t) }, new[] { 1, 1 })).ToList();
+
+        double[] Series(int count)
+        {
+            var machine = NewMachine();
+            machine.Predict(Sequences());
+            machine.TrainOnTimeSeries(steps.Take(count).ToList(), targets.Take(count).ToList());
+            return machine.GetParameters().ToArray();
+        }
+
+        double[] Separate(int count)
+        {
+            var machine = NewMachine();
+            machine.Predict(Sequences());
+            for (int t = 0; t < count; t++) machine.Train(steps[t], targets[t]);
+            return machine.GetParameters().ToArray();
+        }
+
+        NetworkFaultChecks.AssertClose(Separate(1), Series(1), 1e-12, "one step");
+        Assert.False(Series(2).SequenceEqual(Separate(2)), "The second step of the series did not read the first step's state.");
+    }
+
+    [Fact]
     public void TheSameSeedGivesTheSameMachine()
         => Assert.Equal(NewMachine().Predict(Sequences()).ToArray(), NewMachine().Predict(Sequences()).ToArray());
 }

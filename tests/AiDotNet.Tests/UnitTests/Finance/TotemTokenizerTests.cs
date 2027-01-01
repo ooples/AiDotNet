@@ -88,4 +88,41 @@ public sealed class TotemTokenizerTests
         NetworkFaultChecks.AssertClose(first.Predict(window).ToArray(), second.Predict(window).ToArray(), 1e-9, "same seed");
         NetworkFaultChecks.AssertReopensIdentically(first, Model(), window);
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Activations_are_those_of_the_forecast()
+    {
+        // The layers are not a chain: the series goes in channel first, the residual blocks add, and the tokens are
+        // flattened for the head. Inspection feeding them one after another broke on the first convolution.
+        var model = Model();
+        var window = Rows(1, 0, Context, 1);
+        var forecast = model.Predict(window).ToArray();
+        var activations = model.GetNamedLayerActivations(window);
+        Assert.NotEmpty(activations);
+        Assert.All(activations.Values, a => Assert.All(a.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v))));
+        Assert.Equal(Horizon, forecast.Length);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Layers_of_the_public_factory_forecast_the_horizon()
+    {
+        // The public factory's layers, given through the architecture, are bound by role like TOTEM's own: one window
+        // gives Horizon values, not one per step of each token.
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            NetworkComplexity.Simple, inputSize: Context, outputSize: Horizon);
+        var layers = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultTOTEMLayers(architecture, contextLength: Context,
+            forecastHorizon: Horizon, hiddenDimension: 8, numLayers: 1, numHeads: 2, codebookDimension: 4, dropout: 0).ToList();
+        var model = new TOTEM<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: Context, outputSize: Horizon, layers: layers),
+            new TOTEMOptions<double>
+            {
+                ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+                CodebookSize = 8, CodebookDimension = 4, NumCodebooks = 1, DropoutRate = 0, LearningRate = 0.01, Seed = 5,
+            });
+        Assert.Equal(Horizon, model.Predict(Rows(1, 0, Context, 1)).Length);
+        Assert.Equal(Horizon * 2, model.Predict(Rows(2, 0, Context, 1)).Length);
+    }
 }

@@ -104,9 +104,12 @@ public class RecurrentGemmaOptions : SequenceModelOptions
     internal void Validate()
     {
         RequireNonNegative(AttentionInterval, nameof(AttentionInterval));
-        // Settings saved before the model had attention blocks carry interval 0 and no heads, and stay valid.
-        ValidateCore(requiresHeads: AttentionInterval > 0, requiresState: false);
-        if (AttentionInterval > 0 && ModelDimension % NumHeads != 0)
+        // Heads are read only when the stack has an attention block: block i (from 0) is attention when
+        // (i + 1) % AttentionInterval == 0, as CreateGriffinLayers places them. Settings saved before the model had
+        // attention blocks carry interval 0 and no heads, and a stack shorter than the interval has no attention either.
+        bool hasAttention = AttentionInterval > 0 && NumLayers >= AttentionInterval;
+        ValidateCore(requiresHeads: hasAttention, requiresState: false);
+        if (hasAttention && ModelDimension % NumHeads != 0)
             throw new ArgumentException(
                 $"ModelDimension ({ModelDimension}) must be divisible by NumHeads ({NumHeads}).", nameof(NumHeads));
         Require(LearningRate, nameof(LearningRate));

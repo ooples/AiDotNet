@@ -21,6 +21,8 @@ public class MetaLearningStopTests
     [Fact(Timeout = 120000)]
     public async Task ACallbackSeesEveryIterationAndKeepsWhatWasLearned()
     {
+        // xUnit starts the timeout only at the first await that does not complete, and the build trains synchronously.
+        await Task.Yield();
         var model = new LinearVectorModel(2);
         var start = model.GetParameters().ToArray();
         var seen = new List<(int Round, int Total, double Loss)>();
@@ -46,6 +48,7 @@ public class MetaLearningStopTests
     [InlineData(false)]
     public async Task ACancelledBuildEndsWithoutAResult(bool watched)
     {
+        await Task.Yield();
         using var source = new CancellationTokenSource();
         var learner = Learner(new LinearVectorModel(2), served =>
         {
@@ -57,6 +60,24 @@ public class MetaLearningStopTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => builder.BuildAsync(source.Token));
         Assert.Null(((ITrainingEpochReporter<double>)learner).TrainingEpochCallback);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TheLearnersOwnCallbackEndsTheBuildAndIsReportedAsTheStop()
+    {
+        await Task.Yield();
+        // No callback of the builder's, no monitor and no stopping criterion: only the learner's own callback.
+        var learner = Learner(new LinearVectorModel(2));
+        int rounds = 0;
+        ((ITrainingEpochReporter<double>)learner).TrainingEpochCallback = _ => ++rounds < 3;
+
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureMetaLearning(learner)
+            .BuildAsync();
+
+        Assert.Equal(3, rounds);
+        Assert.True(result.EarlyStopTriggered);
+        Assert.False(string.IsNullOrEmpty(result.StopReason));
     }
 
     private static MAMLAlgorithm<double, Matrix<double>, Vector<double>> Learner(LinearVectorModel model, Action<int>? served = null)

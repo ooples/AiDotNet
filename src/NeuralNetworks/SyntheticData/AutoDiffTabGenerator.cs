@@ -119,6 +119,10 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     private FullyConnectedLayer<T>? _denoiserOutput;
     private FullyConnectedLayer<T>? _timestepProjection;
 
+    // The summed loss of each batch of the last epoch of the last trial, as the search adds them up.
+    [Scratch]
+    private readonly List<double> _trialBatchLosses = new();
+
     // Diffusion parameters (set after search)
     private int _numTimesteps;
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
@@ -714,10 +718,13 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                 ct.ThrowIfCancellationRequested();
                 var mixed = MixRows(data, _random);
                 summedLoss = 0;
+                _trialBatchLosses.Clear();
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
-                    summedLoss += TrainBatch(mixed, b, end, lr);
+                    double batchLoss = TrainBatch(mixed, b, end, lr);
+                    _trialBatchLosses.Add(batchLoss);
+                    summedLoss += batchLoss;
                 }
                 // The next trial starts over with other weights and noise, so its loss does not continue this one's.
                 EndFitEpoch(trainsRowMaker: false);

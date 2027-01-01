@@ -149,6 +149,12 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         InitializeLayers();
     }
 
+    /// <summary>The share of each in-context level's output blended into the running state; the rest is the state.</summary>
+    private const double ContextBlendRate = 0.2;
+
+    /// <summary>How far a stored associative-memory entry moves toward a new state that is close to it.</summary>
+    private const double MemoryUpdateRate = 0.1;
+
     protected override void InitializeLayers()
     {
         Layers.Clear();
@@ -163,11 +169,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
                 _hiddenDim, _numCMSLevels, _numRecurrentLayers, _inContextLearningLevels,
                 // An architecture without a declared input width (CalculatedInputSize 0) keeps the hidden width.
                 Architecture.CalculatedInputSize > 0 ? Architecture.CalculatedInputSize : _hiddenDim));
-            if (Architecture.OutputSize > 0 && Architecture.OutputSize != _hiddenDim)
-            {
-                _outputLayer = new DenseLayer<T>(Architecture.OutputSize, (IActivationFunction<T>)new IdentityActivation<T>());
-                Layers.Add(_outputLayer);
-            }
+            // The projection to the architecture's output width is added once, below, with the task's activation.
         }
 
         // Distribute layers to internal arrays
@@ -337,7 +339,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         // Process through context flow at multiple levels for richer representations
         if (_contextFlow is ContextFlow<T> contextFlow)
         {
-            T contextBlend = _numOps.FromDouble(0.2);
+            T contextBlend = _numOps.FromDouble(ContextBlendRate);
             T stateBlend = _numOps.Subtract(_numOps.One, contextBlend);
             for (int level = 0; level < _inContextLearningLevels; level++)
             {
@@ -443,7 +445,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         // Store the state, then retrieve what the memory associates with it (self-referential). The memory used to be
         // filled only once the meta-state was non-zero, and the meta-state left zero only through the memory, so neither
         // ever started. A state close to a stored one is blended into it, which keeps the memory small.
-        _associativeMemory.Update(currentVec, currentVec, _numOps.FromDouble(0.1));
+        _associativeMemory.Update(currentVec, currentVec, _numOps.FromDouble(MemoryUpdateRate));
         var recalled = _associativeMemory.Retrieve(currentVec);
 
         // Update meta-state with slow exponential moving average

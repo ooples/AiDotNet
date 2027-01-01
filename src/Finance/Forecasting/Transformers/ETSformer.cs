@@ -850,12 +850,15 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         var cosine = Engine.TensorMatMul(Constant(new[] { frequencies, steps }, i => Math.Cos(Angle(i / steps, i % steps))), series);
         var sine = Engine.TensorMatMul(Constant(new[] { frequencies, steps }, i => Math.Sin(Angle(i / steps, i % steps))), series);
 
-        // Takes the strongest one out K times and marks it with -1.
+        // Takes the strongest one out K times and marks it with -1. Exactly one frequency per series each time: of
+        // frequencies equally strong (an impulse has all of them), the lowest, the first along axis 0, is taken.
         var strength = Engine.StopGradient(Engine.TensorAdd(Engine.TensorMultiply(cosine, cosine), Engine.TensorMultiply(sine, sine)));
         for (int k = 0; k < Math.Min(_topK, frequencies); k++)
         {
             var strongest = Engine.TensorBroadcastTo(Engine.ReduceMax(strength, new[] { 0 }, keepDims: true, out _), strength._shape);
-            var hit = Engine.TensorEquals(strength, strongest);
+            var ties = Engine.TensorEquals(strength, strongest);
+            var seen = Engine.TensorCumSum(ties, 0);
+            var hit = Engine.TensorMultiply(ties, Engine.TensorEquals(seen, Engine.TensorOnesLike(seen)));
             strength = Engine.TensorSubtract(Engine.TensorSubtract(strength, Engine.TensorMultiply(strength, hit)), hit);
         }
 

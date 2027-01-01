@@ -103,6 +103,10 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     private readonly List<int> _colWidths = new();
     // Per column, the standard deviation of a hidden number around its prediction, measured after training.
     private double[] _valueSpread = Array.Empty<double>();
+    // Per column c, numColumns + 1 weights at c * (numColumns + 1): the squared error of c's prediction as a constant
+    // plus one term for each column that is known. Empty for a table wider than MostConditionedColumns and in files
+    // saved before it was measured; _valueSpread is used then.
+    private double[] _spreadWeights = Array.Empty<double>();
     private Random _random;
 
     // Column embeddings: one projection per column to embed each column's value(s)
@@ -408,8 +412,19 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     {
         // This many rows give a standard deviation within a few percent.
         const int mostRows = 1000;
+        _valueSpread = new double[_numColumns];
+        _spreadWeights = Array.Empty<double>();
+        // Only numbers get a spread; a table of categories alone needs none of these forwards.
+        bool anyContinuous = false;
+        for (int c = 0; c < _numColumns && !anyContinuous; c++)
+            anyContinuous = _transformer is not null && _transformer.GetTransformInfo(c).IsContinuous;
+        if (!anyContinuous) return;
+
         var squares = new double[_numColumns];
         var counts = new int[_numColumns];
+        // The squared errors with the columns that were known, to fit how each known column narrows a prediction.
+        bool conditioned = _numColumns <= MostConditionedColumns;
+        var samples = conditioned ? new List<(bool[] Known, double Square)>[_numColumns] : null;
         SetTrainingMode(false);
         var order = MixedOrder(transformedData.Rows, _random);
         for (int i = 0; i < Math.Min(mostRows, order.Length); i++)
@@ -420,6 +435,13 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             var predicted = TensorToVector(RunForward(VectorToTensor(Mask(row, hidden))), _dataWidth);
             var actualValues = ConversionsHelper.ToDoubles<T>(row.AsSpan());
             var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan());
+            bool[]? known = null;
+            if (samples is not null)
+            {
+                known = Enumerable.Repeat(true, _numColumns).ToArray();
+                foreach (int c in hidden) known[c] = false;
+            }
+
             foreach (int c in hidden)
             {
                 if (_transformer is null || !_transformer.GetTransformInfo(c).IsContinuous) continue;
@@ -428,12 +450,119 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
                 if (double.IsNaN(error) || double.IsInfinity(error)) continue;
                 squares[c] += error * error;
                 counts[c]++;
+                if (samples is not null && known is not null) (samples[c] ??= new List<(bool[], double)>()).Add((known, error * error));
             }
         }
 
         _valueSpread = new double[_numColumns];
         for (int c = 0; c < _numColumns; c++)
             _valueSpread[c] = counts[c] == 0 ? 0 : Math.Sqrt(squares[c] / counts[c]);
+        if (samples is not null) _spreadWeights = FitSpreadWeights(samples);
+    }
+
+    // Wider tables keep one spread per column: the fit below needs a (columns + 1)-square system per column.
+    private const int MostConditionedColumns = 64;
+
+    /// <summary>
+    /// Per column, a least-squares fit of the squared error of its prediction on which other columns were known. A
+    /// column that another one determines gets almost no spread once that one is drawn, and the full spread before.
+    /// </summary>
+    /// <remarks>
+    /// A small ridge term toward zero keeps the system solvable when a column was never, or always, known with another
+    /// in the measured rows; with few samples the fit then stays close to the pooled spread's constant.
+    /// </remarks>
+    private double[] FitSpreadWeights(List<(bool[] Known, double Square)>?[] samples)
+    {
+        int n = _numColumns, size = n + 1;
+        var weights = new double[n * size];
+        for (int c = 0; c < n; c++)
+        {
+            if (samples[c] is not { Count: > 0 } measured)
+            {
+                continue;
+            }
+
+            var gram = new double[size, size];
+            var moment = new double[size];
+            var features = new double[size];
+            foreach (var (known, square) in measured)
+            {
+                features[0] = 1;
+                for (int j = 0; j < n; j++) features[j + 1] = known[j] ? 1 : 0;
+                for (int a = 0; a < size; a++)
+                {
+                    if (features[a] == 0) continue;
+                    moment[a] += features[a] * square;
+                    for (int b = 0; b < size; b++) gram[a, b] += features[a] * features[b];
+                }
+            }
+
+            double ridge = 1e-3 * measured.Count;
+            for (int a = 1; a < size; a++) gram[a, a] += ridge;
+            // The constant alone when the rest cannot be solved for.
+            gram[0, 0] += 1e-12;
+            var solved = SolveSymmetric(gram, moment);
+            if (solved is null)
+            {
+                weights[c * size] = _valueSpread[c] * _valueSpread[c];
+                continue;
+            }
+
+            Array.Copy(solved, 0, weights, c * size, size);
+        }
+
+        return weights;
+    }
+
+    // Gaussian elimination with partial pivoting; null when the system is singular.
+    private static double[]? SolveSymmetric(double[,] matrix, double[] right)
+    {
+        int n = right.Length;
+        var a = (double[,])matrix.Clone();
+        var b = (double[])right.Clone();
+        for (int col = 0; col < n; col++)
+        {
+            int pivot = col;
+            for (int r = col + 1; r < n; r++) if (Math.Abs(a[r, col]) > Math.Abs(a[pivot, col])) pivot = r;
+            if (Math.Abs(a[pivot, col]) < 1e-15) return null;
+            if (pivot != col)
+            {
+                for (int k = 0; k < n; k++) (a[col, k], a[pivot, k]) = (a[pivot, k], a[col, k]);
+                (b[col], b[pivot]) = (b[pivot], b[col]);
+            }
+
+            for (int r = col + 1; r < n; r++)
+            {
+                double factor = a[r, col] / a[col, col];
+                if (factor == 0) continue;
+                for (int k = col; k < n; k++) a[r, k] -= factor * a[col, k];
+                b[r] -= factor * b[col];
+            }
+        }
+
+        var x = new double[n];
+        for (int r = n - 1; r >= 0; r--)
+        {
+            double sum = b[r];
+            for (int k = r + 1; k < n; k++) sum -= a[r, k] * x[k];
+            x[r] = sum / a[r, r];
+        }
+
+        return x;
+    }
+
+    /// <summary>The spread of column <paramref name="c"/>'s prediction given the columns already drawn.</summary>
+    private double SpreadGiven(int c, bool[] known)
+    {
+        int size = _numColumns + 1;
+        if (_spreadWeights.Length != _numColumns * size)
+            return c < _valueSpread.Length ? _valueSpread[c] : 0;
+
+        double square = _spreadWeights[c * size];
+        for (int j = 0; j < _numColumns; j++)
+            if (known[j]) square += _spreadWeights[c * size + j + 1];
+        // A fit can dip below zero where the error is close to it.
+        return Math.Sqrt(Math.Max(0, square));
     }
 
     /// <summary>
@@ -490,14 +619,18 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             // order during generation"). Zeros never stand for a known column: each one has a 1 among its indicators.
             var row = new Vector<T>(_dataWidth);
             var order = MixedOrder(_numColumns, _random);
+            // The columns drawn in earlier passes: those the prediction of this pass could read.
+            var known = new bool[_numColumns];
             for (int step = 0; step < steps; step++)
             {
                 var predicted = TensorToVector(RunForward(VectorToTensor(row)), _dataWidth);
-                int end = (int)((long)(step + 1) * _numColumns / steps);
-                for (int k = (int)((long)step * _numColumns / steps); k < end; k++)
+                int begin = (int)((long)step * _numColumns / steps), end = (int)((long)(step + 1) * _numColumns / steps);
+                for (int k = begin; k < end; k++)
                 {
-                    DrawColumn(_transformer.GetTransformInfo(order[k]), order[k], predicted, row);
+                    DrawColumn(_transformer.GetTransformInfo(order[k]), order[k], predicted, row, known);
                 }
+
+                for (int k = begin; k < end; k++) known[order[k]] = true;
             }
 
             result.SetRow(i, row);
@@ -510,7 +643,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     /// Draws column <paramref name="c"/> from its prediction and writes it into <paramref name="row"/> as the encoder
     /// writes a real value: a 1 at the drawn category or mode, and for a number its place within that mode.
     /// </summary>
-    private void DrawColumn(ColumnTransformInfo info, int c, Vector<T> predicted, Vector<T> row)
+    private void DrawColumn(ColumnTransformInfo info, int c, Vector<T> predicted, Vector<T> row, bool[] known)
     {
         int offset = GetColumnOffset(c);
         int indicators = info.IsContinuous ? offset + 1 : offset;
@@ -520,8 +653,9 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
 
         double value = NumOps.ToDouble(predicted[offset]);
         if (double.IsNaN(value) || double.IsInfinity(value)) value = 0;
-        // A file saved before the spread was measured has none.
-        if (c < _valueSpread.Length) value += _valueSpread[c] * NumOps.ToDouble(CreateStandardNormalVector(1)[0]);
+        // As far from the prediction as values were, given the columns this prediction could read. A file saved before
+        // the spread was measured has none.
+        if (c < _valueSpread.Length) value += SpreadGiven(c, known) * NumOps.ToDouble(CreateStandardNormalVector(1)[0]);
         // The encoder's own range.
         row[offset] = NumOps.FromDouble(Math.Min(0.99, Math.Max(-0.99, value)));
     }

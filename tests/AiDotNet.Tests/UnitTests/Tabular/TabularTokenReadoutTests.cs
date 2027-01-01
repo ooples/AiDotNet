@@ -94,7 +94,20 @@ public class TabularTokenReadoutTests
     public void Mambular_DropsUnitsAtTheConfiguredRate()
     {
         using var network = Mambular(options => options.DropoutRate = 0.3);
-        Assert.Single(network.Layers.OfType<AiDotNet.NeuralNetworks.Layers.DropoutLayer<double>>());
+        var dropout = Assert.Single(network.Layers.OfType<AiDotNet.NeuralNetworks.Layers.DropoutLayer<double>>());
+
+        // Inverted dropout at 0.3: in training every unit is 0 or 1 / 0.7, and about 30% are 0; in evaluation the input
+        // passes unchanged. The layer's default rate of 0.5 would give 0 or 2, about half of them 0.
+        const int Units = 20000;
+        var ones = new Tensor<double>(new[] { 1, Units });
+        for (int i = 0; i < Units; i++) ones[i] = 1.0;
+        dropout.SetTrainingMode(true);
+        double[] trained = dropout.Forward(ones).ToArray();
+        Assert.All(trained, v => Assert.True(v == 0.0 || Math.Abs(v - (1.0 / 0.7)) < 1e-12, $"{v} is neither 0 nor 1/0.7"));
+        double dropped = trained.Count(v => v == 0.0) / (double)Units;
+        Assert.InRange(dropped, 0.28, 0.32);
+        dropout.SetTrainingMode(false);
+        Assert.Equal(ones.ToArray(), dropout.Forward(ones).ToArray());
     }
 
     [Theory]
@@ -110,10 +123,21 @@ public class TabularTokenReadoutTests
         }
 
         using var network = Mambular(Change);
+        network.Predict(Rows());
+        // Move the weights away from those a fresh network of the same seed starts with, so that reopening has to
+        // restore them: a fresh network would otherwise already predict the same.
+        var parameters = network.GetParameters();
+        for (int i = 0; i < parameters.Length; i++) parameters[i] += 0.01 * ((i % 7) - 3);
+        network.SetParameters(parameters);
         var expected = network.Predict(Rows()).ToArray();
+
         using var reopened = Mambular(Change);
+        Assert.NotEqual(expected, reopened.Predict(Rows()).ToArray());
         reopened.Deserialize(network.Serialize());
         Assert.Equal(expected, reopened.Predict(Rows()).ToArray());
-        Assert.Equal(expected, network.DeepCopy().Predict(Rows()).ToArray());
+
+        var copy = network.DeepCopy();
+        Assert.NotSame(network, copy);
+        Assert.Equal(expected, copy.Predict(Rows()).ToArray());
     }
 }

@@ -650,11 +650,11 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
         EnsureInitializedFromInput(input);
         // For a memory write layer, we need both input and memory
         // When only input is provided, we create a zero-initialized memory tensor
-        int batchSize = input.Shape[0];
         int memoryDimension = _queryWeights.Shape[1];
 
-        // Create an empty memory tensor and initialize with zeros
-        var emptyMemory = TensorAllocator.Rent<T>([batchSize, memoryDimension]);
+        // One empty slot, whatever the batch: every row writes into and reads from the same memory, so a slot per row
+        // would make a row's share of the readout 1 / batch and its output depend on how many rows came with it.
+        var emptyMemory = TensorAllocator.Rent<T>([1, memoryDimension]);
         emptyMemory.Fill(NumOps.Zero);
 
         // Call the overloaded Forward method with the empty memory

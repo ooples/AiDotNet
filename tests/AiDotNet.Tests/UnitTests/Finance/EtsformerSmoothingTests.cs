@@ -101,6 +101,20 @@ public sealed class EtsformerSmoothingTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void Equally_strong_frequencies_give_one_frequency_per_choice()
+    {
+        // An impulse has every frequency at the same strength. K = 1 must still continue exactly one of them, the lowest:
+        // its cosine coefficient is x(0) = 1 and its sine coefficient 0, so season(t) = (2 / n) cos(2 pi t / n).
+        var impulse = new Tensor<double>(new[] { 1, Context, 1 },
+            new Vector<double>(Enumerable.Range(0, Context).Select(t => t == 0 ? 1.0 : 0.0).ToArray()));
+        var season = Assert.IsType<Tensor<double>>(Call(Model(1), "Season", impulse)).ToArray();
+        Assert.Equal(Context + Horizon, season.Length);
+        for (int t = 0; t < season.Length; t++)
+            Assert.Equal(2.0 / Context * Math.Cos(2 * Math.PI * t / Context), season[t], 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void The_number_of_frequencies_and_the_smoothing_change_the_forecast()
     {
         var window = Rows(1, 0, Context);

@@ -195,9 +195,16 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// </summary>
     /// <value>0 by default: the encoder of the paper's TabR-S configuration is the linear map alone.</value>
     /// <remarks>
+    /// <para>
     /// Only that network reads this. The models built on <see cref="AiDotNet.NeuralNetworks.Tabular.TabRBase{T}"/> take
     /// their depth from <see cref="EncoderNumBlocks"/> and <see cref="PredictorNumBlocks"/>, which the network reads too.
     /// Must not be negative.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> this controls how many extra processing steps each row goes through before TabR compares
+    /// it with the stored training rows. The paper's default uses none, and a single linear step is enough for most
+    /// tables; add layers only if the model underfits.
+    /// </para>
     /// </remarks>
     public int NumLayers { get; set; }
 

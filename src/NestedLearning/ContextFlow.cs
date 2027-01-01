@@ -63,6 +63,12 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
     }
 
     /// <summary>
+    /// How much of a level's previous context each step keeps. The rest of the new context, one minus this, comes from
+    /// the input. Every propagation path uses this one value, so they cannot drift apart.
+    /// </summary>
+    private const double ContextDecay = 0.9;
+
+    /// <summary>
     /// <see cref="PropagateContext"/> for every row of <c>[rows, contextDimension]</c>, as operations on the gradient tape.
     /// </summary>
     /// <param name="rows">One input per row; the rows are independent of each other.</param>
@@ -77,7 +83,7 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
             // The state a call leaves behind is a value, not part of the next call's gradient.
             var previous = Tensor<T>.FromVector(_contextStates[level]).Reshape([1, _contextDimension]);
             var next = Engine.TensorAdd(
-                Engine.TensorMultiplyScalar(previous, NumOps.FromDouble(0.9)),
+                Engine.TensorMultiplyScalar(previous, NumOps.FromDouble(ContextDecay)),
                 Transform(rows, level));
             _contextStates[level] = next.ToVector();
             return next;
@@ -91,7 +97,7 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
     {
         var transposed = Engine.TensorTranspose(Tensor<T>.FromMatrix(_transformationMatrices[level]));
         return Engine.TensorMultiplyScalar(
-            Engine.TensorMatMul(rows, transposed), NumOps.Subtract(NumOps.One, NumOps.FromDouble(0.9)));
+            Engine.TensorMatMul(rows, transposed), NumOps.Subtract(NumOps.One, NumOps.FromDouble(ContextDecay)));
     }
 
     /// <inheritdoc />
@@ -121,7 +127,7 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
         var transformed = engine.MatrixVectorMultiply(matrix, input);
 
         // Update context state with exponential moving average (momentum-like)
-        T momentum = NumOps.FromDouble(0.9);
+        T momentum = NumOps.FromDouble(ContextDecay);
         T oneMinusMomentum = NumOps.Subtract(NumOps.One, momentum);
 
         var currentContext = _contextStates[currentLevel];

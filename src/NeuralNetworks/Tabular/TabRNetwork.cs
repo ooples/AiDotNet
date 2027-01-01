@@ -217,6 +217,10 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
     [Scratch]
     private int[]? _stepPositions;
 
+    // The feature key of each row of the current step, to find where a part of the step sits in it.
+    [Scratch]
+    private string[]? _stepFeatureKeys;
+
     // Caller-supplied layers are a chain, and so are the layers of a file from before the retrieval, which had no
     // activation layer in front of the head.
     private bool Retrieves => Architecture.Layers is not { Count: > 0 } && Layers.Any(layer => layer is ActivationLayer<T>);
@@ -301,6 +305,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
 
         _stepInput = input;
         _stepPositions = positions;
+        _stepFeatureKeys = featureKeys;
 
         T[] Appended(Tensor<T>? before, Tensor<T> rowsToAdd)
             => (before is null ? rowsToAdd : Engine.TensorConcatenate(new[] { before, rowsToAdd }, 0)).ToArray();
@@ -314,6 +319,9 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
             return (knownFeatures, knownTargets);
 
         int width = Architecture.CalculatedInputSize, outputs = Architecture.OutputSize;
+        // The tables are kept for later forwards, so neither a micro-batch's scope nor an inference arena may own them.
+        using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var featureTable = new Tensor<T>(features, new[] { features.Length / width, width });
         var targetTable = new Tensor<T>(targets, new[] { targets.Length / outputs, outputs });
         _candidateFeatures = featureTable;
@@ -368,15 +376,51 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
         return keys;
     }
 
-    // The candidates each row must not retrieve: itself. The rows of a step are known by position. For any other batch, such
-    // as a part of a step, a candidate with the same features may be the row itself, so all of those are left out.
+    // The candidates each row must not retrieve: itself. The rows of a step are known by position, and so are those of a
+    // part of the step (a micro-batch of gradient accumulation), found by where its rows sit in the step. For any other
+    // batch a candidate with the same features may be the row itself, so all of those are left out.
     private List<int>[] OwnCandidates(Tensor<T> input, Tensor<T> rows)
     {
         if (ReferenceEquals(input, _stepInput) && _stepPositions is { } positions && positions.Length == rows.Shape[0])
-            return positions.Select(position => position < 0 ? new List<int>() : new List<int> { position }).ToArray();
+            return Own(positions, 0, positions.Length);
+
+        string[] keys = RowKeys(rows);
+        if (_stepPositions is { } stepPositions && _stepFeatureKeys is { } stepKeys && stepKeys.Length == stepPositions.Length
+            && PartOffset(stepKeys, keys) is int offset)
+        {
+            return Own(stepPositions, offset, keys.Length);
+        }
 
         var byFeatures = CandidatePositions().ByFeatures;
-        return RowKeys(rows).Select(key => byFeatures.TryGetValue(key, out var own) ? own : new List<int>()).ToArray();
+        return keys.Select(key => byFeatures.TryGetValue(key, out var own) ? own : new List<int>()).ToArray();
+
+        static List<int>[] Own(int[] at, int start, int count)
+            => Enumerable.Range(start, count).Select(i => at[i] < 0 ? new List<int>() : new List<int> { at[i] }).ToArray();
+    }
+
+    // Where the rows of a part start in the step, or null when they are not one contiguous run of it or sit at more than
+    // one place whose rows are different candidates.
+    private int? PartOffset(string[] stepKeys, string[] partKeys)
+    {
+        if (partKeys.Length == 0 || partKeys.Length > stepKeys.Length || _stepPositions is not { } positions) return null;
+        int? found = null;
+        for (int start = 0; start + partKeys.Length <= stepKeys.Length; start++)
+        {
+            bool match = true;
+            for (int i = 0; i < partKeys.Length && match; i++) match = string.Equals(stepKeys[start + i], partKeys[i], StringComparison.Ordinal);
+            if (!match) continue;
+            if (found is int earlier)
+            {
+                // Two places with the same features: fine only when they are the same candidates.
+                for (int i = 0; i < partKeys.Length; i++)
+                    if (positions[earlier + i] != positions[start + i]) return null;
+                continue;
+            }
+
+            found = start;
+        }
+
+        return found;
     }
 
     /// <summary>
@@ -402,18 +446,25 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
             if (neighbours > 0) candidateKeys = Keys(Encode(candidates, out _), keyLayer, out _);
         }
 
-        int part = training ? rows : PredictionRows;
-        var answers = new List<Tensor<T>>();
-        for (int start = 0; start < rows; start += part)
+        // The search for neighbours and the context are built PredictionRows rows at a time, so their distance and
+        // exclusion tables are [PredictionRows, candidates] whatever the batch. In training the predictor then runs once
+        // over the whole batch, so a normalization in it sees the batch's statistics; a prediction runs it per part too.
+        int predictorLayer = 0;
+        var parts = new List<Tensor<T>>();
+        for (int start = 0; start < rows; start += PredictionRows)
         {
-            int count = Math.Min(part, rows - start);
+            int count = Math.Min(PredictionRows, rows - start);
             var x = count == rows ? encoded : Engine.TensorNarrow(encoded, 0, start, count);
             var keys = Keys(x, keyLayer, out int valueLayer);
-            var context = candidateKeys is null ? null : Context(keys, candidateKeys, neighbours, own, valueLayer, known?.Targets);
-            answers.Add(Answer(context is null ? x : Engine.TensorAdd(x, context), valueLayer + (_options.IncludeNeighborTargets ? 5 : 4)));
+            predictorLayer = valueLayer + (_options.IncludeNeighborTargets ? 5 : 4);
+            var ownPart = own is null ? null : count == rows ? own : own.Skip(start).Take(count).ToArray();
+            var context = candidateKeys is null ? null : Context(keys, candidateKeys, neighbours, ownPart, valueLayer, known?.Targets);
+            var withContext = context is null ? x : Engine.TensorAdd(x, context);
+            parts.Add(training ? withContext : Answer(withContext, predictorLayer));
         }
 
-        var answer = answers.Count == 1 ? answers[0] : Engine.TensorConcatenate(answers.ToArray(), 0);
+        var joined = parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 0);
+        var answer = training ? Answer(joined, predictorLayer) : joined;
         var shape = input.Shape.ToArray();
         shape[shape.Length - 1] = Architecture.OutputSize;
         return Engine.Reshape(answer, shape);

@@ -1943,26 +1943,51 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         bridge = null;
         _stoppingLossHistory.Clear();
+        // The learner's own callback can end training too, so it also needs the bridge to record why it stopped.
         if (learner is not ITrainingEpochReporter<T> reporter
-            || (_trainingCallbacks.Count == 0 && _trainingMonitor is null && _configuredStoppingCriterion is null))
+            || (_trainingCallbacks.Count == 0 && _trainingMonitor is null && _configuredStoppingCriterion is null
+                && reporter.TrainingEpochCallback is null))
         {
             return learner.Train();
         }
 
         int planned = learner is MetaLearning.MetaLearnerBase<T, TInput, TOutput> known ? known.PlannedMetaIterations : 0;
-        bridge = new EpochProgressBridge(
-            this, monitorSessionId: null, cancellationToken, planned, MathHelper.GetNumericOperations<T>().Zero);
+        string? monitorSessionId = null;
+        if (_trainingMonitor is not null)
+        {
+            monitorSessionId = _trainingMonitor.StartSession(
+                sessionName: $"meta-training-{learner.GetType().Name}",
+                metadata: new Dictionary<string, object>
+                {
+                    ["model_type"] = learner.GetType().Name,
+                    ["planned_meta_iterations"] = planned,
+                    ["start_time"] = DateTime.UtcNow
+                });
+        }
+
         var own = reporter.TrainingEpochCallback;
-        InvokeTrainingCallbacksBegin(planned);
         try
         {
-            reporter.TrainingEpochCallback = Bridged(own, bridge);
-            return learner.Train();
+            bridge = new EpochProgressBridge(
+                this, monitorSessionId, cancellationToken, planned, MathHelper.GetNumericOperations<T>().Zero);
+            InvokeTrainingCallbacksBegin(planned);
+            try
+            {
+                reporter.TrainingEpochCallback = Bridged(own, bridge);
+                return learner.Train();
+            }
+            finally
+            {
+                reporter.TrainingEpochCallback = own;
+                InvokeTrainingCallbacksEnd(bridge.LastEpoch, planned, bridge.LastLoss, bridge.Elapsed);
+            }
         }
         finally
         {
-            reporter.TrainingEpochCallback = own;
-            InvokeTrainingCallbacksEnd(bridge.LastEpoch, planned, bridge.LastLoss, bridge.Elapsed);
+            if (_trainingMonitor is not null && monitorSessionId is not null)
+            {
+                _trainingMonitor.EndSession(monitorSessionId);
+            }
         }
     }
 

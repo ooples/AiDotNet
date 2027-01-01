@@ -279,16 +279,41 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         _decoderLayers.Clear();
         _transformerLayers.Clear();
         _forecastHead = null;
-        if (Architecture.Layers is { Count: > 0 }) return;
+        // Layers of the architecture's own are bound by role too when they are this layout (LayerHelper's public
+        // factory emits it); any other layers run as a chain.
+        if (Architecture.Layers is { Count: > 0 } && !IsNativeLayout(Layers)) return;
 
-        // The order of CreateDefaultTOTEMLayers: 3 convolutions, 2 residual blocks of 2 and the projection; 1 convolution,
-        // 2 residual blocks and 2 transposed convolutions; the forecaster; the head.
-        const int encoder = 8, decoder = 7;
-        _encoderLayers.AddRange(Layers.Take(encoder));
-        _decoderLayers.AddRange(Layers.Skip(encoder).Take(decoder));
-        _transformerLayers.AddRange(Layers.Skip(encoder + decoder).Take(Layers.Count - encoder - decoder - 1));
+        _encoderLayers.AddRange(Layers.Take(EncoderLayerCount));
+        _decoderLayers.AddRange(Layers.Skip(EncoderLayerCount).Take(DecoderLayerCount));
+        _transformerLayers.AddRange(Layers.Skip(EncoderLayerCount + DecoderLayerCount)
+            .Take(Layers.Count - EncoderLayerCount - DecoderLayerCount - 1));
         _forecastHead = Layers[Layers.Count - 1];
     }
+
+    // The order of CreateDefaultTOTEMLayers: 3 convolutions, 2 residual blocks of 2 and the projection; 1 convolution,
+    // 2 residual blocks and 2 transposed convolutions; the forecaster; the head.
+    private const int EncoderLayerCount = 8, DecoderLayerCount = 7;
+
+    /// <summary>Whether <paramref name="layers"/> are laid out as <c>LayerHelper.CreateDefaultTOTEMLayers</c> makes them.</summary>
+    private static bool IsNativeLayout(IReadOnlyList<ILayer<T>> layers)
+    {
+        int forecaster = EncoderLayerCount + DecoderLayerCount;
+        // The projection, the positional encoding and the head at least.
+        if (layers.Count < forecaster + 3) return false;
+        for (int i = 0; i < forecaster - 2; i++)
+            if (layers[i] is not Conv1DLayer<T>) return false;
+        if (layers[forecaster - 2] is not Conv1DTransposeLayer<T> || layers[forecaster - 1] is not Conv1DTransposeLayer<T>)
+            return false;
+        if (layers[forecaster] is not DenseLayer<T> || layers[forecaster + 1] is not PositionalEncodingLayer<T>)
+            return false;
+        for (int i = forecaster + 2; i < layers.Count - 1; i++)
+            if (layers[i] is not TransformerEncoderLayer<T> and not DropoutLayer<T>) return false;
+        return layers[layers.Count - 1] is DenseLayer<T>;
+    }
+
+    // The native forward tokenizes, runs the forecaster on the tokens and flattens them for the head, so the layers are
+    // not a chain; activations are recorded from a real forecast. Layers run as a chain only when they are not bound.
+    private protected override bool ForwardIsLayerChain => _forecastHead is null;
 
     // The tokens of one window, whose length is rounded up to a multiple of the compression.
     private int TokenCount => (_contextLength + Compression - 1) / Compression;

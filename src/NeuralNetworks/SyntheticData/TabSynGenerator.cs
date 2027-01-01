@@ -918,12 +918,23 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         => acc is null ? term : Engine.TensorAdd(acc, term);
 
     /// <summary>
-    /// Encodes all training data rows to their mean latent representations.
+    /// Encodes all training data rows to their mean latent representations, <see cref="TabSynOptions{T}.BatchSize"/>
+    /// rows at a time so that the encoder's activations do not grow with the table.
     /// </summary>
     private Matrix<T> EncodeAllData(Matrix<T> transformedData)
     {
-        var (mean, _) = SplitEncoderOutput(Predict(Tensor<T>.FromMatrix(transformedData)));
-        return mean.ToMatrix();
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, transformedData.Rows));
+        var parts = new List<Tensor<T>>();
+        for (int start = 0; start < transformedData.Rows; start += batchSize)
+        {
+            BuildCancellation.ThrowIfRequested();
+            int end = Math.Min(start + batchSize, transformedData.Rows);
+            var (mean, _) = SplitEncoderOutput(Predict(RowsTensor(transformedData, start, end)));
+            parts.Add(mean);
+        }
+
+        if (parts.Count == 0) return new Matrix<T>(0, 0);
+        return (parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 0)).ToMatrix();
     }
 
     #endregion

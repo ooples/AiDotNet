@@ -41,6 +41,17 @@ public class FinDiffOptions<T> : SyntheticDataGeneratorOptions<T>
     /// Has no effect: FinDiff trains on the noise-prediction loss alone and learns every row on its own.
     /// </summary>
     /// <value>Defaults to 5.0. The value is ignored.</value>
+    /// <remarks>
+    /// <para>
+    /// Sattarov et al. 2023 (Eq. 4) train FinDiff on the noise-prediction loss alone. Earlier versions of this class
+    /// added a temporal loss weighted by this value; the paper has none, so it was removed and this setting kept only so
+    /// that existing code still compiles.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> you can leave this alone. Changing it does nothing; FinDiff treats each row of the table on
+    /// its own and never compares neighbouring rows.
+    /// </para>
+    /// </remarks>
     [Obsolete("FinDiff has no temporal loss: it trains on the noise-prediction loss alone (Sattarov et al. 2023, Eq. 4). This value is ignored.")]
     public double TemporalWeight { get; set; } = 5.0;
 
@@ -48,6 +59,18 @@ public class FinDiffOptions<T> : SyntheticDataGeneratorOptions<T>
     /// Gets or sets whether number columns without a value below zero in the training data get none in generated data.
     /// </summary>
     /// <value>True to raise such values to zero; defaults to false, since the paper has no such step.</value>
+    /// <remarks>
+    /// <para>
+    /// The clamp runs after the generated rows are turned back into the table's own units (the inverse transform), and
+    /// only on number columns whose training values are all zero or more. Columns that had a value below zero in the
+    /// training data, and category columns, are left as generated.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> a diffusion model can produce a slightly negative number in a column that is never negative
+    /// in reality, such as an amount or a count. Turn this on to replace such values with zero. It is off by default
+    /// because the FinDiff paper does not do it.
+    /// </para>
+    /// </remarks>
     public bool EnforcePositive { get; set; } = false;
 
     /// <summary>

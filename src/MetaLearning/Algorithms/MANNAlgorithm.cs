@@ -647,7 +647,11 @@ public partial class MANNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         base.RegisterState(state);
         state.Declare("MANN.Memory", () => _memory.SavedRows(), rows =>
         {
-            if (rows is not null) _memory.Restore(rows, _mannOptions.UsageDecay, _mannOptions.NumReadHeads);
+            if (rows is not null)
+            {
+                _memory.Restore(rows, _mannOptions.MemoryKeySize, _mannOptions.MemoryValueSize,
+                    _mannOptions.UsageDecay, _mannOptions.NumReadHeads);
+            }
         });
     }
 
@@ -1038,15 +1042,29 @@ public class ExternalMemory<T>
     internal List<Tensor<T>> SavedRows()
         => new List<Tensor<T>> { _memoryKeys, _memoryValues, _usage, _previousReadWeights };
 
-    /// <summary>Takes back <see cref="SavedRows"/>, at the size they were saved with.</summary>
-    /// <exception cref="System.IO.InvalidDataException">The tensors do not describe one memory.</exception>
-    internal void Restore(IReadOnlyList<Tensor<T>> rows, double usageDecay, int numReads)
+    /// <summary>
+    /// Takes back <see cref="SavedRows"/>, with the number of slots they were saved with. The key and value widths must
+    /// be the learner's own: it builds its keys and reads its output layer at those widths, so a memory of other widths
+    /// could not be read.
+    /// </summary>
+    /// <exception cref="System.IO.InvalidDataException">
+    /// The tensors do not describe one memory, or its key or value width is not the learner's.
+    /// </exception>
+    internal void Restore(IReadOnlyList<Tensor<T>> rows, int keySize, int valueSize, double usageDecay, int numReads)
     {
         if (rows.Count != 4 || rows[0].Shape.Length != 2 || rows[1].Shape.Length != 2
             || rows[0].Shape[0] <= 0 || rows[1].Shape[0] != rows[0].Shape[0]
             || rows[2].Length != rows[0].Shape[0] || rows[3].Length != rows[0].Shape[0])
         {
             throw new System.IO.InvalidDataException("The saved memory's keys, values, usage and read weights do not fit together.");
+        }
+
+        if (rows[0].Shape[1] != keySize || rows[1].Shape[1] != valueSize)
+        {
+            throw new System.IO.InvalidDataException(
+                $"The saved memory has keys of width {rows[0].Shape[1]} and values of width {rows[1].Shape[1]}, but this "
+                + $"learner is configured for {keySize} and {valueSize} (MemoryKeySize and MemoryValueSize). "
+                + "Load it into a learner built with the same widths.");
         }
 
         Size = rows[0].Shape[0];

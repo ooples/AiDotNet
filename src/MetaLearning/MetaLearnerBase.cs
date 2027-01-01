@@ -888,9 +888,15 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         return ComputeGradientsFallback(model, input, alignedExpected, lossOverride);
     }
 
-    /// <summary>The entropies of the meta-model's predictions for a number of examples, read as its loss reads them.</summary>
+    /// <summary>The entropies of the meta-model's predictions for a number of examples.</summary>
+    /// <remarks>
+    /// Whether the outputs are already probabilities is read from the meta-model's output head, not from the
+    /// configured training loss: a softmax network trained with mean squared error still outputs probabilities, and
+    /// applying softmax to them again would make TIM and OpenMAML optimize a different distribution.
+    /// </remarks>
     private protected Algorithms.WeightedEntropyLoss<T> PredictionEntropy(int rows, double conditionalWeight, double marginalWeight)
-        => new(rows, LossFunction is CategoricalCrossEntropyLoss<T> or BinaryCrossEntropyLoss<T>, conditionalWeight, marginalWeight);
+        => new(rows, ClassificationLossForOutputs(MetaModel) is CategoricalCrossEntropyLoss<T> or BinaryCrossEntropyLoss<T>,
+            conditionalWeight, marginalWeight);
 
     /// <summary>
     /// The gradient, at the meta-model's current parameters, of the transductive objective of TIM (Boudiaf et al. 2020,

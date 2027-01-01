@@ -50,6 +50,21 @@ public class MemoryWriteAddressingTests
     }
 
     [Fact]
+    public void WithoutAMemoryEveryRowGetsItsOwnAnswer()
+    {
+        // With no memory supplied the layer starts from an empty one. A slot per row made each row's share of the
+        // readout 1 / batch, so the same row answered differently alone and in a batch.
+        var layer = new MemoryWriteLayer<double>(2, (AiDotNet.Interfaces.IActivationFunction<double>?)null);
+        var batch = new Tensor<double>(new[] { 0.5, -1.0, 2.0, 1.5, 0.25, -0.75, -2.0, 1.0, 0.5 }, new[] { 3, 3 });
+        // The path without a memory is the traced forward that activation inspection and the layer chain call.
+        var traced = typeof(MemoryWriteLayer<double>).GetMethod("ForwardTraced", BindingFlags.NonPublic | BindingFlags.Instance,
+                null, new[] { typeof(Tensor<double>) }, null)
+            ?? throw new InvalidOperationException("MemoryWriteLayer has no ForwardTraced(input).");
+        NetworkFaultChecks.AssertBatchEqualsRows(
+            input => Assert.IsType<Tensor<double>>(traced.Invoke(layer, new object[] { input })), batch, 1e-12);
+    }
+
+    [Fact]
     public void TheMemoryReachesTheOutput()
     {
         var layer = new MemoryWriteLayer<double>(2, (AiDotNet.Interfaces.IActivationFunction<double>?)null);
