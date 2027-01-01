@@ -8069,7 +8069,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputSize: 32, outputSize: 9), " +
                     "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 5e-6 }))";
+                    "NumLabels = 9, MaxSequenceLength = 16, LearningRate = 5e-6 }))";
             }
             else if (model.ClassName == "XLSTMLanguageModel" && model.TypeParameterCount == 1)
             {
