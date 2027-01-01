@@ -571,10 +571,12 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
         }
 
         double dotCoeffMean = 0.0;
+        bool isFloat = typeof(T) == typeof(float);
         for (int j = 0; j < p; j++)
         {
             beta[j] /= xStd[j];
-            dotCoeffMean += beta[j] * xMean[j];
+            double stored = isFloat ? (double)(float)beta[j] : beta[j];
+            dotCoeffMean += stored * xMean[j];
         }
 
         Coefficients = VectorFromDouble(beta, p);

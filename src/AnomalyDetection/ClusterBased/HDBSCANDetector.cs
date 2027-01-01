@@ -273,7 +273,13 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
             currentNode = newNode;
         }
 
-        int[] order = Enumerable.Range(0, n - 1).OrderBy(e => edgeWeight[e]).ToArray();
+        var order = new int[n - 1];
+        for (int i = 0; i < order.Length; i++) order[i] = i;
+        Array.Sort(order, (a, b) =>
+        {
+            int c = edgeWeight[a].CompareTo(edgeWeight[b]);
+            return c != 0 ? c : a.CompareTo(b);
+        });
         var parent = new int[2 * n - 1];
         var size = new int[2 * n - 1];
         for (int i = 0; i < parent.Length; i++)

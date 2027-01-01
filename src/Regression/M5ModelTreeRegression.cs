@@ -209,6 +209,10 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
             throw new ArgumentException(
                 $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
         }
+        if (x.Rows == 0)
+        {
+            throw new ArgumentException("Training data must contain at least one row.", nameof(x));
+        }
 
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);

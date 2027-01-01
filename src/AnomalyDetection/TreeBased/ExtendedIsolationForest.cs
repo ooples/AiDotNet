@@ -124,27 +124,34 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         _trainingSampleSize = nSamples;
         int maxDepth = (int)Math.Ceiling(Math.Log(nSamples, 2));
 
-        _trees = new List<ExtendedIsolationTree>();
+        _trees = new List<ExtendedIsolationTree>(_numTrees);
 
-        // Build trees using Matrix<T> directly (the training data is converted to a tensor once)
-        var dataTensor = AnomalyTensorOps.ToTensor(X);
+        // Extract flat double[] once: eliminates per-node Tensor/Matrix allocations during tree building and scoring.
+        int nRows = X.Rows;
+        int nCols = _nFeatures;
+        var flatData = ToFlatDoubles(X);
+        var permBuf = new int[nRows];
+        var dimKeys = new double[nCols];
+        var dimIndices = new int[nCols];
+        var minsBuf = new double[nCols];
+        var maxsBuf = new double[nCols];
+
         for (int t = 0; t < _numTrees; t++)
         {
             BuildCancellation.ThrowIfRequested();
             var random = RandomHelper.CreateSeededRandom(_randomSeed + t);
 
-            // Sample data
-            var sampleIndices = SampleIndices(X.Rows, nSamples, random);
-            var sampleData = AnomalyTensorOps.SelectRows(dataTensor, sampleIndices).ToMatrix();
+            // Sample row indices without replacement (exact Fisher-Yates sequence)
+            var sampleIndices = SampleIndices(nRows, nSamples, random, permBuf);
 
-            // Build tree
+            // Build tree directly over flatData + row indices
             var tree = new ExtendedIsolationTree(effectiveExtension, random, NumOps);
-            tree.Build(sampleData, 0, maxDepth);
+            tree.Build(flatData, nCols, sampleIndices, 0, maxDepth, dimKeys, dimIndices, minsBuf, maxsBuf);
             _trees.Add(tree);
         }
 
         // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
+        var trainingScores = ScoreAnomaliesFromFlat(flatData, nRows, nCols);
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
@@ -155,6 +162,11 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
     {
         EnsureFitted();
         return ScoreAnomaliesInternal(X);
+    }
+
+    private static double[] ToFlatDoubles(Matrix<T> X)
+    {
+        return AnomalyTensorOps.ToTensor(X).Cast<double>().ToArray();
     }
 
     private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
@@ -168,6 +180,11 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
+        return ScoreAnomaliesFromFlat(ToFlatDoubles(X), X.Rows, _nFeatures);
+    }
+
+    private Vector<T> ScoreAnomaliesFromFlat(double[] flatData, int nRows, int nCols)
+    {
         var trees = _trees;
         if (trees == null)
         {
@@ -177,32 +194,34 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         int nSamples = _trainingSampleSize;
 
         // Expected path length for BST (must use training subsample size, not test size)
-        T c = NumOps.FromDouble(nSamples > 2
-            ? 2 * (Math.Log(nSamples - 1) + 0.5772156649) - (2.0 * (nSamples - 1) / nSamples)
-            : nSamples == 2 ? 1 : 0);
+        double c = nSamples > 2
+            ? 2.0 * (Math.Log(nSamples - 1) + 0.5772156649) - (2.0 * (nSamples - 1) / nSamples)
+            : nSamples == 2 ? 1.0 : 0.0;
 
-        T half = NumOps.FromDouble(0.5);
-        T nTreesT = NumOps.FromDouble(trees.Count);
-
-        if (!NumOps.GreaterThan(c, NumOps.Zero))
+        if (!(c > 0.0))
         {
-            return Engine.Fill(X.Rows, half);
+            return Engine.Fill(nRows, NumOps.FromDouble(0.5));
         }
 
-        // Average path length across all trees (summed in tree order for every point)
-        var data = AnomalyTensorOps.ToTensor(X);
-        var allRows = AnomalyTensorOps.Range(X.Rows);
-        var totalPathLength = Tensor<T>.CreateZeros(new[] { X.Rows });
-        foreach (var tree in trees)
+        int nTrees = trees.Count;
+        double invDenom = -1.0 / (nTrees * c);
+        var scores = new double[nRows];
+
+        for (int i = 0; i < nRows; i++)
         {
-            BuildCancellation.ThrowIfRequested();
-            totalPathLength = Engine.TensorAdd(totalPathLength, tree.PathLengths(data, allRows));
+            if ((i & 255) == 0) BuildCancellation.ThrowIfRequested();
+            int offset = i * nCols;
+            double totalPath = 0.0;
+            for (int t = 0; t < nTrees; t++)
+            {
+                totalPath += trees[t].PathLength(flatData, offset, nCols);
+            }
+
+            // Anomaly score: s = 2^(-avgPathLength/c)
+            scores[i] = Math.Pow(2.0, totalPath * invDenom);
         }
 
-        var avgPathLength = Engine.TensorDivideScalar(totalPathLength, nTreesT);
-
-        // Anomaly score: s = 2^(-avgPathLength/c)
-        return Engine.TensorExp2(Engine.TensorNegate(Engine.TensorDivideScalar(avgPathLength, c))).ToVector();
+        return new Vector<double>(scores).AsTensor().Cast<T>().ToVector();
     }
 
     /// <inheritdoc />
@@ -242,17 +261,20 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
             });
     }
 
-    private int[] SampleIndices(int total, int sampleSize, Random random)
+    private static int[] SampleIndices(int total, int sampleSize, Random random, int[] permBuf)
     {
-        var indices = Enumerable.Range(0, total).ToList();
-        for (int i = indices.Count - 1; i > 0; i--)
+        for (int i = 0; i < total; i++) permBuf[i] = i;
+        for (int i = total - 1; i > 0; i--)
         {
             int j = random.Next(i + 1);
-            int temp = indices[i];
-            indices[i] = indices[j];
-            indices[j] = temp;
+            int temp = permBuf[i];
+            permBuf[i] = permBuf[j];
+            permBuf[j] = temp;
         }
-        return indices.Take(sampleSize).ToArray();
+
+        var result = new int[sampleSize];
+        Array.Copy(permBuf, result, sampleSize);
+        return result;
     }
 
     private partial class ExtendedIsolationTree
@@ -262,8 +284,10 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         private readonly INumericOperations<T> _numOps;
         [AiDotNet.Attributes.TrainableParameter]
         private Vector<T>? _normal;
+        private double[]? _normalDouble;
 
         private T _intercept;
+        private double _interceptDouble;
 
         private ExtendedIsolationTree? _left;
         private ExtendedIsolationTree? _right;
@@ -279,129 +303,168 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
             _isLeaf = true;
         }
 
-        public void Build(Matrix<T> data, int currentDepth, int maxDepth)
+        public void Build(
+            double[] data,
+            int nFeatures,
+            int[] rows,
+            int currentDepth,
+            int maxDepth,
+            double[] dimKeys,
+            int[] dimIndices,
+            double[] mins,
+            double[] maxs)
         {
-            _size = data.Rows;
+            _size = rows.Length;
 
-            if (currentDepth >= maxDepth || data.Rows <= 1)
+            if (currentDepth >= maxDepth || rows.Length <= 1)
             {
                 _isLeaf = true;
                 return;
             }
 
-            int nFeatures = data.Columns;
-
             // Generate random hyperplane normal
-            _normal = new Vector<T>(nFeatures);
+            var normalD = new double[nFeatures];
 
             if (_extensionLevel == 0)
             {
                 // Axis-parallel (standard IF)
                 int splitDim = _random.Next(nFeatures);
-                _normal[splitDim] = _numOps.One;
+                normalD[splitDim] = 1.0;
             }
             else
             {
-                // Extended: random direction
-                var dims = Enumerable.Range(0, nFeatures)
-                    .OrderBy(_ => _random.NextDouble())
-                    .Take(Math.Min(_extensionLevel + 1, nFeatures))
-                    .ToArray();
-
-                foreach (int d in dims)
+                // Extended: random direction (exact same RNG sequence as Enumerable.Range.OrderBy(_ => NextDouble()))
+                for (int j = 0; j < nFeatures; j++)
                 {
-                    // Random Gaussian component (Box-Muller at Random.NextDouble boundary)
-                    _normal[d] = _numOps.FromDouble(SeededNoiseTensors.NextStandardNormal(_random));
+                    dimKeys[j] = _random.NextDouble();
+                    dimIndices[j] = j;
                 }
 
-                // Normalize to unit length
-                T norm = _numOps.Sqrt(AiDotNetEngine.Current.DotProduct(_normal, _normal));
-                T eps = _numOps.FromDouble(1e-10);
-                if (_numOps.GreaterThan(norm, eps))
+                Array.Sort(dimIndices, (a, b) =>
                 {
-                    _normal = AiDotNetEngine.Current.Divide(_normal, norm);
+                    int c = dimKeys[a].CompareTo(dimKeys[b]);
+                    return c != 0 ? c : a.CompareTo(b);
+                });
+
+                int take = Math.Min(_extensionLevel + 1, nFeatures);
+                double normSq = 0.0;
+                for (int k = 0; k < take; k++)
+                {
+                    int d = dimIndices[k];
+                    double g = SeededNoiseTensors.NextStandardNormal(_random);
+                    normalD[d] = g;
+                    normSq += g * g;
+                }
+
+                double norm = Math.Sqrt(normSq);
+                if (norm > 1e-10)
+                {
+                    double invNorm = 1.0 / norm;
+                    for (int j = 0; j < nFeatures; j++) normalD[j] *= invNorm;
                 }
             }
 
-            // Compute projections
-            var engine = AiDotNetEngine.Current;
-            var dataTensor = AnomalyTensorOps.ToTensor(data);
-            var projections = AnomalyTensorOps.Project(dataTensor, _normal);
+            // Bounding box of the node's rows
+            int firstOffset = rows[0] * nFeatures;
+            for (int j = 0; j < nFeatures; j++)
+            {
+                double v = data[firstOffset + j];
+                mins[j] = v;
+                maxs[j] = v;
+            }
 
-            // The cut goes through a point drawn uniformly from the bounding box of the node's rows (Hariri et al. 2019,
-            // Algorithm 2). Versions before drew the cut from the range of the projections.
-            var minimums = engine.TensorAmin(dataTensor, new[] { 0 }, false);
-            var maximums = engine.ReduceMax(dataTensor, new[] { 0 }, false);
-            if (!_numOps.GreaterThan(engine.TensorMaxValue(engine.TensorSubtract(maximums, minimums)), _numOps.Zero))
+            for (int r = 1; r < rows.Length; r++)
+            {
+                int offset = rows[r] * nFeatures;
+                for (int j = 0; j < nFeatures; j++)
+                {
+                    double v = data[offset + j];
+                    if (v < mins[j]) mins[j] = v;
+                    if (v > maxs[j]) maxs[j] = v;
+                }
+            }
+
+            double maxRange = 0.0;
+            for (int j = 0; j < nFeatures; j++)
+            {
+                double range = maxs[j] - mins[j];
+                if (range > maxRange) maxRange = range;
+            }
+
+            if (!(maxRange > 0.0))
             {
                 _isLeaf = true;
                 return;
             }
 
-            var shares = AnomalyTensorOps.FromDoubles<T>(
-                Enumerable.Range(0, nFeatures).Select(_ => _random.NextDouble()).ToArray(), nFeatures);
-            var point = engine.TensorAdd(engine.TensorMultiply(minimums, engine.ScalarMinusTensor(_numOps.One, shares)),
-                engine.TensorMultiply(maximums, shares));
-            _intercept = engine.TensorSum(engine.TensorMultiply(_normal.AsTensor(), point));
+            // The cut goes through a point drawn uniformly from the bounding box of the node's rows
+            double interceptD = 0.0;
+            for (int j = 0; j < nFeatures; j++)
+            {
+                double share = _random.NextDouble();
+                double pt = mins[j] * (1.0 - share) + maxs[j] * share;
+                interceptD += normalD[j] * pt;
+            }
 
-            // Split data: projections below the intercept go left (order preserved)
-            var goesLeft = engine.TensorLessThan(projections, _intercept);
-            var leftIndices = AnomalyTensorOps.NonzeroIndices(goesLeft);
-            var rightIndices = AnomalyTensorOps.NonzeroIndices(engine.ScalarMinusTensor(_numOps.One, goesLeft));
+            _normalDouble = normalD;
+            _normal = new Vector<double>(normalD).AsTensor().Cast<T>().ToVector();
+            _interceptDouble = interceptD;
+            _intercept = _numOps.FromDouble(interceptD);
 
-            // A cut can miss all rows: that side is then an empty leaf, and new rows that fall there are isolated
-            var leftData = leftIndices.Length == 0 ? new Matrix<T>(0, nFeatures) : AnomalyTensorOps.SelectRows(dataTensor, leftIndices).ToMatrix();
-            var rightData = rightIndices.Length == 0 ? new Matrix<T>(0, nFeatures) : AnomalyTensorOps.SelectRows(dataTensor, rightIndices).ToMatrix();
+            // Split rows: projections below the intercept go left (order preserved)
+            var leftBuf = new int[rows.Length];
+            var rightBuf = new int[rows.Length];
+            int leftCount = 0;
+            int rightCount = 0;
+            for (int r = 0; r < rows.Length; r++)
+            {
+                int row = rows[r];
+                int offset = row * nFeatures;
+                double proj = 0.0;
+                for (int j = 0; j < nFeatures; j++) proj += data[offset + j] * normalD[j];
+                if (proj < interceptD) leftBuf[leftCount++] = row;
+                else rightBuf[rightCount++] = row;
+            }
+
+            var leftRows = leftCount == 0 ? Array.Empty<int>() : new int[leftCount];
+            if (leftCount > 0) Array.Copy(leftBuf, leftRows, leftCount);
+            var rightRows = rightCount == 0 ? Array.Empty<int>() : new int[rightCount];
+            if (rightCount > 0) Array.Copy(rightBuf, rightRows, rightCount);
 
             _isLeaf = false;
             _left = new ExtendedIsolationTree(_extensionLevel, _random, _numOps);
             _right = new ExtendedIsolationTree(_extensionLevel, _random, _numOps);
 
-            _left.Build(leftData, currentDepth + 1, maxDepth);
-            _right.Build(rightData, currentDepth + 1, maxDepth);
+            _left.Build(data, nFeatures, leftRows, currentDepth + 1, maxDepth, dimKeys, dimIndices, mins, maxs);
+            _right.Build(data, nFeatures, rightRows, currentDepth + 1, maxDepth, dimKeys, dimIndices, mins, maxs);
         }
 
-        /// <summary>
-        /// The path length of each of the given rows of data in this (sub)tree, as a [rows.Length] tensor in
-        /// the order of <paramref name="rows"/>.
-        /// </summary>
-        public Tensor<T> PathLengths(Tensor<T> data, Tensor<int> rows)
+        /// <summary>Walks a single row down the tree and returns depth + c(size).</summary>
+        public double PathLength(double[] data, int rowOffset, int nFeatures)
         {
-            var leafRows = new List<Tensor<int>>();
-            var leafValues = new List<Tensor<T>>();
-            var positions = AnomalyTensorOps.Range(rows.Length);
-            Route(data, rows, positions, 0, leafRows, leafValues);
-            return AnomalyTensorOps.AssembleByRow(leafRows, leafValues);
-        }
-
-        // Routes rows (identified by their positions in the caller's row list) down the tree; each leaf
-        // contributes depth + c(size) for the rows that reach it.
-        private void Route(Tensor<T> data, Tensor<int> rows, Tensor<int> positions, int currentDepth,
-            List<Tensor<int>> leafRows, List<Tensor<T>> leafValues)
-        {
-            if (rows.Length == 0)
+            var node = this;
+            int depth = 0;
+            while (true)
             {
-                return;
+                if (node._isLeaf || node._left == null || node._right == null)
+                {
+                    return depth + EstimateC(node._size);
+                }
+
+                var normalD = node._normalDouble;
+                if (normalD == null)
+                {
+                    if (node._normal == null) return depth + EstimateC(node._size);
+                    normalD = node._normal.AsTensor().Cast<double>().ToArray();
+                    node._normalDouble = normalD;
+                    node._interceptDouble = node._numOps.ToDouble(node._intercept);
+                }
+
+                double proj = 0.0;
+                for (int j = 0; j < nFeatures; j++) proj += data[rowOffset + j] * normalD[j];
+                node = proj < node._interceptDouble ? node._left : node._right;
+                depth++;
             }
-
-            var normal = _normal;
-            var left = _left;
-            var right = _right;
-
-            if (_isLeaf || normal == null || left == null || right == null)
-            {
-                leafRows.Add(positions);
-                leafValues.Add(AiDotNetEngine.Current.Fill(rows.Length, _numOps.FromDouble(currentDepth + EstimateC(_size))).AsTensor());
-                return;
-            }
-
-            var engine = AiDotNetEngine.Current;
-            var projections = AnomalyTensorOps.Project(engine.TensorIndexSelect(data, rows, 0), normal);
-            var goesLeft = engine.TensorLessThan(projections, _intercept);
-            left.Route(data, AnomalyTensorOps.SelectWhere(rows, goesLeft, _numOps.One),
-                AnomalyTensorOps.SelectWhere(positions, goesLeft, _numOps.One), currentDepth + 1, leafRows, leafValues);
-            right.Route(data, AnomalyTensorOps.SelectWhere(rows, goesLeft, _numOps.Zero),
-                AnomalyTensorOps.SelectWhere(positions, goesLeft, _numOps.Zero), currentDepth + 1, leafRows, leafValues);
         }
 
         /// <summary>Appends this subtree in pre-order: leaf flag, size, then for a split its normal and intercept.</summary>

@@ -160,25 +160,45 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         _coefficients = new Vector<T>(p);
         TrainedEventTimes = GetUniqueEventTimes(times, events);
 
-        // Sort once, descending in time. All tied subjects select the complete group's prefix.
+        // Sort once, descending in time (stable on ties). All tied subjects select the complete group's prefix.
+        int n = times.Length;
         var timeValues = times.ToArray();
         var flags = events.ToArray();
-        var groups = Enumerable.Range(0, times.Length).OrderByDescending(i => timeValues[i])
-            .GroupBy(i => timeValues[i]).Select(group => group.ToArray()).ToArray();
-        var order = groups.SelectMany(group => group).ToArray();
-        int position = 0;
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        var comparer = Comparer<T>.Default;
+        Array.Sort(order, (a, b) =>
+        {
+            int cmp = comparer.Compare(timeValues[b], timeValues[a]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        });
+
+        var sortedEvents = new int[n];
         var eventEnds = new List<int>();
         var eventCounts = new List<double>();
-        foreach (var group in groups)
+        var groupEnds = new List<int>();
+        int pos = 0;
+        while (pos < n)
         {
-            position += group.Length;
-            int count = group.Count(i => flags[i] == 1);
+            T groupTime = timeValues[order[pos]];
+            int groupStart = pos;
+            int count = 0;
+            while (pos < n && comparer.Compare(timeValues[order[pos]], groupTime) == 0)
+            {
+                int isEvent = flags[order[pos]] == 1 ? 1 : 0;
+                sortedEvents[pos] = isEvent;
+                count += isEvent;
+                pos++;
+            }
+
+            groupEnds.Add(pos);
             if (count > 0)
             {
-                eventEnds.Add(position - 1);
+                eventEnds.Add(pos - 1);
                 eventCounts.Add(count);
             }
         }
+
         var indices = new Tensor<int>(new[] { order.Length }, new Vector<int>(order));
         var design = engine.TensorIndexSelect(Tensor<T>.FromMatrix(x).Cast<double>(), indices, 0);
 
@@ -186,14 +206,6 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         // is concave, so a few Newton steps reach the MLE whatever the covariate scale. The fixed-step gradient
         // ascent this replaces summed the gradient over subjects, so its step grew with n and the covariate scale
         // and the default fit diverged (issue #2967).
-        var sortedEvents = order.Select(i => flags[i] == 1 ? 1 : 0).ToArray();
-        var groupEnds = new List<int>();
-        int groupEnd = 0;
-        foreach (var group in groups)
-        {
-            groupEnd += group.Length;
-            groupEnds.Add(groupEnd);
-        }
 
         if (eventEnds.Count == 0)
         {

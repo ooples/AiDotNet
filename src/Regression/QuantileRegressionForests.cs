@@ -367,7 +367,6 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     {
         int n = targets.Length;
         int treeCount = hardLeaves.Count;
-        double invTreeCount = 1.0 / treeCount;
 
         // Build flat CSR (offsets + members) per tree instead of List<int>[] per tree.
         var leafOffsets = new int[treeCount][];
@@ -411,7 +410,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
                 int end = offsets[leaf + 1];
                 int count = end - start;
                 if (count == 0) continue;
-                double share = invTreeCount / count;
+                double share = 1.0 / (treeCount * (double)count);
                 var members = leafMembers[t];
                 for (int k = start; k < end; k++)
                 {

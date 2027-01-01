@@ -300,6 +300,7 @@ internal abstract class SamImageEncoder<T>
         return Engine.Reshape(bias, new[] { batch, tokens, tokens });
     }
 
+    private const int RelativeSelectCacheClearThreshold = 32;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>> RelativeSelectCache = new();
 
     /// <summary>The official <c>get_rel_pos</c> for equal query and key sizes: row <c>q − k + S − 1</c> of the table, as
@@ -307,7 +308,7 @@ internal abstract class SamImageEncoder<T>
     private Tensor<T> ViTRelativeTable(BiasFreeLinearLayer<T> holder, int s, int hd)
     {
         var table = Engine.Reshape(Value(holder), new[] { 2 * s - 1, hd });
-        if (RelativeSelectCache.Count > 32) RelativeSelectCache.Clear();
+        if (RelativeSelectCache.Count > RelativeSelectCacheClearThreshold) RelativeSelectCache.Clear();
         var select = RelativeSelectCache.GetOrAdd(s, static size =>
         {
             int rows = 2 * size - 1;

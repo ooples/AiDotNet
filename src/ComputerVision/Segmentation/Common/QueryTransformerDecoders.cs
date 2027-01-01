@@ -900,12 +900,10 @@ internal static class Mask2FormerTransformerDecoder
     {
         internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int D, int H, int W), Tensor<T>> SinePos = new();
         internal static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>> Identity = new();
-        internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int, int), Tensor<T>> BlockedFill = new();
 
         internal static Tensor<T> GetBlockedFill(int bh, int n, int m, T value)
         {
-            if (BlockedFill.Count > 32) BlockedFill.Clear();
-            return BlockedFill.GetOrAdd((bh, n, m), key => Tensor<T>.CreateDefault(new[] { key.Item1, key.Item2, key.Item3 }, value));
+            return Tensor<T>.CreateDefault(new[] { bh, n, m }, value);
         }
     }
 

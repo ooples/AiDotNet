@@ -324,6 +324,10 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         }
 
         var centers = ClusterCenters.Rows == k ? ClusterCenters : ClusterCenters.GetSubMatrix(0, 0, k, ClusterCenters.Columns);
+        if (x.Columns != centers.Columns)
+        {
+            throw new ArgumentException("Input feature count must match cluster centers.", nameof(x));
+        }
         if (CanUseDirectEuclideanHostPath(metric) && n > 0 && k > 0)
         {
             return PredictMembershipDirectEuclidean(x, centers, m);
@@ -460,7 +464,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
                     int xOff = i * d;
                     int uOff = i * k;
                     int lastZero = -1;
-                    double sumInv = 0.0;
+                    double minDistance = double.PositiveInfinity;
                     for (int c = 0; c < k; c++)
                     {
                         int cOff = c * d;
@@ -477,9 +481,8 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
                         }
                         else if (lastZero == -1)
                         {
-                            double term = Math.Pow(dist, invPower);
-                            invDistPow[c] = term;
-                            sumInv += term;
+                            invDistPow[c] = dist;
+                            if (dist < minDistance) minDistance = dist;
                         }
                     }
 
@@ -495,6 +498,13 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
                     }
                     else
                     {
+                        double sumInv = 0.0;
+                        for (int c = 0; c < k; c++)
+                        {
+                            double term = Math.Pow(invDistPow[c] / minDistance, invPower);
+                            invDistPow[c] = term;
+                            sumInv += term;
+                        }
                         double invSum = 1.0 / sumInv;
                         for (int c = 0; c < k; c++)
                         {
@@ -629,7 +639,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
             int xOff = i * d;
             int uOff = i * k;
             int lastZero = -1;
-            double sumInv = 0.0;
+            double minDistance = double.PositiveInfinity;
             for (int c = 0; c < k; c++)
             {
                 int cOff = c * d;
@@ -646,9 +656,8 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
                 }
                 else if (lastZero == -1)
                 {
-                    double term = Math.Pow(dist, invPower);
-                    invDistPow[c] = term;
-                    sumInv += term;
+                    invDistPow[c] = dist;
+                    if (dist < minDistance) minDistance = dist;
                 }
             }
 
@@ -658,6 +667,13 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
             }
             else
             {
+                double sumInv = 0.0;
+                for (int c = 0; c < k; c++)
+                {
+                    double term = Math.Pow(invDistPow[c] / minDistance, invPower);
+                    invDistPow[c] = term;
+                    sumInv += term;
+                }
                 double invSum = 1.0 / sumInv;
                 for (int c = 0; c < k; c++)
                 {

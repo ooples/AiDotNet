@@ -246,6 +246,15 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
                     gradTarget = gradBuf;
                 }
 
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    double g = gradients[p][i];
+                    if (double.IsNaN(g) || double.IsInfinity(g))
+                    {
+                        throw new ArgumentException("Gradient targets must be finite.", nameof(y));
+                    }
+                }
+
                 tree.TrainOnColumns(trainColumns, gradTarget, batch);
                 if (subFeatures) tree.RenumberFeatures(features, x.Columns);
                 iterTrees[p] = tree;
@@ -398,6 +407,12 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var scalings = DecisionTreeRegression<T>.ToDoubles(_scalings);
         if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
         {
+            if (input.Columns != FeatureImportances.Length)
+            {
+                throw new ArgumentException(
+                    $"Input feature count ({input.Columns}) must match trained feature count ({FeatureImportances.Length}).",
+                    nameof(input));
+            }
             var columns = DecisionTreeRegression<T>.ToColumns(input);
             for (int m = 0; m < _trees.Count; m++)
             {

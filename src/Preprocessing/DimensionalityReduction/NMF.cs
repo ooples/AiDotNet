@@ -432,10 +432,17 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (typeof(T) == typeof(double))
         {
             ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
-            Unsafe.CopyBlockUnaligned(
-                ref Unsafe.As<double, byte>(ref dst[0]),
-                ref Unsafe.As<double, byte>(ref s),
-                (uint)(dst.Length * sizeof(double)));
+            const int maxChunk = 1 << 28; // 256M doubles = 2 GiB, avoids 32-bit byte-count overflow
+            int offset = 0;
+            while (offset < dst.Length)
+            {
+                int chunk = Math.Min(maxChunk, dst.Length - offset);
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref dst[offset]),
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref s, offset)),
+                    (uint)(chunk * sizeof(double)));
+                offset += chunk;
+            }
         }
         else
         {
@@ -453,10 +460,17 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (typeof(T) == typeof(double))
         {
             ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
-            Unsafe.CopyBlockUnaligned(
-                ref Unsafe.As<double, byte>(ref dst),
-                ref Unsafe.As<double, byte>(ref src[0]),
-                (uint)(len * sizeof(double)));
+            const int maxChunk = 1 << 28; // 256M doubles = 2 GiB, avoids 32-bit byte-count overflow
+            int offset = 0;
+            while (offset < len)
+            {
+                int chunk = Math.Min(maxChunk, len - offset);
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, offset)),
+                    ref Unsafe.As<double, byte>(ref src[offset]),
+                    (uint)(chunk * sizeof(double)));
+                offset += chunk;
+            }
         }
         else
         {

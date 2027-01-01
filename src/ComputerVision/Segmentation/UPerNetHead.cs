@@ -447,15 +447,22 @@ internal static class SpatialResampling
     public static Tensor<T> Apply<T>(IEngine engine, Tensor<T> x, double[,] rows, double[,] columns)
         => ApplyCached(engine, x, TransposedMatrix<T>(rows), rows.GetLength(0), TransposedMatrix<T>(columns), columns.GetLength(0));
 
+    private const int MaxCachedMatrixElements = 64 * 1024;
+    private const int MatrixCacheClearThreshold = 256;
+
     /// <summary><c>F.interpolate(x, size, mode="bilinear", align_corners=False)</c>.</summary>
     public static Tensor<T> Resize<T>(IEngine engine, Tensor<T> x, int height, int width)
     {
         int h = x.Shape[2], w = x.Shape[3];
         if (h == height && w == width) return x;
         var cache = WeightMatrixCache<T>.Bilinear;
-        if (cache.Count > 256) cache.Clear();
-        Tensor<T>? rowMatrix = h == height ? null : cache.GetOrAdd((h, height), static k => TransposedMatrix<T>(Bilinear(k.Item1, k.Item2)));
-        Tensor<T>? colMatrix = w == width ? null : cache.GetOrAdd((w, width), static k => TransposedMatrix<T>(Bilinear(k.Item1, k.Item2)));
+        if (cache.Count > MatrixCacheClearThreshold) cache.Clear();
+        Tensor<T>? rowMatrix = h == height ? null
+            : (long)h * height > MaxCachedMatrixElements ? TransposedMatrix<T>(Bilinear(h, height))
+            : cache.GetOrAdd((h, height), static k => TransposedMatrix<T>(Bilinear(k.Item1, k.Item2)));
+        Tensor<T>? colMatrix = w == width ? null
+            : (long)w * width > MaxCachedMatrixElements ? TransposedMatrix<T>(Bilinear(w, width))
+            : cache.GetOrAdd((w, width), static k => TransposedMatrix<T>(Bilinear(k.Item1, k.Item2)));
         return ApplyCached(engine, x, rowMatrix, height, colMatrix, width);
     }
 
@@ -465,9 +472,13 @@ internal static class SpatialResampling
         int h = x.Shape[2], w = x.Shape[3];
         if (h == size && w == size) return x;
         var cache = WeightMatrixCache<T>.AdaptiveAverage;
-        if (cache.Count > 256) cache.Clear();
-        Tensor<T>? rowMatrix = h == size ? null : cache.GetOrAdd((h, size), static k => TransposedMatrix<T>(AdaptiveAverage(k.Item1, k.Item2)));
-        Tensor<T>? colMatrix = w == size ? null : cache.GetOrAdd((w, size), static k => TransposedMatrix<T>(AdaptiveAverage(k.Item1, k.Item2)));
+        if (cache.Count > MatrixCacheClearThreshold) cache.Clear();
+        Tensor<T>? rowMatrix = h == size ? null
+            : (long)h * size > MaxCachedMatrixElements ? TransposedMatrix<T>(AdaptiveAverage(h, size))
+            : cache.GetOrAdd((h, size), static k => TransposedMatrix<T>(AdaptiveAverage(k.Item1, k.Item2)));
+        Tensor<T>? colMatrix = w == size ? null
+            : (long)w * size > MaxCachedMatrixElements ? TransposedMatrix<T>(AdaptiveAverage(w, size))
+            : cache.GetOrAdd((w, size), static k => TransposedMatrix<T>(AdaptiveAverage(k.Item1, k.Item2)));
         return ApplyCached(engine, x, rowMatrix, size, colMatrix, size);
     }
 }

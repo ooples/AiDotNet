@@ -143,6 +143,10 @@ public partial class Denclue<T> : ClusteringBase<T>
     {
         IsTrained = false;
         BuildCancellation.ThrowIfRequested();
+        if (_options.AttractorMergeThreshold < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(_options.AttractorMergeThreshold), _options.AttractorMergeThreshold, "AttractorMergeThreshold must be non-negative.");
+        }
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -351,7 +355,7 @@ public partial class Denclue<T> : ClusteringBase<T>
 
         double invTwoH2 = -1.0 / (2.0 * _options.Bandwidth * _options.Bandwidth);
         double scale = Math.Pow(2.0 * Math.PI * _options.Bandwidth * _options.Bandwidth, -d / 2.0) / n;
-        double convThreshSq = _options.ConvergenceThreshold * _options.ConvergenceThreshold;
+        double convThresh = _options.ConvergenceThreshold;
 
         // Initial kernel pass for all points
         for (int i = 0; i < m; i++)
@@ -378,7 +382,7 @@ public partial class Denclue<T> : ClusteringBase<T>
 
                 KernelStepSingle(cur, off, xData, n, d, invTwoH2, scale, next, off, out dens[i]);
 
-                if (moveSq < convThreshSq)
+                if (Math.Sqrt(moveSq) < convThresh)
                 {
                     active[i] = false;
                 }
@@ -450,8 +454,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         density = wSum * scale;
         if (wSum > 0.0)
         {
-            double invW = 1.0 / wSum;
-            for (int j = 0; j < d; j++) next[nextOff + j] *= invW;
+            for (int j = 0; j < d; j++) next[nextOff + j] /= wSum;
         }
         else
         {

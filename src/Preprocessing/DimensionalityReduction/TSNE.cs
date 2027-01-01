@@ -245,6 +245,9 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// same 50-step bisection on the entropy (all rows advanced together; a row stops once |H - log perplexity|
     /// &lt; 1e-5), then P = max((P + P^T) / (2n), 1e-12).
     /// </summary>
+    private const int ProbabilitySearchIterations = 50;
+    private const int EarlyExaggerationIterations = 250;
+
     private Tensor<T> ComputeJointProbabilities(Tensor<T> distances, int n)
     {
         var engine = Engine;
@@ -267,7 +270,7 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var half = NumOps.FromDouble(0.5);
         var two = NumOps.FromDouble(2.0);
 
-        for (int iter = 0; iter < 50; iter++)
+        for (int iter = 0; iter < ProbabilitySearchIterations; iter++)
         {
             BuildCancellation.ThrowIfRequested();
 
@@ -346,7 +349,7 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         // 1. Pairwise squared distances
         var distSq = new double[n * n];
-        if (_metric == TSNEMetric.Euclidean)
+        if (_metric != TSNEMetric.Manhattan && _metric != TSNEMetric.Cosine)
         {
             for (int i = 0; i < n; i++)
             {
@@ -434,7 +437,7 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             double sigmaLow = sigmaLowInit;
             double sigmaHigh = 1e20;
 
-            for (int iter = 0; iter < 50; iter++)
+            for (int iter = 0; iter < ProbabilitySearchIterations; iter++)
             {
                 double invTwoSigma2 = -1.0 / (2.0 * sigma * sigma);
                 double sumP = 0.0;
@@ -544,7 +547,7 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         {
             BuildCancellation.ThrowIfRequested();
 
-            if (iter == 250)
+            if (iter == EarlyExaggerationIterations)
             {
                 momentum = 0.8;
                 for (int idx = 0; idx < pMat.Length; idx++) pMat[idx] *= invExag;

@@ -5617,7 +5617,13 @@ public static class StatisticsHelper<T>
         var vals = new T[n];
         predicted.AsSpan().CopyTo(keys);
         actual.AsSpan().CopyTo(vals);
-        Array.Sort(keys, vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
+        {
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
 
         // Walk from highest predicted score to lowest; accumulate trapezoid area in double
         // starting from (recall = 0, precision = 1).
@@ -5627,9 +5633,9 @@ public static class StatisticsHelper<T>
         double auc = 0.0;
         int tp = 0;
 
-        for (int idx = n - 1, seen = 1; idx >= 0; idx--, seen++)
+        for (int i = 0, seen = 1; i < n; i++, seen++)
         {
-            if (_numOps.GreaterThan(vals[idx], _numOps.Zero))
+            if (_numOps.GreaterThan(vals[order[i]], _numOps.Zero))
                 tp++;
 
             double recall = tp * invPositives;
@@ -7309,13 +7315,19 @@ public static class StatisticsHelper<T>
         var vals = new T[n];
         predicted.AsSpan().Slice(0, n).CopyTo(keys);
         actual.AsSpan().Slice(0, n).CopyTo(vals);
-        Array.Sort(keys, vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
+        {
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
 
         double sum = 0.0;
         int relevantCount = 0;
-        for (int rank = 1, idx = n - 1; rank <= topK; rank++, idx--)
+        for (int i = 0, rank = 1; i < topK; i++, rank++)
         {
-            if (_numOps.GreaterThan(vals[idx], _numOps.Zero))
+            if (_numOps.GreaterThan(vals[order[i]], _numOps.Zero))
             {
                 relevantCount++;
                 sum += (double)relevantCount / rank;
@@ -7358,14 +7370,20 @@ public static class StatisticsHelper<T>
         var vals = new T[n];
         predicted.AsSpan().Slice(0, n).CopyTo(keys);
         actual.AsSpan().Slice(0, n).CopyTo(vals);
-        Array.Sort(keys, vals);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
+        {
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
 
         var topActual = new double[topK];
         double dcg = 0.0;
         double invLog2 = 1.0 / Math.Log(2.0);
-        for (int i = 0, idx = n - 1; i < topK; i++, idx--)
+        for (int i = 0; i < topK; i++)
         {
-            double rel = _numOps.ToDouble(vals[idx]);
+            double rel = _numOps.ToDouble(vals[order[i]]);
             topActual[i] = rel;
             dcg += rel / (Math.Log(i + 2.0) * invLog2);
         }
@@ -7411,11 +7429,17 @@ public static class StatisticsHelper<T>
         var vals = new T[n];
         predicted.AsSpan().Slice(0, n).CopyTo(keys);
         actual.AsSpan().Slice(0, n).CopyTo(vals);
-        Array.Sort(keys, vals);
-
-        for (int rank = 1, idx = n - 1; idx >= 0; rank++, idx--)
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(order, (left, right) =>
         {
-            if (_numOps.GreaterThan(vals[idx], _numOps.Zero))
+            int cmp = Comparer<T>.Default.Compare(keys[right], keys[left]);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
+
+        for (int i = 0, rank = 1; i < n; i++, rank++)
+        {
+            if (_numOps.GreaterThan(vals[order[i]], _numOps.Zero))
             {
                 return _numOps.Divide(_numOps.One, _numOps.FromDouble(rank));
             }
@@ -8528,7 +8552,7 @@ public static class StatisticsHelper<T>
             normA += ai * ai;
             normB += bi * bi;
         }
-        double denom = Math.Sqrt(normA * normB);
+        double denom = Math.Sqrt(normA) * Math.Sqrt(normB);
         return denom == 0.0 ? 0.0 : dot / denom;
     }
 
@@ -8564,7 +8588,7 @@ public static class StatisticsHelper<T>
             normA += ai * ai;
             normB += bi * bi;
         }
-        float denom = (float)Math.Sqrt((double)normA * normB);
+        float denom = (float)(Math.Sqrt(normA) * Math.Sqrt(normB));
         return denom == 0f ? 0f : dot / denom;
     }
 

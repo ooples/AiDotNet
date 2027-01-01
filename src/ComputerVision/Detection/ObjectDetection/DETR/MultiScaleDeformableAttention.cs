@@ -469,7 +469,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
             int logQueryBase = nq * heads * lp;
             int offQueryBase = logQueryBase * 2;
 
-            Span<float> attn = lp <= 64 ? stackalloc float[lp] : new float[lp];
+            Span<float> attn = lp <= StackAttentionLimit ? stackalloc float[lp] : new float[lp];
             int vecLen = System.Numerics.Vector<float>.Count;
 
             for (int m = 0; m < heads; m++)
@@ -587,11 +587,14 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
             }
         }
 
-        if (totalQueries >= 64)
+        if (totalQueries >= ParallelQueryThreshold)
             Parallel.For(0, totalQueries, ProcessQuery);
         else
             for (int nq = 0; nq < totalQueries; nq++) ProcessQuery(nq);
     }
+
+    private const int StackAttentionLimit = 64;
+    private const int ParallelQueryThreshold = 64;
 
     [AiDotNet.Attributes.ScalarKernel("Fused direct-CPU SIMD scaled accumulation over contiguous spans")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -655,7 +658,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
             int logQueryBase = nq * heads * lp;
             int offQueryBase = logQueryBase * 2;
 
-            Span<double> attn = lp <= 64 ? stackalloc double[lp] : new double[lp];
+            Span<double> attn = lp <= StackAttentionLimit ? stackalloc double[lp] : new double[lp];
             int vecLen = System.Numerics.Vector<double>.Count;
 
             for (int m = 0; m < heads; m++)
@@ -773,7 +776,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
             }
         }
 
-        if (totalQueries >= 64)
+        if (totalQueries >= ParallelQueryThreshold)
             Parallel.For(0, totalQueries, ProcessQuery);
         else
             for (int nq = 0; nq < totalQueries; nq++) ProcessQuery(nq);
