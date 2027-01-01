@@ -424,56 +424,31 @@ public sealed class DetrSemanticTrainingModelTests
     }
 
     /// <summary>
-    /// The running statistics of the YOLO head are saved beside the parameters. A file written before they were still opens,
-    /// with every parameter, and the head keeps the statistics it is built with, as it did then.
+    /// A YOLO file from before the running statistics of its head were saved is refused: it used to open and answer with the
+    /// statistics of a new head.
     /// </summary>
-    [Fact(Timeout = 300000)]
-    public async Task Deserialize_OpensAYoloSavedWithoutItsHeadStatistics()
+    [Theory(Timeout = 300000)]
+    [InlineData(typeof(YOLOv8<>))]
+    [InlineData(typeof(YOLOv9<>))]
+    [InlineData(typeof(YOLOv10<>))]
+    [InlineData(typeof(YOLOv11<>))]
+    public async Task Deserialize_RefusesAYoloSavedWithoutItsHeadStatistics(Type definition)
     {
         await Task.Yield();
-        using var model = Assert.IsType<YOLOv8<float>>(CreateDetector(typeof(YOLOv8<>)));
+        using var model = CreateDetector(definition);
         var picture = new Tensor<float>(new[] { 1, 3, 64, 64 });
         SyntheticTextImages.Draw(picture, 0, "HI", 6, 8, 4, 255);
-        TrainOneStep(model, picture);
+        model.Predict(picture);
 
-        using var older = Assert.IsType<YOLOv8<float>>(CreateDetector(typeof(YOLOv8<>)));
+        using var older = CreateDetector(definition);
         using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
-            older.Deserialize(WithoutState(model.Serialize(), "buffers-outside-parameters"));
-
-        Assert.Equal(model.GetParameters().ToArray(), older.GetParameters().ToArray());
-        var answer = older.Predict(picture).ToArray();
-        Assert.DoesNotContain(answer, float.IsNaN);
-        Assert.NotEqual(model.Predict(picture).ToArray(), answer);
-    }
-
-    // A saved model as it was before the named entry of its state block existed.
-    private static byte[] WithoutState(byte[] saved, string name)
-    {
-        using var reader = new System.IO.BinaryReader(new System.IO.MemoryStream(saved));
-        using var older = new System.IO.MemoryStream();
-        using var writer = new System.IO.BinaryWriter(older);
-        writer.Write(reader.ReadInt32());
-        writer.Write(reader.ReadString());
-        int parameters = reader.ReadInt32();
-        writer.Write(parameters);
-        writer.Write(reader.ReadBytes(parameters * sizeof(double)));
-        int entries = reader.ReadInt32();
-        writer.Write(entries - 1);
-        int removed = 0;
-        for (int i = 0; i < entries; i++)
         {
-            string entry = reader.ReadString();
-            int length = reader.ReadInt32();
-            var bytes = reader.ReadBytes(length);
-            if (entry == name) { removed++; continue; }
-            writer.Write(entry);
-            writer.Write(length);
-            writer.Write(bytes);
+            var saved = model.Serialize();
+            older.Deserialize(saved);
+            var refused = Assert.Throws<System.IO.InvalidDataException>(() => older.Deserialize(EarlierPayload.WithoutStatistics(
+                saved, model.GetParameterStateChunks(), chunk => chunk.StableId.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0)));
+            Assert.Contains("Train the model again", refused.Message);
         }
-
-        Assert.Equal(1, removed);
-        writer.Flush();
-        return older.ToArray();
     }
 
     [Fact(Timeout = 300000)]
@@ -549,5 +524,35 @@ public sealed class DetrSemanticTrainingModelTests
             OnTrainingForward?.Invoke();
             return base.ForwardTrainingLayers(input);
         }
+    }
+}
+
+/// <summary>A model payload as it was written before some running statistics were part of the parameter vector.</summary>
+internal static class EarlierPayload
+{
+    internal static byte[] WithoutStatistics<T>(byte[] saved, IEnumerable<ParameterChunk<T>> chunks, Func<ParameterChunk<T>, bool> where)
+    {
+        using var reader = new System.IO.BinaryReader(new System.IO.MemoryStream(saved));
+        using var older = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(older);
+        writer.Write(reader.ReadInt32());
+        writer.Write(reader.ReadString());
+        int count = reader.ReadInt32(), removed = 0;
+        var kept = new List<byte[]>();
+        foreach (var chunk in chunks)
+        {
+            var values = reader.ReadBytes(chunk.Tensor.Length * sizeof(double));
+            count -= chunk.Tensor.Length;
+            if (chunk.Role == ParameterSlotRole.Buffer && where(chunk)) removed += chunk.Tensor.Length;
+            else kept.Add(values);
+        }
+
+        Assert.Equal(0, count);
+        Assert.True(removed > 0, "The model has no such statistics.");
+        writer.Write(kept.Sum(values => values.Length / sizeof(double)));
+        foreach (var values in kept) writer.Write(values);
+        writer.Write(reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position)));
+        writer.Flush();
+        return older.ToArray();
     }
 }

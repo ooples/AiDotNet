@@ -279,6 +279,14 @@ public class DetectionHeadNeckReferenceTests
 
         var copy = Assert.IsType<BiFPN<double>>(neck.DeepCopy());
         Assert.Equal(after, copy.Forward(features)[0].ToArray());
+
+        // A file from before the statistics were saved is refused instead of answering with those of a new neck.
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+        {
+            var earlier = EarlierPayload.WithoutStatistics(neck.Serialize(), neck.GetParameterStateChunks(), _ => true);
+            var refused = Assert.Throws<System.IO.InvalidDataException>(() => copy.Deserialize(earlier));
+            Assert.Contains("Train the model again", refused.Message);
+        }
     }
 
     [Fact]

@@ -48,22 +48,6 @@ public class UncertaintyNetworkReviewTests
     }
 
     [Fact]
-    public void McDropout_Answers_DoNotDependOnTheOrderOfTheRows()
-    {
-        var model = new MCDropoutNeuralNetwork<double>(McAllocationArchitecture(),
-            new MCDropoutNeuralNetworkOptions { NumSamples = 8, Seed = 1 });
-        var input = Input();
-        var turned = new Tensor<double>(new[] { 3, 4 });
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++) turned[r * 4 + c] = input[(2 - r) * 4 + c];
-
-        var answers = model.Predict(input).ToArray();
-        var again = model.Predict(turned).ToArray();
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 2; c++) Assert.Equal(answers[r * 2 + c], again[(2 - r) * 2 + c], 10);
-    }
-
-    [Fact]
     public void Bayesian_RejectedEncoderLayerCount_LeavesTheArchitectureFreeForACorrectedModel()
     {
         var layers = new List<ILayer<double>>

@@ -53,6 +53,17 @@ public class HTSATPaperTests
         return x;
     }
 
+    /// <summary>The mask of the shifted windows is kept between predictions and must still be that mask the second time.</summary>
+    [Fact]
+    public void Predict_AgainGivesTheSameAnswer()
+    {
+        using var model = Create(("Seed", 4));
+        var clips = Clips();
+        var first = model.Predict(clips).ToArray();
+        Assert.Equal(first, model.Predict(clips).ToArray());
+        Assert.Equal(first, model.Predict(clips).ToArray());
+    }
+
     private static Tensor<double> Labels(int batch = 2) => new(new[] { 1.0, 0, 1, 0, 1, 0 }.Take(3 * batch).ToArray(), new[] { batch, 3 });
 
     private static double[] Weight(string name, int[] shape)

@@ -61,6 +61,25 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         IsTrainingMode = training;
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Files from before the running statistics of every batch norm were saved hold fewer values. Opening one would answer
+    /// with statistics the model never learned, so it is refused.
+    /// </remarks>
+    private protected override void RestoreCheckpointParameters(Vector<T> parameters)
+    {
+        try
+        {
+            base.RestoreCheckpointParameters(parameters);
+        }
+        catch (ArgumentException mismatch)
+        {
+            throw new System.IO.InvalidDataException(
+                $"This file's {parameters.Length} values do not fit {GetType().Name}. It was saved with other options, or by a version that did "
+                + "not save the running statistics of the model's batch normalization. Train the model again and save it.", mismatch);
+        }
+    }
+
     /// <summary>The trainable tensors a training step leaves as they are. None by default.</summary>
     internal virtual IEnumerable<Tensor<T>> FrozenTensors() => Array.Empty<Tensor<T>>();
 

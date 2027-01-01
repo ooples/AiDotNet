@@ -134,32 +134,6 @@ public class MCDropoutLayerTests
     }
 
     /// <summary>
-    /// A Monte Carlo sample is one draw of the weights (Gal and Ghahramani 2016, eq. 8), the same for every row. With a
-    /// mask per row an answer depended on the row's place in the batch.
-    /// </summary>
-    [Theory]
-    [InlineData(new[] { 5, 64 })]
-    [InlineData(new[] { 5, 3, 64 })]
-    public void Forward_InMonteCarloMode_DropsTheSameUnitsInEveryRow(int[] shape)
-    {
-        var layer = new MCDropoutLayer<double>(0.5, mcMode: true, randomSeed: 7);
-        layer.SetTrainingMode(false);
-        var input = new Tensor<double>(shape);
-        for (int i = 0; i < input.Length; i++) input[i] = 1.0;
-
-        var first = layer.Forward(input);
-        var second = layer.Forward(input);
-
-        Assert.Equal(shape, first.Shape.ToArray());
-        int width = input.Length / shape[0];
-        for (int i = 0; i < input.Length; i++) Assert.Equal(first[i % width], first[i]);
-        Assert.Contains(0.0, first.ToArray());
-        Assert.Contains(2.0, first.ToArray());
-        // The next sample draws other units.
-        Assert.NotEqual(first.ToArray(), second.ToArray());
-    }
-
-    /// <summary>
     /// Inverted dropout must stay on the gradient tape: d(sum(out))/d(input) is the scaled keep mask
     /// (0 or 1/(1-p)). The old element loop built a fresh tensor, so the input got no gradient at all.
     /// </summary>

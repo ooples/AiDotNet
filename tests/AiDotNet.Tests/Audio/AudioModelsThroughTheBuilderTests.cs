@@ -244,6 +244,20 @@ public class AudioModelsThroughTheBuilderTests
         }
     }
 
+    [Fact]
+    public void FlattenedSpectrograms_OfTheDeclaredSizeAreReadInABatch()
+    {
+        using var model = new AudioMAE<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 48, outputSize: 3) { RandomSeed = 4 },
+            new AudioMAEOptions
+            {
+                SampleRate = 1000, FftSize = 64, HopLength = 16, NumMels = 16, FMax = 500, EncoderEmbeddingDim = 16, NumEncoderLayers = 1,
+                NumEncoderHeads = 2, DropoutRate = 0, CustomLabels = new[] { "bell", "dog", "speech" }, WindowSize = 1,
+            });
+        var spectrograms = Filled(new[] { 2, 3, 16 }, i => Math.Sin(0.7 * i));
+
+        AssertClose(model.Predict(spectrograms).ToArray(), model.Predict(spectrograms.Reshape(2, 48)).ToArray());
+    }
+
     [Theory(Timeout = 600000)]
     [InlineData("PANNs", 1000)]
     [InlineData("BEATs", 4000)]
