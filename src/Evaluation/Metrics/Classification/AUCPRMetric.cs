@@ -79,9 +79,10 @@ public class AUCPRMetric<T> : IClassificationMetric<T>
         var random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         var values = new List<T>(samples);
         var predArr = pred.ToArray(); var actArr = actual.ToArray();
+        var sp = new T[n];
+        var sa = new T[n];
         for (int b = 0; b < samples; b++)
         {
-            var sp = new T[n]; var sa = new T[n];
             for (int i = 0; i < n; i++) { int idx = random.Next(n); sp[i] = predArr[idx]; sa[i] = actArr[idx]; }
             values.Add(Compute(sp, sa));
         }

@@ -137,7 +137,7 @@ public class HuberLoss<T> : LossFunctionBase<T>
         var linear = Engine.TensorMultiplyScalar(shifted, _delta);
         var mask = Engine.TensorLessThan(absDiff, _delta);
         var result = Engine.TensorWhere(mask, quadratic, linear);
-        var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(result.Shape.Length);
         return Engine.ReduceMean(result, allAxes, keepDims: false);
     }
 

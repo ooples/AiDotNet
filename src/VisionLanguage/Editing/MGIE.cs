@@ -218,6 +218,9 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
     }
 
     /// <inheritdoc />
+    internal override bool TrainsNoisePredictorOnly => false;
+
+    /// <inheritdoc />
     protected override void RegisterComponents()
     {
         base.RegisterComponents();

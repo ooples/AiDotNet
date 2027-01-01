@@ -37,7 +37,8 @@ public class GroupKFoldStrategy<T> : ICrossValidationStrategy<T>
     {
         Guard.NotNull(groups);
         _groups = groups;
-        var uniqueGroups = groups.Distinct().Count();
+        var uniqueGroupSet = new HashSet<int>(groups);
+        int uniqueGroups = uniqueGroupSet.Count;
         _k = k.HasValue ? Math.Min(k.Value, uniqueGroups) : Math.Min(5, uniqueGroups);
 
         if (_k < 2) throw new ArgumentException("Must have at least 2 groups for Group K-Fold.");
@@ -69,41 +70,56 @@ public class GroupKFoldStrategy<T> : ICrossValidationStrategy<T>
         var uniqueGroups = groupToIndices.Keys.ToList();
         int numGroups = uniqueGroups.Count;
 
-        // Assign groups to folds
+        // Assign groups to folds and compute exact fold sizes
         int baseGroupsPerFold = numGroups / _k;
         int remainder = numGroups % _k;
 
         int groupIdx = 0;
         var foldGroups = new List<int>[_k];
+        var foldSizes = new int[_k];
         for (int fold = 0; fold < _k; fold++)
         {
             int groupsInThisFold = baseGroupsPerFold + (fold < remainder ? 1 : 0);
-            foldGroups[fold] = new List<int>();
+            foldGroups[fold] = new List<int>(groupsInThisFold);
+            int size = 0;
             for (int g = 0; g < groupsInThisFold && groupIdx < numGroups; g++)
             {
-                foldGroups[fold].Add(uniqueGroups[groupIdx++]);
+                int grp = uniqueGroups[groupIdx++];
+                foldGroups[fold].Add(grp);
+                size += groupToIndices[grp].Count;
             }
+            foldSizes[fold] = size;
         }
 
-        // Generate train/validation splits
+        // Generate train/validation splits with exact array allocations
         for (int fold = 0; fold < _k; fold++)
         {
-            var validationIndices = new List<int>();
-            var trainIndices = new List<int>();
+            int valCount = foldSizes[fold];
+            var validationIndices = new int[valCount];
+            var trainIndices = new int[dataSize - valCount];
+            int valPos = 0;
+            int trainPos = 0;
 
             for (int f = 0; f < _k; f++)
             {
-                foreach (var group in foldGroups[f])
+                var grpList = foldGroups[f];
+                for (int g = 0; g < grpList.Count; g++)
                 {
-                    var indices = groupToIndices[group];
+                    var indices = groupToIndices[grpList[g]];
                     if (f == fold)
-                        validationIndices.AddRange(indices);
+                    {
+                        indices.CopyTo(validationIndices, valPos);
+                        valPos += indices.Count;
+                    }
                     else
-                        trainIndices.AddRange(indices);
+                    {
+                        indices.CopyTo(trainIndices, trainPos);
+                        trainPos += indices.Count;
+                    }
                 }
             }
 
-            yield return (trainIndices.ToArray(), validationIndices.ToArray());
+            yield return (trainIndices, validationIndices);
         }
     }
 }

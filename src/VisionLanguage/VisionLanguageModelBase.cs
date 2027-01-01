@@ -450,6 +450,15 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// </summary>
     public override bool SupportsTraining => !IsOnnxMode;
 
+    private protected override Tensor<T> PrepareDefaultTrainingForwardInput(Tensor<T> input)
+    {
+        if (!IsOnnxMode && TryGetImageNormalizationStats(out var mean, out var std))
+        {
+            return NormalizePredictInput(input, mean, std);
+        }
+        return input;
+    }
+
     /// <summary>
     /// Preprocesses a raw image tensor for model input.
     /// </summary>
@@ -588,7 +597,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
 
         int channels = ImageChannels;
         if (!featureOnly
-            && ((_normalizePredictImages && IsOnnxMode) || !IsUntouchedDefaultNormalization(mean, std))
+            && (_normalizePredictImages || !IsUntouchedDefaultNormalization(mean, std))
             && Architecture.InputType == InputType.ThreeDimensional
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)

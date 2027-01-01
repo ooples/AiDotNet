@@ -303,7 +303,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     {
         if (_network is null) return base.CreateDefaultOptimizer();
         var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
-        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
+        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectShapedTrainableParameters(), _network.BackboneLayers,
             _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }
 

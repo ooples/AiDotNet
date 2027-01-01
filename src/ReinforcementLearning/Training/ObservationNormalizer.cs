@@ -1,6 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Preprocessing;
 using AiDotNet.ReinforcementLearning.Agents;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
 using Newtonsoft.Json;
 
 namespace AiDotNet.ReinforcementLearning.Training;
@@ -50,8 +54,47 @@ internal sealed class ObservationNormalizer<T> : TransformerBase<T, Vector<T>, V
     /// <inheritdoc/>
     protected override Vector<T> TransformCore(Vector<T> data)
     {
-        if (data.Length != _mean.Length)
-            throw new ArgumentException($"Expected an observation of {_mean.Length} values, got {data.Length}.", nameof(data));
+        int n = _mean.Length;
+        if (data.Length != n)
+            throw new ArgumentException($"Expected an observation of {n} values, got {data.Length}.", nameof(data));
+
+        if (Engine is CpuEngine && !GraphMode.IsActive)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(n);
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double[] mean = _mean;
+                double[] dev = _deviation;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = (Unsafe.Add(ref src, i) - mean[i]) / dev[i];
+                    if (v < -Limit) v = -Limit;
+                    else if (v > Limit) v = Limit;
+                    Unsafe.Add(ref dst, i) = v;
+                }
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(n);
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                double[] mean = _mean;
+                double[] dev = _deviation;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = (Unsafe.Add(ref src, i) - mean[i]) / dev[i];
+                    if (v < -Limit) v = -Limit;
+                    else if (v > Limit) v = Limit;
+                    Unsafe.Add(ref dst, i) = (float)v;
+                }
+                return result;
+            }
+        }
+
         var scaled = Engine.Divide(
             Engine.Subtract(data.AsTensor().Cast<double>().ToVector(), new Vector<double>(_mean)), new Vector<double>(_deviation));
         return Engine.Clamp(scaled, -Limit, Limit).AsTensor().Cast<T>().ToVector();
@@ -142,27 +185,36 @@ internal sealed class RunningMoments
 
     internal void Add(Vector<double> value)
     {
+        int n = value.Length;
         if (Count == 0)
         {
-            _mean = new Vector<double>(value.Length);
-            _squares = new Vector<double>(value.Length);
+            _mean = new Vector<double>(n);
+            _squares = new Vector<double>(n);
         }
 
-        if (value.Length != _mean.Length)
-            throw new ArgumentException($"Expected {_mean.Length} values, got {value.Length}.", nameof(value));
+        if (n != _mean.Length)
+            throw new ArgumentException($"Expected {_mean.Length} values, got {n}.", nameof(value));
 
-        var engine = AiDotNetEngine.Current;
         Count++;
-        var before = engine.Subtract(value, _mean);
-        _mean = engine.Add(_mean, engine.Divide(before, (double)Count));
-        _squares = engine.Add(_squares, engine.Multiply(before, engine.Subtract(value, _mean)));
+        double invCount = 1.0 / Count;
+        var valSpan = value.AsSpan();
+        var meanSpan = _mean.AsWritableSpan();
+        var sqSpan = _squares.AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            double x = valSpan[i];
+            double before = x - meanSpan[i];
+            double newMean = meanSpan[i] + before * invCount;
+            meanSpan[i] = newMean;
+            sqSpan[i] += before * (x - newMean);
+        }
     }
 
     /// <summary>Takes over the values of <paramref name="other"/>.</summary>
     internal void CopyFrom(RunningMoments other)
     {
-        _mean = other._mean;
-        _squares = other._squares;
+        _mean = other._mean.Clone();
+        _squares = other._squares.Clone();
         Count = other.Count;
     }
 

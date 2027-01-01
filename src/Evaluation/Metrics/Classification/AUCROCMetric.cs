@@ -145,10 +145,10 @@ public class AUCROCMetric<T> : IProbabilisticClassificationMetric<T>
         var actArr = actuals.ToArray();
         int probsPerSample = numClasses == 2 ? 1 : numClasses;
 
+        var sp = new T[n * probsPerSample];
+        var sa = new T[n];
         for (int b = 0; b < samples; b++)
         {
-            var sp = new T[n * probsPerSample];
-            var sa = new T[n];
             for (int i = 0; i < n; i++)
             {
                 int idx = random.Next(n);
