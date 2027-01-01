@@ -9474,6 +9474,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
         WriteConstructionState(metadata);
         if (OwnParametersFrozen) metadata[FrozenMetadataKey] = bool.TrueString;
+        var frozenInside = new List<string>();
+        AddFrozenInside(this, string.Empty, frozenInside);
+        if (frozenInside.Count > 0) metadata[FrozenInsideMetadataKey] = string.Join(",", frozenInside);
 
         return metadata;
     }
@@ -9941,6 +9944,47 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal const string FrozenMetadataKey = "OwnParametersFrozen";
 
     /// <summary>
+    /// The metadata key for the layers inside this one whose own weights are frozen: each by its position among its parent's
+    /// children, and its parent's before it ("0,1.2"). An adapted block has frozen weights and trainable adapters, so the
+    /// block's own flag does not tell.
+    /// </summary>
+    internal const string FrozenInsideMetadataKey = "FrozenInside";
+
+    // Frozen children a saved model names that this layer has not created yet.
+    private List<string>? _frozenInsideToRestore;
+
+    // Reads the children already registered: a layer that has not registered any has frozen none.
+    private static void AddFrozenInside(LayerBase<T> layer, string prefix, List<string> paths)
+    {
+        for (int i = 0; i < layer._registeredSubLayers.Count; i++)
+        {
+            if (layer._registeredSubLayers[i] is not LayerBase<T> child) continue;
+            string path = prefix + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (child.OwnParametersFrozen) paths.Add(path);
+            AddFrozenInside(child, path + ".", paths);
+        }
+    }
+
+    /// <summary>Freezes what <see cref="FrozenInsideMetadataKey"/> names; a child created later is frozen when it registers.</summary>
+    internal void RestoreFrozenInside(IEnumerable<string> paths)
+    {
+        _frozenInsideToRestore = paths.ToList();
+        var children = GetSubLayers();
+        for (int i = 0; i < children.Count; i++) RestoreFrozenChild(i, children[i]);
+    }
+
+    private void RestoreFrozenChild(int index, ILayer<T> child)
+    {
+        if (_frozenInsideToRestore is null || child is not LayerBase<T> layer) return;
+        string own = index.ToString(System.Globalization.CultureInfo.InvariantCulture), inside = own + ".";
+        if (_frozenInsideToRestore.Remove(own)) layer.SetOwnParametersFrozen(true);
+        var below = _frozenInsideToRestore.FindAll(path => path.StartsWith(inside, StringComparison.Ordinal));
+        _frozenInsideToRestore.RemoveAll(below.Contains);
+        if (_frozenInsideToRestore.Count == 0) _frozenInsideToRestore = null;
+        if (below.Count > 0) layer.RestoreFrozenInside(below.ConvertAll(path => path.Substring(inside.Length)));
+    }
+
+    /// <summary>
     /// Children whose parameters are excluded from this layer's surface. Null until something is
     /// frozen, which is the overwhelmingly common case -- the parameter walks pay one null check.
     /// </summary>
@@ -9961,6 +10005,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 return;
         }
         _registeredSubLayers.Add(subLayer);
+        if (_frozenInsideToRestore is not null) RestoreFrozenChild(_registeredSubLayers.Count - 1, subLayer);
 
         // A lazy composite can create children during its first Forward, after its parent network
         // already enabled streaming. Inherit the allocation mode immediately; otherwise the child

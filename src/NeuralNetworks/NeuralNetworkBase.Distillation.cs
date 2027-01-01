@@ -447,14 +447,21 @@ public abstract partial class NeuralNetworkBase<T>
                     Layers[i] = redrawn;
                 else if (LoRA.LoRAAdapterSlots.HasAdapters(Layers[i]))
                 {
+                    var redrawnProjections = new List<(LoRA.LoRAAdapterSlots.Slot<T> Slot, LayerBase<T> Adapter)>();
                     foreach (var slot in LoRA.LoRAAdapterSlots.In(Layers[i]))
                     {
                         if (slot.Get() is not ILoRAAdapter<T> nested) continue;
                         var redrawnProjection = configuration is LoRA.DefaultLoRAConfiguration<T> standard
                             ? standard.CreateAdapter(nested.BaseLayer)
                             : configuration.ApplyLoRA(nested.BaseLayer);
-                        if (redrawnProjection is LayerBase<T> and ILoRAAdapter<T>) slot.Replace((LayerBase<T>)redrawnProjection);
+                        // Keeping the old adapter would start the generation with what the last one learned.
+                        if (redrawnProjection is not (LayerBase<T> and ILoRAAdapter<T>))
+                            throw new NotSupportedException(
+                                $"{configuration.GetType().Name} adapts '{slot.Module}' inside a decoder block but not on its own, so its adapters cannot be drawn again for another generation.");
+                        redrawnProjections.Add((slot, (LayerBase<T>)redrawnProjection));
                     }
+
+                    foreach (var (slot, redrawnAdapter) in redrawnProjections) slot.Replace(redrawnAdapter);
                 }
             }
         });

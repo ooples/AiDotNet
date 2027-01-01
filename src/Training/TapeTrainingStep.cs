@@ -177,16 +177,22 @@ public static class TapeTrainingStep<T>
         // 2. Collect all trainable parameters (deduplicated by reference identity in O(P))
         var paramSet = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         var allParams = new List<Tensor<T>>();
-        foreach (var layer in layers)
+        void CollectUpdated()
         {
-            foreach (var p in layer.GetTrainableParameters())
+            foreach (var layer in layers)
             {
-                if (p is not null && paramSet.Add(p))
+                if (IsFrozen(layer)) continue;
+                foreach (var p in layer.GetTrainableParameters())
                 {
-                    allParams.Add(p);
+                    if (p is not null && paramSet.Add(p))
+                    {
+                        allParams.Add(p);
+                    }
                 }
             }
         }
+
+        CollectUpdated();
         var paramArray = allParams.ToArray();
 
         // 3. Forward pass + loss computation + backward + update under deterministic TensorScope
@@ -214,7 +220,7 @@ public static class TapeTrainingStep<T>
                             if (p is not null)
                             {
                                 TensorScope.Detach(p);
-                                if (p.Length > 0 && !paramSet.Contains(p))
+                                if (p.Length > 0 && !IsFrozen(layer) && !paramSet.Contains(p))
                                 {
                                     needsRecollect = true;
                                 }
@@ -227,16 +233,7 @@ public static class TapeTrainingStep<T>
                 {
                     allParams.Clear();
                     paramSet.Clear();
-                    foreach (var layer in layers)
-                    {
-                        foreach (var p in layer.GetTrainableParameters())
-                        {
-                            if (p is not null && paramSet.Add(p))
-                            {
-                                allParams.Add(p);
-                            }
-                        }
-                    }
+                    CollectUpdated();
                     paramArray = allParams.ToArray();
                 }
 
@@ -456,9 +453,9 @@ public static class TapeTrainingStep<T>
     {
         var all = CollectTrainableLayers(layers, structureVersion);
         return Array.Exists(all, IsFrozen) ? Array.FindAll(all, layer => !IsFrozen(layer)) : all;
-
-        static bool IsFrozen(ITrainableLayer<T> layer) => layer is NeuralNetworks.Layers.LayerBase<T> { OwnParametersFrozen: true };
     }
+
+    private static bool IsFrozen(ITrainableLayer<T> layer) => layer is NeuralNetworks.Layers.LayerBase<T> { OwnParametersFrozen: true };
 
     private static void CollectTrainableRecursive(
         IEnumerable<ILayer<T>> layers,

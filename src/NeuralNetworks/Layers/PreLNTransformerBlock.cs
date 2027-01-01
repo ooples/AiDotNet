@@ -432,18 +432,14 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
         // constructor and cloning it threw — leaving the paged incremental-serving clone of a decoder inert.
         WriteNestedLayerMetadata(metadata, "Attn.", _attention);
 
-        if (_norm1.OwnParametersFrozen && _norm2.OwnParametersFrozen) metadata[NormsFrozenMetadataKey] = bool.TrueString;
         foreach (FeedForwardProjection projection in AllProjections)
         {
             if (Installed(projection) is not { } layer) continue;
             // The constructor rebuilds a plain FFN; only a replaced projection has to describe itself.
             if (!IsBuiltIn(projection, layer)) WriteNestedLayerMetadata(metadata, ProjectionMetadataPrefix(projection), layer);
-            else if (layer.OwnParametersFrozen) metadata[ProjectionMetadataPrefix(projection) + FrozenMetadataKey] = bool.TrueString;
         }
         return metadata;
     }
-
-    internal const string NormsFrozenMetadataKey = "NormsFrozen";
 
     internal static readonly FeedForwardProjection[] AllProjections =
         { FeedForwardProjection.Gate, FeedForwardProjection.Up, FeedForwardProjection.Down };
@@ -510,19 +506,12 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract, IL
         RegisterInOrder();
     }
 
-    /// <summary>Puts back what <see cref="GetMetadata"/> says about the norms and the feed-forward projections.</summary>
-    internal void RestoreFeedForward(Func<string, LayerBase<T>?> savedLayer, Func<string, bool> savedFlag)
+    /// <summary>Puts back the replaced feed-forward projections <see cref="GetMetadata"/> describes.</summary>
+    internal void RestoreFeedForward(Func<string, LayerBase<T>?> savedLayer)
     {
-        bool normsFrozen = savedFlag(NormsFrozenMetadataKey);
-        _norm1.SetOwnParametersFrozen(normsFrozen);
-        _norm2.SetOwnParametersFrozen(normsFrozen);
         foreach (FeedForwardProjection projection in AllProjections)
-        {
-            if (Installed(projection) is not { } builtIn) continue;
-            string prefix = ProjectionMetadataPrefix(projection);
-            if (savedLayer(prefix) is { } saved) ReplaceProjection(projection, saved);
-            else builtIn.SetOwnParametersFrozen(savedFlag(prefix + FrozenMetadataKey));
-        }
+            if (Installed(projection) is not null && savedLayer(ProjectionMetadataPrefix(projection)) is { } saved)
+                ReplaceProjection(projection, saved);
     }
 
     private static DenseLayer<T> CopyOf(DenseLayer<T> source, IActivationFunction<T> activation)

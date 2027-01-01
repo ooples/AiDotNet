@@ -333,7 +333,7 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
 
         if (_targetModules is not null)
         {
-            if (FreezeBaseLayer) (layer as LayerBase<T>)?.SetAllParametersFrozen(true);
+            if (FreezeBaseLayer && layer is LayerBase<T> untargeted) LoRAAdapterSlots.FreezeAllButAdapters(untargeted);
             return layer;
         }
 
@@ -437,8 +437,7 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// </summary>
     private void AdaptProjections(LayerBase<T> layer)
     {
-        // Before the adapters go in, so their own factors stay trainable.
-        if (FreezeBaseLayer && !LoRAAdapterSlots.HasAdapters(layer)) layer.SetAllParametersFrozen(true);
+        if (FreezeBaseLayer) LoRAAdapterSlots.FreezeAllButAdapters(layer);
 
         foreach (var slot in LoRAAdapterSlots.In(layer))
         {

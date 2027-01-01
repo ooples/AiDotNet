@@ -5014,8 +5014,7 @@ public static class DeserializationHelper
 
             case NeuralNetworks.Layers.PreLNTransformerBlock<T> block:
                 block.RestoreFeedForward(
-                    prefix => additionalParams.ContainsKey(prefix + "LayerType") ? CreateNestedLayer<T>(additionalParams, prefix, [], []) : null,
-                    key => ReadBooleanOption(additionalParams, key, legacyDefault: false));
+                    prefix => additionalParams.ContainsKey(prefix + "LayerType") ? CreateNestedLayer<T>(additionalParams, prefix, [], []) : null);
                 break;
 
             case LoRA.Adapters.VeRAAdapter<T> vera when additionalParams.ContainsKey("ProjectionSeed"):
@@ -5030,9 +5029,16 @@ public static class DeserializationHelper
         }
 
         if (ReadBooleanOption(additionalParams, LayerBase<T>.FrozenMetadataKey, legacyDefault: false)) restored.SetOwnParametersFrozen(true);
+        if (additionalParams.TryGetValue(LayerBase<T>.FrozenInsideMetadataKey, out var frozenInside))
+        {
+            var paths = frozenInside?.ToString()?.Split(',') ?? [];
+            if (paths.Length == 0 || paths.Any(path => path.Split('.').Any(part => part.Length == 0 || !part.All(char.IsDigit))))
+                throw Unreadable(LayerBase<T>.FrozenInsideMetadataKey);
+            restored.RestoreFrozenInside(paths);
+        }
 
         // Other state in its place would load without an error and answer differently.
-        static InvalidOperationException Unreadable(string key) => new($"The saved adapter's '{key}' is missing or unreadable.");
+        static InvalidOperationException Unreadable(string key) => new($"The saved layer's '{key}' is missing or unreadable.");
     }
 
     /// <summary>

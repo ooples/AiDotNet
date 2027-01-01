@@ -400,6 +400,119 @@ public class DecoderBlockLoRATests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task ASecondConfiguration_FreezesTheBlockTheFirstLeftTrainable()
+    {
+        await Task.Yield();
+        var block = (LayerBase<double>)Decoder().Layers[1];
+        new DefaultLoRAConfiguration<double>(Rank, 4, freezeBaseLayer: false) { TargetModules = new[] { "q_proj" } }.ApplyLoRA(block);
+        Assert.True(TapeTrainingStep<double>.CollectParameters([block], -1).Count > 4);
+        new DefaultLoRAConfiguration<double>(Rank, 4) { TargetModules = new[] { "v_proj" } }.ApplyLoRA(block);
+
+        var updated = TapeTrainingStep<double>.CollectParameters([block], -1);
+        var factors = LoRAAdapterSlots.In<double>(block).Select(slot => slot.Get()).OfType<LoRAAdapterBase<double>>()
+            .SelectMany(adapter => adapter.LoRALayer.GetTrainableParameters()).ToList();
+        Assert.Equal(4, factors.Count);
+        Assert.Equal(4, updated.Count);
+        Assert.All(factors, factor => Assert.Contains(updated, parameter => ReferenceEquals(parameter, factor)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AFrozenBlockWithoutAdapters_IsStillFrozenAfterSaveAndClone()
+    {
+        await Task.Yield();
+        NeuralNetwork<double> Model()
+        {
+            var layers = new List<ILayer<double>>
+            {
+                new DenseLayer<double>(Hidden, activationFunction: new IdentityActivation<double>()),
+                new TransformerEncoderBlock<double>(Hidden, Heads, Ffn),
+                new DenseLayer<double>(3, activationFunction: new IdentityActivation<double>()),
+            };
+            var built = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: 5, outputSize: 3, layers: layers));
+            built.Predict(new Tensor<double>([1, Steps, 5]));
+            return built;
+        }
+
+        var network = Model();
+        int all = TapeTrainingStep<double>.CollectParameters(network.Layers, -1).Count;
+        new DefaultLoRAConfiguration<double>(Rank, 4) { TargetModules = new[] { "q_proj" } }.ApplyLoRA(network.Layers[1]);
+        int updated = TapeTrainingStep<double>.CollectParameters(network.Layers, -1).Count;
+        Assert.Equal(4, updated);
+        Assert.True(all > updated);
+
+        var loaded = Model();
+        loaded.Deserialize(network.Serialize());
+        foreach (var copy in new[] { loaded, (NeuralNetwork<double>)network.Clone() })
+        {
+            copy.Predict(new Tensor<double>([1, Steps, 5]));
+            Assert.Equal(updated, TapeTrainingStep<double>.CollectParameters(copy.Layers, -1).Count);
+        }
+
+        var unfitted = ((LayerBase<double>)network.Layers[1]).Clone(AiDotNet.Models.CloneOptions.Architecture);
+        Assert.Empty(TapeTrainingStep<double>.CollectParameters([(ILayer<double>)unfitted], -1));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALayerFrozenBetweenSteps_StopsMoving(bool compiled)
+    {
+        await Task.Yield();
+        var first = new DenseLayer<double>(6, activationFunction: new IdentityActivation<double>());
+        var second = new DenseLayer<double>(2, activationFunction: new IdentityActivation<double>());
+        var x = new Tensor<double>([4, 5], new Vector<double>(Enumerable.Range(0, 20).Select(i => Math.Sin(i + 1)).ToArray()));
+        var y = new Tensor<double>([4, 2], new Vector<double>(Enumerable.Range(0, 8).Select(i => Math.Cos(i)).ToArray()));
+        Tensor<double> Forward(Tensor<double> input) => second.Forward(first.Forward(input));
+        Forward(x);
+        ITrainableLayer<double>[] layers = [first, second];
+        var loss = new MeanSquaredErrorLoss<double>();
+        void Step()
+        {
+            if (compiled) CompiledTapeTrainingStep<double>.Step(layers, x, y, 0.05, Forward, loss.ComputeTapeLoss, this);
+            else TapeTrainingStep<double>.Step(layers, x, y, 0.05, Forward, loss.ComputeTapeLoss);
+        }
+
+        var start = first.GetParameters().ToArray();
+        Step();
+        Step();
+        var (firstBefore, secondBefore) = (first.GetParameters().ToArray(), second.GetParameters().ToArray());
+        Assert.True(Largest(start, firstBefore) > 1e-6);
+        first.SetAllParametersFrozen(true);
+        Step();
+        Step();
+        Assert.Equal(firstBefore, first.GetParameters().ToArray());
+        Assert.True(Largest(secondBefore, second.GetParameters().ToArray()) > 1e-6);
+        first.SetAllParametersFrozen(false);
+        Step();
+        Assert.True(Largest(firstBefore, first.GetParameters().ToArray()) > 1e-6);
+    }
+
+    // Adapts a block as a whole and leaves a layer on its own alone.
+    private sealed class BlocksOnly : ILoRAConfiguration<double>
+    {
+        private readonly DefaultLoRAConfiguration<double> _inner = AllProjections(LoRAAdapterKind.AdaLoRA);
+        public int Rank => _inner.Rank;
+        public double Alpha => _inner.Alpha;
+        public bool FreezeBaseLayer => true;
+        public ILayer<double> ApplyLoRA(ILayer<double> layer) => layer is PreLNTransformerBlock<double> ? _inner.ApplyLoRA(layer) : layer;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AnotherGeneration_RefusesAConfigurationThatCannotDrawAProjectionAgain()
+    {
+        await Task.Yield();
+        var network = Decoder();
+        var configuration = new BlocksOnly();
+        for (int i = 0; i < network.Layers.Count; i++) network.Layers[i] = configuration.ApplyLoRA(network.Layers[i]);
+        var before = Adapters(network);
+        Assert.Equal(14, before.Count);
+        var start = network.CaptureWeights();
+        Assert.Throws<NotSupportedException>(() => network.ReinitializeAdapters(configuration, start, generation: 1));
+        Assert.Equal(before, Adapters(network));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task ABlockWithoutAdapters_HasTheParametersItAlwaysHad()
     {
         await Task.Yield();

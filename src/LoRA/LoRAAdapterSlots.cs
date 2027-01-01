@@ -56,6 +56,20 @@ internal static class LoRAAdapterSlots
         }
     }
 
+    /// <summary>Freezes the weights of <paramref name="layer"/> and everything inside it, except what its adapters learn.</summary>
+    internal static void FreezeAllButAdapters<T>(LayerBase<T> layer)
+    {
+        if (layer is ILoRAAdapter<T> adapter)
+        {
+            (adapter.BaseLayer as LayerBase<T>)?.SetAllParametersFrozen(true);
+            return;
+        }
+
+        layer.SetOwnParametersFrozen(true);
+        foreach (var child in layer.GetSubLayers())
+            if (child is LayerBase<T> inside) FreezeAllButAdapters(inside);
+    }
+
     /// <summary>True when <paramref name="layer"/> has an adapter on one of its projections.</summary>
     internal static bool HasAdapters<T>(ILayer<T> layer) => layer switch
     {

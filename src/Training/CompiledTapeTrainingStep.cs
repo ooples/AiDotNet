@@ -1402,6 +1402,15 @@ public static partial class CompiledTapeTrainingStep<T>
             // the caller's.
             InvalidateIfLayerSetChanged(layers);   // caches cleared; cache field rebound below
             InvalidateIfSelectionChanged(null);
+            // Freezing a layer leaves the layer set alone and changes what the plan may update. Another model moves the epoch
+            // too, so only other weights drop the plan.
+            if (_cachedParameters is { } planned
+                && CurrentState.cachedParameterSurfaceEpoch != AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch)
+            {
+                if (planned.SequenceEqual(CollectDeduplicatedParameters(layers), TensorReferenceComparer<Tensor<T>>.Instance)) RememberLayerSet(layers);
+                else Invalidate();
+            }
+
             var cache = _cache ??= new CompiledModelCache<T>();
 
             // Force layer initialization before collecting parameters.
