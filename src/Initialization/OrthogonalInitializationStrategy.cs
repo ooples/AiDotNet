@@ -92,21 +92,33 @@ public class OrthogonalInitializationStrategy<T> : InitializationStrategyBase<T>
 
             var span = weights.AsWritableSpan();
             int len = Math.Min(span.Length, total);
-            // Transpose from column-major flat[c * rows + r] back to row-major [rows, cols] before bulk conversion.
-            double[] rowMajor = pool.Rent(total);
-            try
+            // flat stores `cols` orthonormal vectors of length `rows` at flat[c * rows + r].
+            // Wide 2D weight tensors [rows < cols] already want those `cols` vectors as their rows
+            // (no transpose); tall/square tensors [rows >= cols] want them as their columns (transpose).
+            bool transposeToRowMajor = weights.Rank == 2
+                ? weights.Shape[0] >= weights.Shape[1]
+                : inputSize >= outputSize;
+            if (transposeToRowMajor)
             {
-                for (int r = 0; r < rows; r++)
+                double[] rowMajor = pool.Rent(total);
+                try
                 {
-                    int rowOffset = r * cols;
-                    for (int c = 0; c < cols; c++)
-                        rowMajor[rowOffset + c] = flat[c * rows + r];
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOffset = r * cols;
+                        for (int c = 0; c < cols; c++)
+                            rowMajor[rowOffset + c] = flat[c * rows + r];
+                    }
+                    ConversionsHelper.FromDoubles<T>(rowMajor.AsSpan(0, len), span.Slice(0, len));
                 }
-                ConversionsHelper.FromDoubles<T>(rowMajor.AsSpan(0, len), span.Slice(0, len));
+                finally
+                {
+                    pool.Return(rowMajor);
+                }
             }
-            finally
+            else
             {
-                pool.Return(rowMajor);
+                ConversionsHelper.FromDoubles<T>(flat.AsSpan(0, len), span.Slice(0, len));
             }
             // Zero any remaining elements
             span.Slice(len).Fill(NumOps.Zero);
