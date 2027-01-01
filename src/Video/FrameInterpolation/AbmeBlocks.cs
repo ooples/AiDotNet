@@ -112,86 +112,22 @@ internal static class AbmeOps
 
     /// <summary>
     /// The warp's validity mask: grid_sample of ones (zero padding, align_corners=True) at the flowed positions, 1 where
-    /// it reaches 0.999 and 0 elsewhere. Every entry is overwritten by a constant, so no gradient passes through it.
+    /// it reaches 0.999 and 0 elsewhere. It is a comparison, so no gradient passes through it; it is built from engine
+    /// operations so a compiled plan recomputes it from each new flow.
     /// </summary>
-    internal static Tensor<T> ValidMask<T>(Tensor<T> flow)
+    internal static Tensor<T> ValidMask<T>(IEngine engine, Tensor<T> flow)
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = flow.Shape[0], h = flow.Shape[2], w = flow.Shape[3];
-        var flowSpan = flow.Contiguous().Data.Span;               // [n, 2, h, w]
-        var mask = new T[n * h * w];
-        T one = ops.One, zero = ops.Zero;
-        if (typeof(T) == typeof(float))
-        {
-            ref float fRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(flowSpan));
-            for (int b = 0; b < n; b++)
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < w; x++)
-                    {
-                        double px = w > 1 ? x + System.Runtime.CompilerServices.Unsafe.Add(ref fRef, ((b * 2) * h + y) * w + x) : 0.0;
-                        double py = h > 1 ? y + System.Runtime.CompilerServices.Unsafe.Add(ref fRef, ((b * 2 + 1) * h + y) * w + x) : 0.0;
-                        int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
-                        double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
-                        double total = 0;
-                        for (int dy = 0; dy <= 1; dy++)
-                            for (int dx = 0; dx <= 1; dx++)
-                            {
-                                int xi = x0 + dx, yi = y0 + dy;
-                                if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
-                                total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
-                            }
-                        mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
-                    }
-        }
-        else if (typeof(T) == typeof(double))
-        {
-            ref double dRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(flowSpan));
-            for (int b = 0; b < n; b++)
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < w; x++)
-                    {
-                        double px = w > 1 ? x + System.Runtime.CompilerServices.Unsafe.Add(ref dRef, ((b * 2) * h + y) * w + x) : 0.0;
-                        double py = h > 1 ? y + System.Runtime.CompilerServices.Unsafe.Add(ref dRef, ((b * 2 + 1) * h + y) * w + x) : 0.0;
-                        int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
-                        double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
-                        double total = 0;
-                        for (int dy = 0; dy <= 1; dy++)
-                            for (int dx = 0; dx <= 1; dx++)
-                            {
-                                int xi = x0 + dx, yi = y0 + dy;
-                                if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
-                                total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
-                            }
-                        mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
-                    }
-        }
-        else
-        {
-            var flowValues = ConversionsHelper.ToDoubles<T>(flowSpan);
-            for (int b = 0; b < n; b++)
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < w; x++)
-                    {
-                        double px = w > 1 ? x + flowValues[((b * 2) * h + y) * w + x] : 0.0;
-                        double py = h > 1 ? y + flowValues[((b * 2 + 1) * h + y) * w + x] : 0.0;
-                        int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
-                        double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
-                        double total = 0;
-                        for (int dy = 0; dy <= 1; dy++)
-                            for (int dx = 0; dx <= 1; dx++)
-                            {
-                                int xi = x0 + dx, yi = y0 + dy;
-                                if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
-                                total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
-                            }
-                        mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
-                    }
-        }
-        return new Tensor<T>(mask, new[] { n, 1, h, w });
+        var ones = engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, 1, 1, 1 }, new Vector<T>(new[] { ops.One })), new[] { n, 1, h, w });
+        var reached = BasicVsrBlocks.FlowWarp(engine, ones, engine.StopGradient(flow), GridSamplePadding.Zeros);
+        var threshold = engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, 1, 1, 1 }, new Vector<T>(new[] { ops.FromDouble(0.999) })),
+            new[] { n, 1, h, w });
+        return engine.StopGradient(engine.TensorGreaterEqual(reached, threshold));
     }
 
     private static Tensor<T> Masked<T>(IEngine engine, Tensor<T> warped, Tensor<T> flow)
-        => engine.TensorMultiply(warped, engine.TensorBroadcastTo(ValidMask(flow), warped.Shape.ToArray()));
+        => engine.TensorMultiply(warped, engine.TensorBroadcastTo(ValidMask(engine, flow), warped.Shape.ToArray()));
 
     /// <summary>utils.warp: bilinear backward warp (zero padding, align_corners=True) times the validity mask.</summary>
     internal static Tensor<T> Warp<T>(IEngine engine, Tensor<T> x, Tensor<T> flow)
@@ -200,7 +136,7 @@ internal static class AbmeOps
     /// <summary>utils.warp with its mask: the warped tensor and the [N, 1, H, W] mask.</summary>
     internal static (Tensor<T> Warped, Tensor<T> Mask) WarpWithMask<T>(IEngine engine, Tensor<T> x, Tensor<T> flow)
     {
-        var mask = ValidMask(flow);
+        var mask = ValidMask(engine, flow);
         var warped = engine.TensorMultiply(BasicVsrBlocks.FlowWarp(engine, x, flow, GridSamplePadding.Zeros),
             engine.TensorBroadcastTo(mask, x.Shape.ToArray()));
         return (warped, mask);
