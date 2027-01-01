@@ -255,8 +255,8 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
 
         // Use vec-trick to avoid materializing full Kronecker product
         // For (B ⊗ A) vec(X) = vec(A * X * B^T)
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
+        int inputSize = input.Shape[input.Shape.Length - 1];
+        int batchSize = input.Length / inputSize; // every row of a batch, and every step of a sequence
 
         // Dimensions: A is [p, q], B is [m, n]
         // Kronecker product (B ⊗ A) would be [(m*p), (n*q)]
@@ -278,7 +278,7 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
         // X = reshape(x, [q, n]) and y = vec_rowmajor(Y) ([p, m]). Batched:
         //   X * B^T over all samples -> [batch, q, m] -> [q, batch * m]; A * that -> [p, batch, m].
         Tensor<T> xb = Engine.TensorMatMul(
-            Engine.Reshape(input, [batchSize * q, n]), Engine.TensorTranspose(_matrixB));
+            Engine.Reshape(AdapterInput(input), [batchSize * q, n]), Engine.TensorTranspose(_matrixB));
         Tensor<T> xbByQ = Engine.Reshape(
             Engine.TensorPermute(Engine.Reshape(xb, [batchSize, q, m]), [1, 0, 2]), [q, batchSize * m]);
         Tensor<T> y = Engine.TensorMatMul(_matrixA, xbByQ);

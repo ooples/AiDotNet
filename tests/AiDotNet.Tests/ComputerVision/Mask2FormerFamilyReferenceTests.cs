@@ -214,6 +214,24 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(saved.Predict(image).ToArray(), destination.Predict(image).ToArray());
     }
 
+    /// <summary>The attention masks and reference points kept between predictions must still hold their values the next time.</summary>
+    [Fact]
+    public void Mask2Former_PredictingAgain_GivesTheSameAnswer()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            Seed = 7,
+        });
+        var x = Image(3);
+        var first = model.Predict(x).ToArray();
+        Assert.Equal(first, model.Predict(x).ToArray());
+        Assert.Equal(first, model.Predict(x).ToArray());
+    }
+
     [Fact]
     public void Mask2Former_DeclaredObjective_IsTheSetPredictionLossTrainDescends()
     {

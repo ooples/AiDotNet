@@ -206,9 +206,11 @@ public enum TextRecognitionModel
 /// Base class for OCR models.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.IRecognitionTrainingModel<T>
+public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.IRecognitionTrainingModel<T>
 {
     // Engine and NumOps inherited from ModelBase
+    // The result facade rebuilds the model from its constructor's arguments before it reads the saved weights.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly OCROptions<T> Options;
 
     /// <summary>
@@ -320,12 +322,7 @@ public abstract class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.I
     private Tensor<T> PreprocessCropCore(Tensor<T> crop)
     {
         int targetH = Options.RecognitionHeight;
-        int srcH = crop.Shape[2];
-        int srcW = crop.Shape[3];
-
-        // Maintain aspect ratio
-        int targetW = (int)Math.Round((double)srcW / srcH * targetH);
-        targetW = Math.Max(1, Math.Min(targetW, Options.MaxRecognitionWidth));
+        int targetW = RecognitionWidth(crop.Shape[2], crop.Shape[3]);
 
         // Resize
         var resized = ResizeBilinear(crop, targetH, targetW);
@@ -343,6 +340,10 @@ public abstract class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.I
         int minWidth = Math.Min(targetH, Options.MaxRecognitionWidth);
         return targetW >= minWidth ? resized : PadWidthReplicate(resized, minWidth);
     }
+
+    /// <summary>The width of a crop at the recognition height, with its aspect ratio kept up to the longest line.</summary>
+    private int RecognitionWidth(int height, int width)
+        => Math.Max(1, Math.Min((int)Math.Round((double)width / height * Options.RecognitionHeight), Options.MaxRecognitionWidth));
 
     /// <summary>Pads <c>[N, C, H, W]</c> on the right to <paramref name="width"/> by repeating the last column.</summary>
     internal static Tensor<T> PadWidthReplicate(Tensor<T> input, int width)

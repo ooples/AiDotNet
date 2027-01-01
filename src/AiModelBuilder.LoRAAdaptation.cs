@@ -372,45 +372,78 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        // Before anything is frozen or wrapped, so that a refused configuration leaves the model as it was.
+        if (loraTargetProbe?.TargetModules is { } targetModules
+            && !neuralNetForLoRA.Layers.Any(layer => LoRA.LoRAAdapterSlots.In(layer).Any(slot => targetModules.Contains(slot.Module))
+                && (layer is not NeuralNetworks.Layers.LayerBase<T> known || TryDeclareShapeSafely(known))))
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ConfigureLoRA)} found none of the target modules ({string.Join(", ", targetModules)}) in " +
+                $"{neuralNetForLoRA.GetType().Name}, so nothing would be trained.");
+        }
+
+        if (loraTargetProbe is not null)
+            foreach (var layer in neuralNetForLoRA.Layers) loraTargetProbe.RequireSameDropout(layer);
+
         int adaptedCount = 0;
         int skippedLazyCount = 0;
-        neuralNetForLoRA.WithAdapterSeeds(generation: 0, () =>
+        // A configuration refused after it froze or adapted some layers leaves the model as the caller passed it in.
+        var layersBefore = neuralNetForLoRA.Layers.ToList();
+        var stateBefore = new LoRA.LoRAAdapterSlots.Snapshot<T>(layersBefore);
+        try
         {
-            for (int i = 0; i < neuralNetForLoRA.Layers.Count; i++)
+            neuralNetForLoRA.WithAdapterSeeds(generation: 0, () =>
             {
-                var originalLayer = neuralNetForLoRA.Layers[i];
-
-                // AiDotNet#1370: gate on TryDeclareShape() rather than IsShapeResolved.
-                // Layers like MHA that allocate weights from ctor-known dims return true
-                // from TryDeclareShape even when InputShape still has a -1 seq placeholder
-                // — LoRA wraps weight matrices, the seq placeholder doesn't matter.
-                //
-                // PR #1388 follow-up review C9PtZ: only probe TryDeclareShape on
-                // layers that ApplyLoRA would actually wrap. A non-target lazy
-                // layer (e.g. a lazy ActivationLayer or DropoutLayer) would get
-                // its TryDeclareShape called, potentially allocating weights or
-                // emitting a Trace warning, only for ApplyLoRA below to return
-                // it unchanged. Gate on the same IsLoRATarget predicate the
-                // pre-scan loop uses so the side effects of TryDeclareShape
-                // only run for actual adaptation candidates.
-                if (originalLayer is NeuralNetworks.Layers.LayerBase<T> lazyCheck
-                    && (loraTargetProbe is null || loraTargetProbe.IsLoRATarget(lazyCheck))
-                    && !TryDeclareShapeSafely(lazyCheck))
+                for (int i = 0; i < neuralNetForLoRA.Layers.Count; i++)
                 {
-                    skippedLazyCount++;
-                    continue;
-                }
+                    var originalLayer = neuralNetForLoRA.Layers[i];
 
-                var adaptedLayer = _loraConfiguration.ApplyLoRA(originalLayer);
+                    // AiDotNet#1370: gate on TryDeclareShape() rather than IsShapeResolved.
+                    // Layers like MHA that allocate weights from ctor-known dims return true
+                    // from TryDeclareShape even when InputShape still has a -1 seq placeholder
+                    // — LoRA wraps weight matrices, the seq placeholder doesn't matter.
+                    //
+                    // PR #1388 follow-up review C9PtZ: only probe TryDeclareShape on
+                    // layers that ApplyLoRA would actually wrap. A non-target lazy
+                    // layer (e.g. a lazy ActivationLayer or DropoutLayer) would get
+                    // its TryDeclareShape called, potentially allocating weights or
+                    // emitting a Trace warning, only for ApplyLoRA below to return
+                    // it unchanged. Gate on the same IsLoRATarget predicate the
+                    // pre-scan loop uses so the side effects of TryDeclareShape
+                    // only run for actual adaptation candidates.
+                    if (originalLayer is NeuralNetworks.Layers.LayerBase<T> lazyCheck
+                        && (loraTargetProbe is null || loraTargetProbe.IsLoRATarget(lazyCheck))
+                        && !TryDeclareShapeSafely(lazyCheck))
+                    {
+                        skippedLazyCount++;
+                        continue;
+                    }
 
-                // If the layer was adapted (wrapped with LoRA), update the list
-                if (!ReferenceEquals(originalLayer, adaptedLayer))
-                {
-                    neuralNetForLoRA.Layers[i] = adaptedLayer;
-                    adaptedCount++;
+                    var adaptedLayer = _loraConfiguration.ApplyLoRA(originalLayer);
+
+                    // If the layer was adapted (wrapped with LoRA), update the list
+                    if (!ReferenceEquals(originalLayer, adaptedLayer))
+                    {
+                        neuralNetForLoRA.Layers[i] = adaptedLayer;
+                        adaptedCount++;
+                    }
+                    else if (LoRA.LoRAAdapterSlots.In(adaptedLayer).Any(slot => slot.Get() is ILoRAAdapter<T>
+                        && (loraTargetProbe?.TargetModules is not { } wanted || wanted.Contains(slot.Module))))
+                    {
+                        // A decoder block is adapted in place, one projection at a time. An adapter from an earlier
+                        // configuration counts only where this one asks for it.
+                        adaptedCount++;
+                    }
                 }
-            }
-        });
+            });
+        }
+        catch
+        {
+            for (int i = 0; i < layersBefore.Count && i < neuralNetForLoRA.Layers.Count; i++)
+                neuralNetForLoRA.Layers[i] = layersBefore[i];
+            stateBefore.Restore();
+            throw;
+        }
 
         if (skippedLazyCount > 0)
         {

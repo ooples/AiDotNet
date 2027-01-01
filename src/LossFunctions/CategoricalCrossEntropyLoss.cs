@@ -191,7 +191,7 @@ public class CategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
         if (perSample.Shape.Length == 0)
             return Engine.TensorNegate(perSample);
 
-        var batchAxes = Enumerable.Range(0, perSample.Shape.Length).ToArray();
+        var batchAxes = GetAllAxes(perSample.Shape.Length);
         var mean = Engine.ReduceMean(perSample, batchAxes, keepDims: false);
         return Engine.TensorNegate(mean);
     }

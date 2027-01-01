@@ -47,6 +47,8 @@ internal static class FoldPartition
             testFold[i] = -1;
         }
 
+        var foldCounts = new int[numberOfFolds];
+        int totalAssigned = 0;
         int offset = 0;
         foreach (var members in classMembers)
         {
@@ -58,6 +60,8 @@ internal static class FoldPartition
                 int allocated = firstInFold >= members.Count
                     ? 0
                     : (members.Count - 1 - firstInFold) / numberOfFolds + 1;
+                foldCounts[fold] += allocated;
+                totalAssigned += allocated;
                 for (int j = 0; j < allocated; j++)
                 {
                     testFold[members[position++]] = fold;
@@ -69,21 +73,25 @@ internal static class FoldPartition
 
         for (int fold = 0; fold < numberOfFolds; fold++)
         {
-            var test = new List<int>();
-            var train = new List<int>();
+            int testCount = foldCounts[fold];
+            var test = new int[testCount];
+            var train = new int[totalAssigned - testCount];
+            int testPos = 0;
+            int trainPos = 0;
             for (int i = 0; i < totalRows; i++)
             {
-                if (testFold[i] == fold)
+                int assigned = testFold[i];
+                if (assigned == fold)
                 {
-                    test.Add(i);
+                    test[testPos++] = i;
                 }
-                else if (testFold[i] >= 0)
+                else if (assigned >= 0)
                 {
-                    train.Add(i);
+                    train[trainPos++] = i;
                 }
             }
 
-            yield return ([.. train], [.. test]);
+            yield return (train, test);
         }
     }
 

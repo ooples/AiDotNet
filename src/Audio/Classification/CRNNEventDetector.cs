@@ -383,15 +383,22 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     /// </summary>
     protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
     {
+        (input, target) = base.PrepareTrainingPair(input, target, draw);
         double smoothing = _options.LabelSmoothing;
         if (target is null || smoothing <= 0.0) return (input, target);
         return (input, Engine.TensorAddScalar(Engine.TensorMultiplyScalar(target, NumOps.FromDouble(1.0 - smoothing)),
             NumOps.FromDouble(smoothing / 2.0)));
     }
 
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => _useNativeMode && !_sequentialLayers ? _graphNumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _options.FftSize;
+
     /// <summary>
-    /// The frame-level logits of a log mel spectrogram: [frames, mels] gives [frames, classes] and
-    /// [batch, frames, mels] gives [batch, frames, classes].
+    /// The frame-level logits of a recording or log mel spectrogram: [samples] or [frames, mels] gives [frames, classes];
+    /// [batch, samples] or [batch, frames, mels] gives [batch, frames, classes].
     /// </summary>
     /// <remarks>
     /// Cakir et al. (2017, section 3): convolutional blocks whose max pooling acts on the frequency axis only, so
@@ -408,18 +415,14 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
             return chained;
         }
 
+        input = ToSpectrograms(input);
         int rank = input.Shape.Length;
-        if (rank is < 2 or > 4)
-            throw new ArgumentException($"CRNNEventDetector expects a [frames, mels] or [batch, frames, mels] log mel spectrogram; got rank {rank}.", nameof(input));
         var x = rank switch
         {
             2 => Engine.Reshape(input, new[] { 1, 1, input.Shape[0], input.Shape[1] }),
             3 => Engine.Reshape(input, new[] { input.Shape[0], 1, input.Shape[1], input.Shape[2] }),
             _ => input,
         };
-        if (x.Shape[3] != _graphNumMels)
-            throw new ArgumentException(
-                $"CRNNEventDetector was configured for {_graphNumMels} mel bins (NumMels) but received {x.Shape[3]}.", nameof(input));
 
         // The layout is checked when the layers are installed (IsCrnnLayout), so the walk goes by layer type.
         int cursor = 0, block = 0;

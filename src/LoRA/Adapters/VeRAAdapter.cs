@@ -50,29 +50,77 @@ namespace AiDotNet.LoRA.Adapters;
 public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
 {
     /// <summary>
-    /// Shared frozen random matrix A (inputSize × rank) used by all VeRA adapters.
+    /// Seed of the shared projections when <see cref="InitializeSharedMatrices"/> was not called (PEFT's
+    /// <c>projection_prng_key</c> default).
     /// </summary>
-    /// <remarks>
-    /// This matrix is initialized once globally and shared across all VeRA layers.
-    /// It is NEVER trained - it remains frozen at its random initialization values.
-    /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private static Matrix<T>? _sharedMatrixA;
+    private const int DefaultProjectionSeed = 0;
 
-    /// <summary>
-    /// Shared frozen random matrix B (rank × outputSize) used by all VeRA adapters.
-    /// </summary>
-    /// <remarks>
-    /// This matrix is initialized once globally and shared across all VeRA layers.
-    /// It is NEVER trained - it remains frozen at its random initialization values.
-    /// </remarks>
-    [AiDotNet.Attributes.TrainableParameter]
-    private static Matrix<T>? _sharedMatrixB;
-
-    /// <summary>
-    /// Lock object for thread-safe shared matrix initialization.
-    /// </summary>
     private static readonly object _initLock = new object();
+
+    private static int? _sharedSeed;
+
+    // The frozen random matrices in use, held weakly so they go away with the last adapter that reads them. Each matrix is
+    // drawn line by line along its layer-sized axis, so the matrix for a small layer is the start of the one for a large
+    // layer: layers of every size share one pair, as in PEFT, without the largest size being known in advance.
+    private static readonly Dictionary<(int Seed, int Rank, int Size, bool IsB), WeakReference<Tensor<T>>> _projections = new();
+
+    /// <summary>Seed this adapter's frozen matrices are drawn from. Saved with the adapter, unlike the matrices.</summary>
+    private int _projectionSeed;
+
+    [Scratch]
+    private Tensor<T>? _projectionA;
+
+    [Scratch]
+    private Tensor<T>? _projectionB;
+
+    /// <summary>Frozen random matrix A [inputSize, rank].</summary>
+    private Tensor<T> ProjectionA => _projectionA ??= SharedProjection(_projectionSeed, _scalingVectorB.Length, GetInputShape()[0], isB: false);
+
+    /// <summary>Frozen random matrix B [rank, outputSize].</summary>
+    private Tensor<T> ProjectionB => _projectionB ??= SharedProjection(_projectionSeed, _scalingVectorB.Length, _scalingVectorD.Length, isB: true);
+
+    private static Tensor<T> SharedProjection(int seed, int rank, int size, bool isB)
+    {
+        lock (_initLock)
+        {
+            var key = (seed, rank, size, isB);
+            if (_projections.TryGetValue(key, out var held) && held.TryGetTarget(out var existing)) return existing;
+
+            var rng = RandomHelper.CreateSeededRandom(isB ? unchecked(seed + 0x5bd1e995) : seed);
+            double stddev = Math.Sqrt(1.0 / rank);
+            var values = new double[size * rank];
+            for (int line = 0; line < size; line++)
+            {
+                for (int r = 0; r < rank; r++)
+                    values[isB ? r * size + line : line * rank + r] = rng.NextGaussian() * stddev;
+            }
+
+            var matrix = new Tensor<double>(isB ? [rank, size] : [size, rank], new Vector<double>(values)).Cast<T>();
+            // Drawn by the first forward, which may be inside a training step that frees what it created.
+            TensorScope.Detach(matrix);
+            _projections[key] = new WeakReference<Tensor<T>>(matrix);
+            return matrix;
+        }
+    }
+
+    /// <summary>The seed this adapter's frozen matrices come from.</summary>
+    internal int ProjectionSeed => _projectionSeed;
+
+    /// <summary>Redraws this adapter's frozen matrices from the seed it was saved with.</summary>
+    internal void UseProjectionSeed(int seed)
+    {
+        _projectionSeed = seed;
+        _projectionA = null;
+        _projectionB = null;
+    }
+
+    /// <inheritdoc/>
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        metadata["ProjectionSeed"] = _projectionSeed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return metadata;
+    }
 
     /// <summary>
     /// Initial value of the rank-sized scaling vector (the paper's and PEFT's d_initial).
@@ -121,18 +169,13 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
     /// <param name="alpha">The scaling factor (defaults to rank if negative).</param>
     /// <param name="freezeBaseLayer">Whether to freeze the base layer's parameters during training.</param>
     /// <exception cref="ArgumentNullException">Thrown when baseLayer is null.</exception>
-    /// <exception cref="ArgumentException">Thrown when rank is invalid or shared matrices are not initialized.</exception>
+    /// <exception cref="ArgumentException">Thrown when rank is invalid.</exception>
     /// <remarks>
     /// <para>
-    /// Before creating any VeRA adapters, you must call InitializeSharedMatrices() once to set up
-    /// the shared random matrices that all VeRA layers will use.
+    /// All VeRA adapters of one rank read the same frozen random matrices, whatever the size of their layers.
+    /// Call <see cref="InitializeSharedMatrices"/> first to draw them from a seed of your own.
     /// </para>
-    /// <para><b>For Beginners:</b> This creates a VeRA adapter for a layer. Unlike standard LoRA,
-    /// you must initialize the shared random matrices first by calling:
-    ///
-    /// VeRAAdapter&lt;T&gt;.InitializeSharedMatrices(inputSize, outputSize, rank);
-    ///
-    /// This needs to be done once before creating any VeRA adapters.
+    /// <para><b>For Beginners:</b> This creates a VeRA adapter for a layer.
     ///
     /// Parameters:
     /// - baseLayer: The layer you want to adapt
@@ -149,31 +192,9 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
             throw new ArgumentNullException(nameof(baseLayer));
         }
 
-        int inputSize = GetInputShape()[0];
-        int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-
-        // Ensure shared matrices are initialized
-        if (_sharedMatrixA == null || _sharedMatrixB == null)
-        {
-            throw new InvalidOperationException(
-                "Shared matrices must be initialized before creating VeRA adapters. " +
-                "Call VeRAAdapter<T>.InitializeSharedMatrices(inputSize, outputSize, rank) first.");
-        }
-
-        // Validate shared matrix dimensions match this layer
-        if (_sharedMatrixA.Rows != inputSize || _sharedMatrixA.Columns != rank)
-        {
-            throw new ArgumentException(
-                $"Shared matrix A dimensions ({_sharedMatrixA.Rows}×{_sharedMatrixA.Columns}) " +
-                $"do not match required dimensions ({inputSize}×{rank})", nameof(baseLayer));
-        }
-
-        if (_sharedMatrixB.Rows != rank || _sharedMatrixB.Columns != outputSize)
-        {
-            throw new ArgumentException(
-                $"Shared matrix B dimensions ({_sharedMatrixB.Rows}×{_sharedMatrixB.Columns}) " +
-                $"do not match required dimensions ({rank}×{outputSize})", nameof(baseLayer));
-        }
+        lock (_initLock) _projectionSeed = _sharedSeed ?? DefaultProjectionSeed;
+        // Only the two vectors are trained; the standard factors the base class made are not part of VeRA.
+        FreezeSubLayerParameters(_loraLayer);
 
         // Note: Scaling vectors are already initialized in CreateLoRALayer() which runs before this point.
         // This is necessary because the base constructor accesses ParameterCount which uses the scaling vectors.
@@ -189,12 +210,12 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     /// <remarks>
     /// <para>
-    /// This method must be called once before creating any VeRA adapters. It initializes the
-    /// shared matrices A and B with random values that are frozen (never trained).
+    /// Chooses the seed of the shared matrices A and B, which are frozen (never trained), for the adapters created
+    /// after this call. The sizes do not limit which layers can be adapted.
     /// </para>
     /// <para>
     /// The shared matrices are initialized with Gaussian random values similar to Kaiming initialization.
-    /// Once initialized, they remain frozen and are shared across all VeRA adapters with matching dimensions.
+    /// An adapter saves the seed, so a reloaded model draws the same matrices.
     /// </para>
     /// <para><b>For Beginners:</b> Call this once at the start before creating any VeRA layers:
     ///
@@ -210,33 +231,10 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     public static void InitializeSharedMatrices(int inputSize, int outputSize, int rank, int? seed = null)
     {
-        lock (_initLock)
-        {
-            Random rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
-            var ops = MathHelper.GetNumericOperations<T>();
-
-            // Initialize matrix A (inputSize × rank) with Gaussian random values
-            _sharedMatrixA = new Matrix<T>(inputSize, rank);
-            T stddevA = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < inputSize; i++)
-            {
-                for (int j = 0; j < rank; j++)
-                {
-                    _sharedMatrixA[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevA);
-                }
-            }
-
-            // Initialize matrix B (rank × outputSize) with Gaussian random values
-            _sharedMatrixB = new Matrix<T>(rank, outputSize);
-            T stddevB = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < rank; i++)
-            {
-                for (int j = 0; j < outputSize; j++)
-                {
-                    _sharedMatrixB[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevB);
-                }
-            }
-        }
+        if (inputSize <= 0) throw new ArgumentOutOfRangeException(nameof(inputSize));
+        if (outputSize <= 0) throw new ArgumentOutOfRangeException(nameof(outputSize));
+        if (rank <= 0) throw new ArgumentOutOfRangeException(nameof(rank));
+        lock (_initLock) _sharedSeed = seed ?? RandomHelper.CreateSecureRandom().Next();
     }
 
     /// <summary>
@@ -246,15 +244,15 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
     {
         lock (_initLock)
         {
-            _sharedMatrixA = null;
-            _sharedMatrixB = null;
+            _sharedSeed = null;
+            _projections.Clear();
         }
     }
 
     /// <summary>
     /// Gets whether the shared matrices have been initialized.
     /// </summary>
-    public static bool AreSharedMatricesInitialized => _sharedMatrixA != null && _sharedMatrixB != null;
+    public static bool AreSharedMatricesInitialized => _sharedSeed.HasValue;
 
     /// <summary>
     /// Creates a VeRA-specific layer (not used since VeRA doesn't use LoRALayer).
@@ -307,14 +305,14 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
         // VeRA forward: d * (B * A * input) * b * scaling
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
+        int inputSize = input.Shape[input.Shape.Length - 1];
+        int batchSize = input.Length / inputSize; // every row of a batch, and every step of a sequence
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
         // Compute: input * A (shared, frozen) → [batchSize, rank]
         Tensor<T> afterA = Engine.TensorMatMul(
-            Engine.Reshape(input, [batchSize, inputSize]),
-            Tensor<T>.FromMatrix(_sharedMatrixA ?? throw new InvalidOperationException("Shared matrix A not initialized.")));
+            Engine.Reshape(AdapterInput(input), [batchSize, inputSize]),
+            ProjectionA);
 
         // Apply scaling vector b element-wise: afterA * diag(b) → [batchSize, rank]
         Tensor<T> afterB = Engine.TensorMultiply(afterA, Engine.Reshape(_scalingVectorB, [1, _scalingVectorB.Length]));
@@ -322,7 +320,7 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
         // Compute: afterB * B (shared, frozen) → [batchSize, outputSize]
         Tensor<T> afterSharedB = Engine.TensorMatMul(
             afterB,
-            Tensor<T>.FromMatrix(_sharedMatrixB ?? throw new InvalidOperationException("Shared matrix B not initialized.")));
+            ProjectionB);
 
         // Apply scaling vector d element-wise: afterSharedB * diag(d) → [batchSize, outputSize]
         Tensor<T> afterD = Engine.TensorMultiply(afterSharedB, Engine.Reshape(_scalingVectorD, [1, outputSize]));
@@ -332,7 +330,7 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
         Tensor<T> veraOutput = Engine.TensorMultiplyScalar(afterD, scaling);
 
         // Sum base output and VeRA output
-        Tensor<T> result = Engine.TensorAdd(baseOutput, veraOutput);
+        Tensor<T> result = Engine.TensorAdd(baseOutput, Engine.Reshape(veraOutput, baseOutput._shape));
 
         return result;
     }
@@ -379,11 +377,6 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     public override ILayer<T> MergeToOriginalLayer()
     {
-        if (_sharedMatrixA == null || _sharedMatrixB == null)
-        {
-            throw new InvalidOperationException("Shared matrices are not initialized");
-        }
-
         // Support DenseLayer and FullyConnectedLayer
         DenseLayer<T>? denseBase = _baseLayer as DenseLayer<T>;
         FullyConnectedLayer<T>? fcBase = _baseLayer as FullyConnectedLayer<T>;
@@ -402,10 +395,10 @@ public partial class VeRAAdapter<T> : LoRAAdapterBase<T>
 
         // First apply b scaling to A: A_scaled = A * diag(b)
         Tensor<T> aScaled = Engine.TensorMultiply(
-            Tensor<T>.FromMatrix(_sharedMatrixA), Engine.Reshape(_scalingVectorB, [1, rank]));
+            ProjectionA, Engine.Reshape(_scalingVectorB, [1, rank]));
 
         // Multiply by B: intermediate = A_scaled * B
-        Tensor<T> intermediate = Engine.TensorMatMul(aScaled, Tensor<T>.FromMatrix(_sharedMatrixB));
+        Tensor<T> intermediate = Engine.TensorMatMul(aScaled, ProjectionB);
 
         // Apply d scaling: W_vera = intermediate * diag(d) * scaling ([inputSize, outputSize])
         Matrix<T> veraWeights = Engine.TensorMultiplyScalar(

@@ -395,6 +395,32 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
         _regularizationRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
         try
         {
+            if (input.Rank == 2 && input.Shape[0] > 1)
+            {
+                int batch = input.Shape[0];
+                var items = new Tensor<T>[batch];
+                int maxFrames = 0;
+                for (int b = 0; b < batch; b++)
+                {
+                    _regularizationRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
+                    var row = Engine.Reshape(Engine.TensorSlice(input, new[] { b, 0 }, new[] { 1, input.Shape[1] }), new[] { input.Shape[1] });
+                    var (f, _) = Decode(Encode(row), null);
+                    items[b] = Engine.TensorAdd(f, Require(_postnet).Forward(f));
+                    if (items[b].Shape[0] > maxFrames) maxFrames = items[b].Shape[0];
+                }
+                for (int b = 0; b < batch; b++)
+                {
+                    int cur = items[b].Shape[0];
+                    if (cur < maxFrames)
+                    {
+                        var pad = new Tensor<T>(new[] { maxFrames - cur, _options.MelChannels });
+                        items[b] = Engine.TensorConcatenate(new[] { items[b], pad }, 0);
+                    }
+                    items[b] = Engine.Reshape(items[b], new[] { 1, maxFrames, _options.MelChannels });
+                }
+                return Engine.TensorConcatenate(items, 0);
+            }
+
             var (frames, _) = Decode(Encode(input), null);
             var refined = Engine.TensorAdd(frames, Require(_postnet).Forward(frames));
             return Engine.Reshape(refined, new[] { 1, refined.Shape[0], _options.MelChannels });
@@ -411,6 +437,27 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
     /// 1 from the last frame's step on.
     /// </summary>
     private Tensor<T> Objective(Tensor<T> characters, Tensor<T> expected)
+    {
+        if (expected.Rank == 3 && expected.Shape[0] > 1)
+        {
+            int batch = expected.Shape[0];
+            Tensor<T>? sum = null;
+            for (int b = 0; b < batch; b++)
+            {
+                var rowChars = characters.Rank >= 2 && characters.Shape[0] == batch
+                    ? Engine.Reshape(Engine.TensorSlice(characters, new[] { b, 0 }, new[] { 1, characters.Shape[1] }), new[] { characters.Shape[1] })
+                    : characters;
+                var rowMel = Engine.Reshape(Engine.TensorSlice(expected, new[] { b, 0, 0 }, new[] { 1, expected.Shape[1], expected.Shape[2] }), new[] { expected.Shape[1], expected.Shape[2] });
+                var itemLoss = ObjectiveSingle(rowChars, rowMel);
+                sum = sum is null ? itemLoss : Engine.TensorAdd(sum, itemLoss);
+            }
+            return Engine.TensorMultiplyScalar(sum ?? throw new InvalidOperationException("Empty batch."), NumOps.FromDouble(1.0 / batch));
+        }
+
+        return ObjectiveSingle(characters, expected);
+    }
+
+    private Tensor<T> ObjectiveSingle(Tensor<T> characters, Tensor<T> expected)
     {
         var target = MelRows(expected);
         int frames = target.Shape[0], mel = _options.MelChannels;
@@ -447,6 +494,13 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
         {
             return false;
         }
+        if (expectedOutput.Rank == 3 && expectedOutput.Shape[0] > 1)
+        {
+            if (expectedOutput.Shape[1] == 0)
+                throw new ArgumentException("expectedOutput has no mel frames.", nameof(expectedOutput));
+            TrainWithCustomObjective(input, expectedOutput, Objective, _optimizer);
+            return true;
+        }
         var target = MelRows(expectedOutput);
         if (target.Shape[0] == 0)
             throw new ArgumentException("expectedOutput has no mel frames.", nameof(expectedOutput));
@@ -458,6 +512,8 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
     // The condition under which the rule above takes the step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
         => HasPaperLayers;
+
+    private protected override bool SplitsDeclaredObjectiveOverBatch => HasPaperLayers;
 
     /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)

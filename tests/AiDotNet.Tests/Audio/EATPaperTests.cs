@@ -22,7 +22,7 @@ public class EATPaperTests
         0.39366184432633816, 0.5786665762374105, 0.20338593581121703, 0.37970932499224663, 0.5524884960979708, 0.18817341876770294,
     };
 
-    private static EAT<double> Create(params (string Option, object Value)[] changes)
+    internal static EAT<double> Create(params (string Option, object Value)[] changes)
     {
         var options = BandSplitRNNReference.Changed(new EATOptions
         {

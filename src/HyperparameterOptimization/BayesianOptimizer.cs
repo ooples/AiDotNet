@@ -35,10 +35,16 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     private readonly INumericOperations<T> _numOps;
 
     // Gaussian Process state
+    private static readonly double[] LengthScaleGrid = { 0.1, 0.5, 1.0, 2.0, 5.0 };
     private List<double[]> _observedPoints;
     private List<double> _observedValues;
-    private double[,]? _covarianceMatrix;
-    private double[,]? _covarianceMatrixInverse;
+    private double[]? _covarianceMatrix;
+    private double[]? _covarianceMatrixInverse;
+    private double[]? _alpha;
+    private double[]? _kStarScratch;
+    private int _covSize;
+    private double _logDet;
+    private double _bestObservedValue;
     private double _lengthScale;
     private double _signalVariance;
     private double _noiseVariance;
@@ -87,6 +93,8 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         Trials.Clear();
         _observedPoints.Clear();
         _observedValues.Clear();
+        _bestObservedValue = double.NegativeInfinity;
+        _covSize = 0;
 
         var startTime = DateTime.UtcNow;
         var parameterNames = searchSpace.Parameters.Keys.ToList();
@@ -125,14 +133,18 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
 
                     _observedPoints.Add(point);
                     _observedValues.Add(value);
+                    if (value > _bestObservedValue)
+                        _bestObservedValue = value;
 
                     // Update GP hyperparameters periodically
                     if (_observedPoints.Count >= _nInitialPoints && _observedPoints.Count % 5 == 0)
                     {
                         OptimizeGPHyperparameters();
                     }
-
-                    UpdateCovarianceMatrix();
+                    else
+                    {
+                        UpdateCovarianceMatrix();
+                    }
                 }
 
                 Trials.Add(trial);
@@ -185,20 +197,58 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     private void UpdateCovarianceMatrix()
     {
         int n = _observedPoints.Count;
-        _covarianceMatrix = new double[n, n];
+        _covSize = n;
+        int nn = n * n;
+        if (_covarianceMatrix == null || _covarianceMatrix.Length < nn)
+            _covarianceMatrix = new double[nn];
+        if (_covarianceMatrixInverse == null || _covarianceMatrixInverse.Length < nn)
+            _covarianceMatrixInverse = new double[nn];
+        if (_alpha == null || _alpha.Length < n)
+            _alpha = new double[n];
+        if (_kStarScratch == null || _kStarScratch.Length < n)
+            _kStarScratch = new double[n];
+
+        double[] cov = _covarianceMatrix;
+        double invTwoL2 = -0.5 / (_lengthScale * _lengthScale);
+        double sigVar = _signalVariance;
+        double diagVal = sigVar + _noiseVariance;
 
         for (int i = 0; i < n; i++)
         {
-            for (int j = 0; j < n; j++)
+            double[] xi = _observedPoints[i];
+            int rowI = i * n;
+            cov[rowI + i] = diagVal;
+            for (int j = i + 1; j < n; j++)
             {
-                _covarianceMatrix[i, j] = RBFKernel(_observedPoints[i], _observedPoints[j]);
-                if (i == j)
-                    _covarianceMatrix[i, j] += _noiseVariance;
+                double[] xj = _observedPoints[j];
+                double sumSq = 0;
+                for (int d = 0; d < xi.Length; d++)
+                {
+                    double diff = xi[d] - xj[d];
+                    sumSq += diff * diff;
+                }
+                double k = sigVar * Math.Exp(sumSq * invTwoL2);
+                cov[rowI + j] = k;
+                cov[j * n + i] = k;
             }
         }
 
-        // Compute inverse using Cholesky decomposition for numerical stability
-        _covarianceMatrixInverse = InvertMatrixCholesky(_covarianceMatrix);
+        // Compute inverse and log determinant using a single Cholesky decomposition
+        _logDet = InvertMatrixCholeskyFlat(cov, _covarianceMatrixInverse, n);
+
+        // Precompute alpha = K^-1 * y so PredictGP mean is O(n) instead of O(n^2)
+        double[] inv = _covarianceMatrixInverse;
+        double[] alpha = _alpha;
+        for (int i = 0; i < n; i++)
+        {
+            int rowI = i * n;
+            double sum = 0;
+            for (int j = 0; j < n; j++)
+            {
+                sum += inv[rowI + j] * _observedValues[j];
+            }
+            alpha[i] = sum;
+        }
     }
 
     /// <summary>
@@ -206,47 +256,54 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     /// </summary>
     private (double mean, double variance) PredictGP(double[] x)
     {
-        if (_observedPoints.Count == 0 || _covarianceMatrixInverse == null)
+        int n = _covSize;
+        if (n == 0 || _covarianceMatrixInverse == null || _alpha == null || _kStarScratch == null)
         {
             return (0.0, _signalVariance);
         }
 
-        int n = _observedPoints.Count;
-        var kStar = new double[n];
+        double[] kStar = _kStarScratch;
+        double invTwoL2 = -0.5 / (_lengthScale * _lengthScale);
+        double sigVar = _signalVariance;
+        int dims = x.Length;
 
         for (int i = 0; i < n; i++)
         {
-            kStar[i] = RBFKernel(x, _observedPoints[i]);
+            double[] xi = _observedPoints[i];
+            double sumSq = 0;
+            for (int d = 0; d < dims; d++)
+            {
+                double diff = x[d] - xi[d];
+                sumSq += diff * diff;
+            }
+            kStar[i] = sigVar * Math.Exp(sumSq * invTwoL2);
         }
 
-        // Mean prediction: k* @ K^-1 @ y
+        // Mean prediction: k* @ alpha (where alpha = K^-1 @ y)
+        double[] alpha = _alpha;
         double mean = 0;
         for (int i = 0; i < n; i++)
         {
-            double sum = 0;
-            for (int j = 0; j < n; j++)
-            {
-                sum += _covarianceMatrixInverse[i, j] * _observedValues[j];
-            }
-            mean += kStar[i] * sum;
+            mean += kStar[i] * alpha[i];
         }
 
-        // Variance prediction: k** - k* @ K^-1 @ k*^T
-        double kStarStar = RBFKernel(x, x);
-        double variance = kStarStar;
-
+        // Variance prediction: k** - k* @ K^-1 @ k*^T (k** = _signalVariance)
+        double[] inv = _covarianceMatrixInverse;
+        double variance = sigVar;
         for (int i = 0; i < n; i++)
         {
+            double ki = kStar[i];
+            int rowI = i * n;
             double sum = 0;
             for (int j = 0; j < n; j++)
             {
-                sum += _covarianceMatrixInverse[i, j] * kStar[j];
+                sum += inv[rowI + j] * kStar[j];
             }
-            variance -= kStar[i] * sum;
+            variance -= ki * sum;
         }
 
         // Ensure variance is non-negative
-        variance = Math.Max(0, variance);
+        if (variance < 0) variance = 0;
 
         return (mean, variance);
     }
@@ -260,8 +317,9 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         double bestLengthScale = _lengthScale;
         double bestLogLikelihood = double.NegativeInfinity;
 
-        foreach (double ls in new[] { 0.1, 0.5, 1.0, 2.0, 5.0 })
+        for (int idx = 0; idx < LengthScaleGrid.Length; idx++)
         {
+            double ls = LengthScaleGrid[idx];
             _lengthScale = ls;
             UpdateCovarianceMatrix();
             double ll = ComputeLogMarginalLikelihood();
@@ -282,27 +340,20 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     /// </summary>
     private double ComputeLogMarginalLikelihood()
     {
-        if (_covarianceMatrix == null || _covarianceMatrixInverse == null)
+        if (_covarianceMatrix == null || _alpha == null)
             return double.NegativeInfinity;
 
-        int n = _observedPoints.Count;
-        double[] y = _observedValues.ToArray();
+        int n = _covSize;
 
-        // -0.5 * (y^T K^-1 y + log|K| + n*log(2*pi))
+        // -0.5 * (y^T K^-1 y + log|K| + n*log(2*pi)) = -0.5 * (y^T alpha + _logDet + n*log(2*pi))
         double dataFit = 0;
+        double[] alpha = _alpha;
         for (int i = 0; i < n; i++)
         {
-            double sum = 0;
-            for (int j = 0; j < n; j++)
-            {
-                sum += _covarianceMatrixInverse[i, j] * y[j];
-            }
-            dataFit += y[i] * sum;
+            dataFit += _observedValues[i] * alpha[i];
         }
 
-        double logDet = LogDeterminant(_covarianceMatrix);
-
-        return -0.5 * (dataFit + logDet + n * Math.Log(2 * Math.PI));
+        return -0.5 * (dataFit + _logDet + n * Math.Log(2 * Math.PI));
     }
 
     #endregion
@@ -335,7 +386,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         if (std < 1e-9)
             return 0;
 
-        double bestValue = _observedValues.Count > 0 ? _observedValues.Max() : 0;
+        double bestValue = _observedValues.Count > 0 ? _bestObservedValue : 0;
         double z = (mean - bestValue) / std;
 
         // EI = std * (z * Phi(z) + phi(z))
@@ -353,7 +404,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         if (std < 1e-9)
             return 0;
 
-        double bestValue = _observedValues.Count > 0 ? _observedValues.Max() : 0;
+        double bestValue = _observedValues.Count > 0 ? _bestObservedValue : 0;
         double z = (mean - bestValue) / std;
 
         return StatisticalSpecialFunctions.NormalCdf(z);
@@ -391,45 +442,44 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         int nRestarts = 20;
         int nLocalSteps = 50;
 
+        var candidatePoint = new double[nDims];
+        var newPoint = new double[nDims];
+
         for (int restart = 0; restart < nRestarts; restart++)
         {
             // Random starting point
-            var candidatePoint = new double[nDims];
             for (int i = 0; i < nDims; i++)
             {
                 candidatePoint[i] = _random.NextDouble();
             }
 
+            double currentAcq = ComputeAcquisition(candidatePoint);
+
             // Local optimization (simple gradient-free hill climbing)
             for (int step = 0; step < nLocalSteps; step++)
             {
-                double currentAcq = ComputeAcquisition(candidatePoint);
+                double scale = 0.1 * Math.Exp(-step / 20.0);
 
                 // Try small perturbations
-                var perturbation = new double[nDims];
                 for (int i = 0; i < nDims; i++)
                 {
-                    perturbation[i] = (_random.NextDouble() - 0.5) * 0.1 * Math.Exp(-step / 20.0);
-                }
-
-                var newPoint = new double[nDims];
-                for (int i = 0; i < nDims; i++)
-                {
-                    newPoint[i] = Math.Max(0, Math.Min(1, candidatePoint[i] + perturbation[i]));
+                    double perturbation = (_random.NextDouble() - 0.5) * scale;
+                    double v = candidatePoint[i] + perturbation;
+                    newPoint[i] = v < 0 ? 0 : (v > 1 ? 1 : v);
                 }
 
                 double newAcq = ComputeAcquisition(newPoint);
 
                 if (newAcq > currentAcq)
                 {
+                    currentAcq = newAcq;
                     Array.Copy(newPoint, candidatePoint, nDims);
                 }
             }
 
-            double finalAcq = ComputeAcquisition(candidatePoint);
-            if (finalAcq > bestAcquisition)
+            if (currentAcq > bestAcquisition)
             {
-                bestAcquisition = finalAcq;
+                bestAcquisition = currentAcq;
                 Array.Copy(candidatePoint, bestPoint, nDims);
             }
         }
@@ -590,110 +640,76 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     }
 
     /// <summary>
-    /// Inverts a positive definite matrix using Cholesky decomposition.
+    /// Inverts a positive definite matrix using Cholesky decomposition (flat row-major) and returns its log determinant.
     /// </summary>
-    private static double[,] InvertMatrixCholesky(double[,] matrix)
+    private static double InvertMatrixCholeskyFlat(double[] matrix, double[] inverse, int n)
     {
-        int n = matrix.GetLength(0);
-        var L = new double[n, n];
-        var inverse = new double[n, n];
+        var L = new double[n * n];
 
         // Cholesky decomposition: A = L * L^T
+        double logDet = 0;
         for (int i = 0; i < n; i++)
         {
+            int rowI = i * n;
             for (int j = 0; j <= i; j++)
             {
+                int rowJ = j * n;
                 double sum = 0;
                 for (int k = 0; k < j; k++)
                 {
-                    sum += L[i, k] * L[j, k];
+                    sum += L[rowI + k] * L[rowJ + k];
                 }
 
                 if (i == j)
                 {
-                    double diag = matrix[i, i] - sum;
-                    L[i, j] = Math.Sqrt(Math.Max(1e-10, diag));
+                    double diag = matrix[rowI + i] - sum;
+                    double lii = Math.Sqrt(Math.Max(1e-10, diag));
+                    L[rowI + j] = lii;
+                    logDet += Math.Log(Math.Max(1e-10, lii));
                 }
                 else
                 {
-                    L[i, j] = (matrix[i, j] - sum) / L[j, j];
+                    L[rowI + j] = (matrix[rowI + j] - sum) / L[rowJ + j];
                 }
             }
         }
 
         // Invert L
-        var Linv = new double[n, n];
+        var Linv = new double[n * n];
         for (int i = 0; i < n; i++)
         {
-            Linv[i, i] = 1.0 / L[i, i];
+            int rowI = i * n;
+            double invLii = 1.0 / L[rowI + i];
+            Linv[rowI + i] = invLii;
             for (int j = 0; j < i; j++)
             {
                 double sum = 0;
                 for (int k = j; k < i; k++)
                 {
-                    sum += L[i, k] * Linv[k, j];
+                    sum += L[rowI + k] * Linv[k * n + j];
                 }
-                Linv[i, j] = -sum / L[i, i];
+                Linv[rowI + j] = -sum * invLii;
             }
         }
 
         // A^-1 = L^-T * L^-1
         for (int i = 0; i < n; i++)
         {
+            int rowI = i * n;
             for (int j = 0; j <= i; j++)
             {
                 double sum = 0;
                 for (int k = i; k < n; k++)
                 {
-                    sum += Linv[k, i] * Linv[k, j];
+                    int rowK = k * n;
+                    sum += Linv[rowK + i] * Linv[rowK + j];
                 }
-                inverse[i, j] = sum;
-                inverse[j, i] = sum;
+                inverse[rowI + j] = sum;
+                inverse[j * n + i] = sum;
             }
         }
 
-        return inverse;
-    }
-
-    /// <summary>
-    /// Computes the log determinant of a matrix using Cholesky decomposition.
-    /// </summary>
-    private static double LogDeterminant(double[,] matrix)
-    {
-        int n = matrix.GetLength(0);
-        var L = new double[n, n];
-
-        // Cholesky decomposition
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j <= i; j++)
-            {
-                double sum = 0;
-                for (int k = 0; k < j; k++)
-                {
-                    sum += L[i, k] * L[j, k];
-                }
-
-                if (i == j)
-                {
-                    double diag = matrix[i, i] - sum;
-                    L[i, j] = Math.Sqrt(Math.Max(1e-10, diag));
-                }
-                else
-                {
-                    L[i, j] = (matrix[i, j] - sum) / L[j, j];
-                }
-            }
-        }
-
-        // log|A| = 2 * sum(log(diag(L)))
-        double logDet = 0;
-        for (int i = 0; i < n; i++)
-        {
-            logDet += Math.Log(Math.Max(1e-10, L[i, i]));
-        }
-
-        return 2 * logDet;
+        return 2.0 * logDet;
     }
 
     #endregion

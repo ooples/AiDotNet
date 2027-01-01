@@ -4656,10 +4656,7 @@
 1	Uncompiled|AiDotNet.Document.OCR.TextRecognition.SVTR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Document.PixelToSequence.Donut`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Document.PixelToSequence.MATCHA`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.Document.PixelToSequence.Nougat`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.Document.PixelToSequence.Pix2Struct`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.Document.VisionLanguage.DocOwl`1|Single.InputValuesCaptured
-1	Uncompiled|AiDotNet.Document.VisionLanguage.InfographicVQA`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.Document.VisionLanguage.UDOP`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.CSDI`1|Single.HeterogeneousOutput

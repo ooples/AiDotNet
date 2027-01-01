@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
+using AiDotNet.Audio.Classification;
 using AiDotNet.Audio.Emotion;
 using AiDotNet.Audio.Speaker;
 using AiDotNet.Helpers;
@@ -29,6 +31,17 @@ public class AudioModelsThroughTheBuilderTests
         "HuBERTSER" => HuBERTSERPaperTests.Create(("Seed", seed)),
         "WavLMSER" => WavLMSERPaperTests.Create(("Seed", seed)),
         "WavLMSpeaker" => WavLMSpeakerPaperTests.Create(("Seed", seed)),
+        "PANNs" => PANNsPaperTests.Create(("Seed", seed)),
+        "BEATs" => BEATsPaperTests.Create(("Seed", seed)),
+        "EAT" => EATPaperTests.Create(("Seed", seed)),
+        "HTSAT" => HTSATPaperTests.Create(("Seed", seed)),
+        "FDYSED" => FDYSEDPaperTests.Create(("Seed", seed)),
+        "AudioEventDetector" => AudioEventDetectorPaperTests.Small(seed: seed),
+        "AudioMAE" => new AudioMAE<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 16, outputSize: 3) { RandomSeed = seed }, new AudioMAEOptions
+        {
+            SampleRate = 1000, FftSize = 64, HopLength = 16, NumMels = 16, FMax = 500, EncoderEmbeddingDim = 16, NumEncoderLayers = 1,
+            NumEncoderHeads = 2, DropoutRate = 0, CustomLabels = new[] { "bell", "dog", "speech" }, WindowSize = 1,
+        }),
         _ => throw new ArgumentException(model),
     };
 
@@ -132,6 +145,157 @@ public class AudioModelsThroughTheBuilderTests
         var x = new Tensor<double>(shape);
         for (int i = 0; i < x.Length; i++) x.SetFlat(i, value(i));
         return x;
+    }
+
+    /// <summary>
+    /// Recordings <c>[clips, samples]</c> of a tone that is low in the even clips and high in the odd ones, each with its own
+    /// loudness, phase and noise.
+    /// </summary>
+    private static Tensor<double> Tones(int clips, int samples, int seed)
+    {
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var x = new Tensor<double>(new[] { clips, samples });
+        for (int c = 0; c < clips; c++)
+        {
+            double pitch = (c % 2 == 0 ? 0.05 : 0.2) * (0.97 + (0.06 * random.NextDouble()));
+            double loudness = 0.3 + (0.4 * random.NextDouble()), phase = 2 * Math.PI * random.NextDouble();
+            for (int i = 0; i < samples; i++)
+                x[c, i] = (loudness * Math.Sin((2 * Math.PI * pitch * i) + phase)) + (0.01 * (random.NextDouble() - 0.5));
+        }
+        return x;
+    }
+
+    private static Tensor<double> Row(Tensor<double> batch, int row)
+    {
+        var shape = batch.Shape.ToArray().Skip(1).ToArray();
+        int length = batch.Length / batch.Shape[0];
+        return new Tensor<double>(batch.ToArray().Skip(row * length).Take(length).ToArray(), shape);
+    }
+
+    private static Tensor<double> Spectrograms(NeuralNetworkBase<double> model, Tensor<double> input)
+    {
+        var convert = typeof(AudioClassifierBase<double>).GetMethod("ToSpectrograms", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("AudioClassifierBase has no ToSpectrograms.");
+        return Assert.IsAssignableFrom<Tensor<double>>(convert.Invoke(model, new object[] { input }));
+    }
+
+    private static void AssertClose(double[] expected, double[] actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i] - expected[i], -1e-8, 1e-8);
+    }
+
+    [Theory]
+    [InlineData("PANNs", 1000, 16)]
+    [InlineData("BEATs", 4000, 16)]
+    [InlineData("EAT", 4000, 16)]
+    [InlineData("HTSAT", 1000, 16)]
+    [InlineData("FDYSED", 1000, 16)]
+    [InlineData("AudioMAE", 1000, 16)]
+    [InlineData("AudioEventDetector", 4000, 16)]
+    [InlineData("CRNNEventDetector", 4000, 20)]
+    public void Recordings_InABatchAnswerAsTheyDoAlone(string name, int samples, int mels)
+    {
+        using var model = Create(name, 4);
+        var recordings = Tones(3, samples, 1);
+
+        var batch = model.Predict(recordings);
+        var spectrograms = Spectrograms(model, recordings);
+
+        Assert.Equal(3, batch.Shape[0]);
+        Assert.Equal((3, 3, mels), (spectrograms.Rank, spectrograms.Shape[0], spectrograms.Shape[2]));
+        for (int r = 0; r < 3; r++)
+        {
+            var expected = Row(batch, r).ToArray();
+            AssertClose(expected, model.Predict(Row(recordings, r)).ToArray());
+            // The recording's own spectrogram gives the same answer.
+            AssertClose(expected, model.Predict(Row(spectrograms, r)).ToArray());
+        }
+        AssertClose(batch.ToArray(), model.Predict(recordings.Reshape(3, 1, samples)).ToArray());
+        AssertClose(batch.ToArray(), model.Predict(spectrograms).ToArray());
+        // The recordings differ, and so do their answers.
+        Assert.NotEqual(Row(batch, 0).ToArray(), Row(batch, 1).ToArray());
+    }
+
+    [Theory]
+    [InlineData("PANNs", 16)]
+    [InlineData("BEATs", 16)]
+    [InlineData("EAT", 16)]
+    [InlineData("HTSAT", 16)]
+    [InlineData("FDYSED", 16)]
+    [InlineData("AudioMAE", 16)]
+    [InlineData("AudioEventDetector", 16)]
+    [InlineData("CRNNEventDetector", 20)]
+    public void Inputs_AreSpectrogramsOnlyWithTheConfiguredBands(string name, int mels)
+    {
+        using var model = Create(name, 4);
+        foreach (var shape in new[] { new[] { 40, mels }, new[] { 2, 40, mels }, new[] { 2, 1, 40, mels } })
+        {
+            var spectrogram = new Tensor<double>(shape);
+            Assert.Same(spectrogram, Spectrograms(model, spectrogram));
+        }
+
+        // Too few samples, another band count, the axes exchanged, two channels.
+        foreach (var shape in new[] { new[] { 7 }, new[] { 2, 7 }, new[] { 2, 40, mels + 1 }, new[] { mels, 40 }, new[] { 2, 2, 5000 }, new[] { 2, 2, 40, mels } })
+        {
+            var refused = Assert.ThrowsAny<ArgumentException>(() => model.Predict(new Tensor<double>(shape)));
+            Assert.Contains($"[{string.Join(", ", shape)}]", refused.Message);
+            Assert.ThrowsAny<ArgumentException>(() => model.ForwardForTraining(new Tensor<double>(shape)));
+        }
+    }
+
+    [Fact]
+    public void FlattenedSpectrograms_OfTheDeclaredSizeAreReadInABatch()
+    {
+        using var model = new AudioMAE<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 48, outputSize: 3) { RandomSeed = 4 },
+            new AudioMAEOptions
+            {
+                SampleRate = 1000, FftSize = 64, HopLength = 16, NumMels = 16, FMax = 500, EncoderEmbeddingDim = 16, NumEncoderLayers = 1,
+                NumEncoderHeads = 2, DropoutRate = 0, CustomLabels = new[] { "bell", "dog", "speech" }, WindowSize = 1,
+            });
+        var spectrograms = Filled(new[] { 2, 3, 16 }, i => Math.Sin(0.7 * i));
+
+        AssertClose(model.Predict(spectrograms).ToArray(), model.Predict(spectrograms.Reshape(2, 48)).ToArray());
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData("PANNs", 1000)]
+    [InlineData("BEATs", 4000)]
+    [InlineData("EAT", 4000)]
+    [InlineData("HTSAT", 1000)]
+    [InlineData("FDYSED", 1000)]
+    [InlineData("AudioMAE", 1000)]
+    [InlineData("AudioEventDetector", 4000)]
+    [InlineData("CRNNEventDetector", 4000)]
+    public async Task RecordingBatches_TeachTheModelToTellTwoPitchesApart(string name, int samples)
+    {
+        await Task.Yield();
+        const int clips = 24;
+        using var model = Create(name, 4);
+        var x = Tones(clips, samples, 1);
+        var untrained = model.Predict(x);
+        // Class 0 is the low tone and class 1 the high one, in every frame of a detector that answers per frame.
+        int classes = untrained.Shape[untrained.Rank - 1], perClip = untrained.Length / clips;
+        var y = Filled(untrained.Shape.ToArray(), i => i % classes == i / perClip % 2 ? 1 : 0);
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
+            .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 3e-3, MaxIterations = 30, BatchSize = 4 }))
+            .BuildAsync();
+
+        double Error(Tensor<double> output) => output.ToArray().Zip(y.ToArray(), (a, b) => (a - b) * (a - b)).Average();
+        double before = Error(untrained), after = Error(result.Predict(x));
+        Assert.True(after < before, $"the error went from {before} to {after}");
+
+        // Tones the model has not heard: each class scores higher on its own pitch.
+        const int unheard = 6;
+        var scores = result.Predict(Tones(unheard, samples, 2)).ToArray();
+        double Score(int pitch, int label) => Enumerable.Range(0, scores.Length)
+            .Where(i => i / perClip % 2 == pitch && i % classes == label).Average(i => scores[i]);
+        Assert.True(Score(0, 0) > Score(1, 0), $"low tone: {Score(0, 0)} against {Score(1, 0)}");
+        Assert.True(Score(1, 1) > Score(0, 1), $"high tone: {Score(1, 1)} against {Score(0, 1)}");
     }
 
     [Theory(Timeout = 300000)]

@@ -95,6 +95,11 @@ public static class LayerCloning
         // The reference changes the bias layout and must precede shape resolution.
         if (source is InvertedResidualBlock<T> block && clone is InvertedResidualBlock<T> clonedBlock)
             clonedBlock.Reference = block.Reference;
+        // The constructor takes the seed in use now, which may have changed since the original was made.
+        if (source is AiDotNet.LoRA.Adapters.VeRAAdapter<T> vera && clone is AiDotNet.LoRA.Adapters.VeRAAdapter<T> clonedVera)
+            clonedVera.UseProjectionSeed(vera.ProjectionSeed);
+        if (source is AiDotNet.LoRA.Adapters.LoRAAdapterBase<T> adapter && clone is AiDotNet.LoRA.Adapters.LoRAAdapterBase<T> clonedAdapter)
+            clonedAdapter.UseDropout(adapter.Dropout);
 
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.
@@ -139,10 +144,12 @@ public static class LayerCloning
         return clone;
     }
 
-    // Copied weights are as much in use as the originals, and a fresh draw is not, whatever probed the clone's shapes.
+    // Copied weights are as much in use as the originals, and a fresh draw is not, whatever probed the clone's shapes. What
+    // training may not touch is a setting, so it is the same either way.
     private static void CopyWeightsInUse<T>(LayerBase<T> source, LayerBase<T> clone, bool includesParameters)
     {
         clone.WeightsInUse = includesParameters && source.WeightsInUse;
+        clone.SetOwnParametersFrozen(source.OwnParametersFrozen);
         var children = source.GetSubLayers();
         var copies = clone.GetSubLayers();
         for (int i = 0; i < Math.Min(children?.Count ?? 0, copies?.Count ?? 0); i++)

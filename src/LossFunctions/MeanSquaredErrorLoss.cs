@@ -81,7 +81,7 @@ public class MeanSquaredErrorLoss<T> : LossFunctionBase<T>
         // MSE = mean((predicted - target)²)
         var diff = Engine.TensorSubtract(predicted, target);
         var squared = Engine.TensorMultiply(diff, diff);
-        var allAxes = Enumerable.Range(0, squared.Shape.Length).ToArray();
+        var allAxes = GetAllAxes(squared.Shape.Length);
         return Engine.ReduceMean(squared, allAxes, keepDims: false);
     }
 

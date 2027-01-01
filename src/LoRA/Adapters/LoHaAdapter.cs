@@ -125,8 +125,8 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         Tensor<T> baseOutput = _baseLayer.Forward(input);
-        Tensor<T> lohaDelta = ComputeLoHaDelta(input);
-        return Engine.TensorAdd(baseOutput, lohaDelta);
+        Tensor<T> lohaDelta = ComputeLoHaDelta(AdapterInput(input));
+        return Engine.TensorAdd(baseOutput, Engine.Reshape(lohaDelta, baseOutput._shape));
     }
 
     /// <summary>
@@ -134,8 +134,8 @@ public partial class LoHaAdapter<T> : LoRAAdapterBase<T>
     /// </summary>
     private Tensor<T> ComputeLoHaDelta(Tensor<T> input)
     {
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
+        int inputSize = input.Shape[input.Shape.Length - 1];
+        int batchSize = input.Length / inputSize; // every row of a batch, and every step of a sequence
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
         Tensor<T> inputTensor = Engine.Reshape(input, [batchSize, inputSize]);

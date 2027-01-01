@@ -2201,6 +2201,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // order also mirrors FillParameters exactly. That gives count, flat read, restore, chunks,
         // and checkpoint identity one structural source of truth without any model override.
         var slots = new List<ParameterSlotDescriptor>();
+        var ownRole = OwnParametersFrozen ? ParameterSlotRole.Frozen : ParameterSlotRole.Trainable;
         var subs = GetSubLayers();
         bool hasParameterChildren = subs is not null && subs.Any(child =>
             child is not null && !IsSubLayerParameterFrozen(child));
@@ -2209,13 +2210,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (!TryGetOwnDeclaredParameterCount(out long ownCount, out bool ownMaterialized))
         {
             slots.Add(new ParameterSlotDescriptor(
-                "$", ParameterSlotRole.Trainable, ParameterReadiness.ShapeDeferred, null,
+                "$", ownRole, ParameterReadiness.ShapeDeferred, null,
                 materializedParameterCount: ownMaterializedCount));
         }
         else if (ownCount > 0 || !hasParameterChildren)
         {
             slots.Add(new ParameterSlotDescriptor(
-                "$", ParameterSlotRole.Trainable,
+                "$", ownRole,
                 ownCount == 0
                     ? ParameterReadiness.ParameterFree
                     : ownMaterialized
@@ -7081,6 +7082,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         return false;
     }
 
+    bool INestedLayerState.ExtrasInclude(object inner) => ExtraStateIncludes(inner);
+
+    /// <summary>Whether this layer's <see cref="ILayerSerializationExtras{T}"/> state holds the values of <paramref name="inner"/>.</summary>
+    private protected virtual bool ExtraStateIncludes(object inner) => false;
+
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
     {
         if (TryWriteNumericValuesInBulk(writer, values)) return;
@@ -8528,7 +8534,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                         : "/trainable"),
                     component.Kind == DeclaredParameterComponentKind.Buffer
                         ? component.StateRole
-                        : ParameterSlotRole.Trainable,
+                        : OwnParametersFrozen ? ParameterSlotRole.Frozen : ParameterSlotRole.Trainable,
                     component.LowPrecisionTensor is not null
                         ? ValueSlot(component).Snapshot()
                         : AsStoredScalarChunk((component.Tensor ?? throw new InvalidOperationException("component.Tensor is null where it is required."))),
@@ -9497,6 +9503,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
 
         WriteConstructionState(metadata);
+        if (OwnParametersFrozen) metadata[FrozenMetadataKey] = bool.TrueString;
+        var frozenInside = new List<string>();
+        AddFrozenInside(this, string.Empty, frozenInside);
+        if (frozenInside.Count > 0) metadata[FrozenInsideMetadataKey] = string.Join(",", frozenInside);
 
         return metadata;
     }
@@ -9925,6 +9935,118 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         => parent is LayerBase<T> owner && owner.IsSubLayerParameterFrozen(child);
 
     /// <summary>
+    /// True when training must leave this layer's OWN weights alone. Unlike
+    /// <see cref="FreezeSubLayerParameters"/>, the weights stay counted, saved and cloned, and the layer's children are
+    /// not affected: a decoder block's attention keeps its weights frozen while the adapters inside it learn.
+    /// </summary>
+    internal bool OwnParametersFrozen { get; private set; }
+
+    /// <summary>Sets <see cref="OwnParametersFrozen"/>.</summary>
+    internal void SetOwnParametersFrozen(bool frozen)
+    {
+        if (OwnParametersFrozen == frozen) return;
+        OwnParametersFrozen = frozen;
+        BumpParameterEpoch();
+    }
+
+    /// <summary>Sets <see cref="OwnParametersFrozen"/> on this layer and everything inside it.</summary>
+    internal void SetAllParametersFrozen(bool frozen)
+    {
+        SetOwnParametersFrozen(frozen);
+        foreach (var child in GetSubLayers())
+            (child as LayerBase<T>)?.SetAllParametersFrozen(frozen);
+    }
+
+    /// <summary>
+    /// Refuses a replacement for a projection whose sizes do not fit. A replacement that learns its sizes from its first
+    /// input is first given the shape this projection reads ([1, inputs]); one whose sizes are still unknown is refused,
+    /// since nothing could tell whether it fits before it runs.
+    /// </summary>
+    private protected static void RequireWidths(LayerBase<T> replacement, int inputs, int outputs)
+    {
+        var (read, given) = LastWidths(replacement);
+        if (read <= 0 || given <= 0)
+        {
+            try
+            {
+                replacement.ResolveFromShape(new[] { 1, inputs });
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+            {
+                throw new ArgumentException($"The replacement cannot read the {inputs} values this projection reads.", nameof(replacement), ex);
+            }
+
+            (read, given) = LastWidths(replacement);
+        }
+
+        if (read != inputs || given != outputs)
+            throw new ArgumentException($"The replacement maps {read} values to {given}, and this projection maps {inputs} to {outputs}.", nameof(replacement));
+    }
+
+    private static (int Read, int Given) LastWidths(LayerBase<T> layer)
+    {
+        int[] reads = layer.GetInputShape(), gives = layer.GetOutputShape();
+        return (reads.Length > 0 ? reads[reads.Length - 1] : -1, gives.Length > 0 ? gives[gives.Length - 1] : -1);
+    }
+
+    /// <summary>
+    /// Writes everything needed to rebuild <paramref name="layer"/>, a replaceable layer inside this one, under
+    /// <paramref name="prefix"/>: its type, its shapes and its own metadata.
+    /// </summary>
+    private protected static void WriteNestedLayerMetadata(Dictionary<string, string> metadata, string prefix, LayerBase<T> layer)
+    {
+        foreach (var kv in layer.GetMetadata())
+            metadata[prefix + kv.Key] = kv.Value;
+        metadata[prefix + "LayerType"] = layer.GetType().Name;
+        metadata[prefix + "InputShape"] = string.Join(",", layer.GetInputShape());
+        metadata[prefix + "OutputShape"] = string.Join(",", layer.GetOutputShape());
+    }
+
+    /// <summary>The metadata key for <see cref="OwnParametersFrozen"/>.</summary>
+    internal const string FrozenMetadataKey = "OwnParametersFrozen";
+
+    /// <summary>
+    /// The metadata key for the layers inside this one whose own weights are frozen: each by its position among its parent's
+    /// children, and its parent's before it ("0,1.2"). An adapted block has frozen weights and trainable adapters, so the
+    /// block's own flag does not tell.
+    /// </summary>
+    internal const string FrozenInsideMetadataKey = "FrozenInside";
+
+    // Frozen children a saved model names that this layer has not created yet.
+    private List<string>? _frozenInsideToRestore;
+
+    // Reads the children already registered: a layer that has not registered any has frozen none.
+    private static void AddFrozenInside(LayerBase<T> layer, string prefix, List<string> paths)
+    {
+        for (int i = 0; i < layer._registeredSubLayers.Count; i++)
+        {
+            if (layer._registeredSubLayers[i] is not LayerBase<T> child) continue;
+            string path = prefix + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (child.OwnParametersFrozen) paths.Add(path);
+            AddFrozenInside(child, path + ".", paths);
+        }
+    }
+
+    /// <summary>Freezes what <see cref="FrozenInsideMetadataKey"/> names; a child created later is frozen when it registers.</summary>
+    internal void RestoreFrozenInside(IEnumerable<string> paths)
+    {
+        _frozenInsideToRestore = paths.ToList();
+        var children = GetSubLayers();
+        for (int i = 0; i < children.Count; i++) RestoreFrozenChild(i, children[i]);
+    }
+
+    private void RestoreFrozenChild(int index, ILayer<T> child)
+    {
+        if (_frozenInsideToRestore is null || child is not LayerBase<T> layer) return;
+        string own = index.ToString(System.Globalization.CultureInfo.InvariantCulture), inside = own + ".";
+        if (_frozenInsideToRestore.Remove(own)) layer.SetOwnParametersFrozen(true);
+        var below = _frozenInsideToRestore.FindAll(path => path.StartsWith(inside, StringComparison.Ordinal));
+        _frozenInsideToRestore.RemoveAll(below.Contains);
+        if (_frozenInsideToRestore.Count == 0) _frozenInsideToRestore = null;
+        if (below.Count > 0) layer.RestoreFrozenInside(below.ConvertAll(path => path.Substring(inside.Length)));
+    }
+
+    /// <summary>
     /// Children whose parameters are excluded from this layer's surface. Null until something is
     /// frozen, which is the overwhelmingly common case -- the parameter walks pay one null check.
     /// </summary>
@@ -9945,6 +10067,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 return;
         }
         _registeredSubLayers.Add(subLayer);
+        if (_frozenInsideToRestore is not null) RestoreFrozenChild(_registeredSubLayers.Count - 1, subLayer);
+        // A frozen layer may create a child in its first forward, after the freezing went through its children.
+        if (OwnParametersFrozen && subLayer is LayerBase<T> created) LoRA.LoRAAdapterSlots.FreezeAllButAdapters(created);
 
         // A lazy composite can create children during its first Forward, after its parent network
         // already enabled streaming. Inherit the allocation mode immediately; otherwise the child

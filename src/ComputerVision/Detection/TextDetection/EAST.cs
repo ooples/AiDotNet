@@ -56,6 +56,8 @@ public partial class EAST<T> : TextDetectorBase<T>
     private readonly BatchNorm2D<T> _finalNorm;
     private readonly Conv2D<T> _scoreHead;
     private readonly Conv2D<T> _geometryHead;
+    // Saved under the constructor parameter's name: a reopened result rebuilds the model from its constructor's arguments.
+    [Newtonsoft.Json.JsonProperty("useRotatedBoxes")]
     private readonly bool _useRotatedBoxes;
 
     /// <summary>Output channels of merging stages 2, 3 and 4 (Fig. 3).</summary>
@@ -293,6 +295,9 @@ public partial class EAST<T> : TextDetectorBase<T>
             NumOps.FromDouble(Math.PI / 2));
         return Engine.TensorConcatenate(new[] { distances, angle }, 1);
     }
+
+    /// <summary>The paper's minibatch of 24 crops (Zhou et al. 2017, Sec. 3.5).</summary>
+    private protected override int SampleBatchSize => 24;
 
     /// <summary>The paper's optimizer (Zhou et al. 2017, Sec. 3.5): Adam starting at 1e-3, decayed to one tenth every
     /// 27300 minibatches, stopping at 1e-5.</summary>

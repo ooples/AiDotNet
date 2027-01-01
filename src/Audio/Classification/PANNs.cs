@@ -327,23 +327,22 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         return AudioEventDetectionOps.HeadScores(Engine, output, ClassLabels.Count);
     }
 
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => _options.NumMels;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _options.FftSize;
+
+    /// <summary>The spectrograms <c>[B, 1, T, F]</c> of recordings or spectrograms.</summary>
     private Tensor<T> NormalizeModelInput(Tensor<T> input)
     {
-        if (input.Rank == 4)
-            return input;
-
-        if (input.Rank == 1)
-            return NormalizeModelInput(PreprocessAudio(input));
-
-        if (input.Rank == 2)
-            return Engine.Reshape(input, [1, 1, input.Shape[0], input.Shape[1]]);
-
-        if (input.Rank == 3)
-            return Engine.Reshape(input, [input.Shape[0], 1, input.Shape[1], input.Shape[2]]);
-
-        throw new ArgumentException(
-            $"PANNs expects raw rank-1 audio or rank-2/3/4 mel features, got rank {input.Rank}.",
-            nameof(input));
+        var mel = ToSpectrograms(input);
+        return mel.Rank switch
+        {
+            2 => Engine.Reshape(mel, [1, 1, mel.Shape[0], mel.Shape[1]]),
+            3 => Engine.Reshape(mel, [mel.Shape[0], 1, mel.Shape[1], mel.Shape[2]]),
+            _ => mel,
+        };
     }
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio) { int ws = (int)(_options.WindowSize * _options.SampleRate), hs = (int)(ws * (1 - _options.WindowOverlap)); if (hs <= 0) hs = 1; return AudioEventDetectionOps.SplitIntoWindows(Engine, audio, ws, hs, ws / 10); }
     private List<AudioEvent<T>> MergeEvents(List<AudioEvent<T>> events) => AudioEventDetectionOps.MergeEvents(Engine, events, 0.1);

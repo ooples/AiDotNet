@@ -185,18 +185,24 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         int channels = target.Rank >= 2 ? target.Shape[target.Rank - 1] : 1;
         int tokenCount = tokens.Length;
         var mel = new Tensor<T>(new[] { frames, channels }, target.ToVector());
-        if (target.Rank == 2 && frames > 0 && frames < tokenCount && network is not null
-            && (network.TrainingSupervision & AiDotNet.TextToSpeech.TtsSupervision.Durations) != 0)
+        int minRequiredFrames = network?.GetOptions() is AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions styleOpts
+            ? Math.Max(0, styleOpts.MinTrainingFrames + 2)
+            : 0;
+        if (target.Rank >= 2 && frames > 0 && network is not null
+            && ((frames < tokenCount && (network.TrainingSupervision & AiDotNet.TextToSpeech.TtsSupervision.Durations) != 0)
+                || frames < minRequiredFrames))
         {
-            // An untrained duration predictor can emit a single mel frame for a whole utterance.
-            // Repeat the supplied frames so every synthetic token contributes to the aligned target.
-            frames = tokenCount;
+            // An untrained duration predictor can emit a single mel frame for a whole utterance, and StyleTTS
+            // skips utterances shorter than MinTrainingFrames. Repeat the supplied frames so every synthetic
+            // sample reaches the model's training step.
+            frames = Math.Max(frames, Math.Max(tokenCount, minRequiredFrames));
             mel = new Tensor<T>(new[] { frames, channels });
             for (int i = 0; i < mel.Length; i++)
                 mel[i] = target[i % target.Length];
         }
+        int minTokensOrFrames = Math.Max(tokenCount, minRequiredFrames);
         var recording = network is not null && target.Rank == 1
-            ? AtLeastOneHopPerToken(target, tokenCount, network.HopSize) : null;
+            ? AtLeastOneHopPerToken(target, minTokensOrFrames, network.HopSize) : null;
 
         // A model that reads codec tokens and durations of a waveform target (NaturalSpeech 2) counts its durations and
         // pitch in codec frames, one per hop, not in samples.

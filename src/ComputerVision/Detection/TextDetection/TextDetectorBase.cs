@@ -219,6 +219,8 @@ public enum TextDetectionArchitecture
 public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.ITextDetectionTrainingModel<T>
 {
     // NumOps inherited from ModelBase
+    // The result facade rebuilds the model from its constructor's arguments before it reads the saved weights.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly TextDetectionOptions<T> Options;
     protected IDetectionBackbone<T>? Backbone;
 

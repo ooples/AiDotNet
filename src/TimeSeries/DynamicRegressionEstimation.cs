@@ -127,10 +127,27 @@ internal static class DynamicRegressionEstimation
     private static double[] Whitened(SarimaxParameters errors, double[] column)
     {
         var filter = SarimaxFilter.Run(errors, column, Array.Empty<double[]>());
-        return Enumerable.Range(0, column.Length)
-            .Where(t => !double.IsNaN(column[t]))
-            .Select(t => (column[t] - filter.Fitted[t]) / Math.Sqrt(filter.FittedVariance[t] / errors.Variance))
-            .ToArray();
+        int count = 0;
+        for (int t = 0; t < column.Length; t++)
+        {
+            if (!double.IsNaN(column[t])) count++;
+        }
+
+        var result = new double[count];
+        double invVar = 1.0 / errors.Variance;
+        double[] fitted = filter.Fitted;
+        double[] fittedVar = filter.FittedVariance;
+        int idx = 0;
+        for (int t = 0; t < column.Length; t++)
+        {
+            double v = column[t];
+            if (!double.IsNaN(v))
+            {
+                result[idx++] = (v - fitted[t]) / Math.Sqrt(fittedVar[t] * invVar);
+            }
+        }
+
+        return result;
     }
 
     // Coordinate descent on the penalised least squares problem, from the given slopes.
@@ -138,39 +155,68 @@ internal static class DynamicRegressionEstimation
         double[] y, double[][] x, double[]? ones, (double Strength, double Ratio) penalty, double[] slopes, ref double mean)
     {
         int n = y.Length;
+        int kCount = x.Length;
         double absolute = n * penalty.Strength * penalty.Ratio, square = n * penalty.Strength * (1.0 - penalty.Ratio);
-        var residual = (double[])y.Clone();
-        void Move(double[] column, double by)
+        var residual = new double[n];
+        Array.Copy(y, residual, n);
+
+        if (ones is not null && mean != 0.0)
         {
-            for (int t = 0; t < n; t++) residual[t] -= by * column[t];
+            for (int t = 0; t < n; t++) residual[t] -= mean * ones[t];
         }
 
-        if (ones is not null) Move(ones, mean);
-        for (int k = 0; k < x.Length; k++) Move(x[k], slopes[k]);
-        double[] squares = Array.ConvertAll(x, column => column.Sum(value => value * value));
-        double onesSquare = ones is null ? 0.0 : ones.Sum(value => value * value);
+        for (int k = 0; k < kCount; k++)
+        {
+            double sk = slopes[k];
+            if (sk != 0.0)
+            {
+                double[] col = x[k];
+                for (int t = 0; t < n; t++) residual[t] -= sk * col[t];
+            }
+        }
+
+        var squares = new double[kCount];
+        var sqrtSquares = new double[kCount];
+        var invDenom = new double[kCount];
+        for (int k = 0; k < kCount; k++)
+        {
+            double sq = Dot(x[k], x[k]);
+            squares[k] = sq;
+            sqrtSquares[k] = Math.Sqrt(sq);
+            invDenom[k] = 1.0 / (sq + square);
+        }
+
+        double onesSquare = ones is null ? 0.0 : Dot(ones, ones);
+        double invOnesSquare = ones is null ? 0.0 : 1.0 / onesSquare;
+        double sqrtOnesSquare = ones is null ? 0.0 : Math.Sqrt(onesSquare);
         double limit = 1e-13 * Norm(y);
         for (int sweep = 0; sweep < MaxSweeps; sweep++)
         {
             double moved = 0.0;
             if (ones is not null)
             {
-                double step = Dot(ones, residual) / onesSquare;
-                Move(ones, step);
-                mean += step;
-                moved = Math.Abs(step) * Math.Sqrt(onesSquare);
+                double step = Dot(ones, residual) * invOnesSquare;
+                if (step != 0.0)
+                {
+                    for (int t = 0; t < n; t++) residual[t] -= step * ones[t];
+                    mean += step;
+                    moved = Math.Abs(step) * sqrtOnesSquare;
+                }
             }
 
-            for (int k = 0; k < x.Length; k++)
+            for (int k = 0; k < kCount; k++)
             {
-                double pull = Dot(x[k], residual) + squares[k] * slopes[k];
+                double[] col = x[k];
+                double sk = slopes[k];
+                double pull = Dot(col, residual) + squares[k] * sk;
                 double next = Math.Sign(pull) * Math.Max(Math.Abs(pull) - absolute, 0.0);
-                next = next == 0.0 ? 0.0 : next / (squares[k] + square);
-                double step = next - slopes[k];
+                next = next == 0.0 ? 0.0 : next * invDenom[k];
+                double step = next - sk;
                 if (step == 0.0) continue;
-                Move(x[k], step);
+                for (int t = 0; t < n; t++) residual[t] -= step * col[t];
                 slopes[k] = next;
-                moved = Math.Max(moved, Math.Abs(step) * Math.Sqrt(squares[k]));
+                double delta = Math.Abs(step) * sqrtSquares[k];
+                if (delta > moved) moved = delta;
             }
 
             if (moved <= limit) return;
