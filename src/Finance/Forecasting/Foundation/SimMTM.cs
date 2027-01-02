@@ -407,7 +407,8 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         var rng = seed.HasValue
             ? RandomHelper.CreateSeededRandom(seed.Value)
             : RandomHelper.CreateSecureRandom();
-        var patchMask = new Tensor<T>(new[] { batchSize, numPatches });
+        int totalPositions = batchSize * numPatches;
+        var maskData = new double[totalPositions];
         int maskedCount = Math.Max(1, Math.Min(numPatches - 1, (int)Math.Round(numPatches * _maskRatio)));
         for (int b = 0; b < batchSize; b++)
         {
@@ -418,23 +419,21 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
                 (indices[i], indices[j]) = (indices[j], indices[i]);
             }
             for (int m = 0; m < maskedCount; m++)
-                patchMask.Data.Span[b * numPatches + indices[m]] = NumOps.One;
+                maskData[b * numPatches + indices[m]] = 1.0;
         }
+        var patchMask = new Tensor<T>(new[] { batchSize, numPatches }, new Vector<T>(Array.ConvertAll(maskData, NumOps.FromDouble)));
 
         // Apply mask: zero out masked patches.
-        var masked = new Tensor<T>(input._shape);
-        for (int b = 0; b < batchSize; b++)
+        var visibleMaskData = new double[totalPositions];
+        bool hasAnyVisible = false;
+        for (int i = 0; i < totalPositions; i++)
         {
-            for (int p = 0; p < numPatches; p++)
-            {
-                bool isMasked = !NumOps.Equals(patchMask.Data.Span[b * numPatches + p], NumOps.Zero);
-                for (int t = 0; t < _patchLength; t++)
-                {
-                    int idx = b * _contextLength + p * _patchLength + t;
-                    masked.Data.Span[idx] = isMasked ? NumOps.Zero : input.Data.Span[idx];
-                }
-            }
+            visibleMaskData[i] = 1.0 - maskData[i];
+            if (maskData[i] == 0.0) hasAnyVisible = true;
         }
+        var visibleMask = new Tensor<T>(new[] { batchSize, numPatches, 1 }, new Vector<T>(Array.ConvertAll(visibleMaskData, NumOps.FromDouble)));
+        var inputPatches = input.Reshape(new[] { batchSize, numPatches, _patchLength });
+        var masked = Engine.TensorMultiply(inputPatches, visibleMask).Reshape(input._shape);
 
         // Walk encoder up to (but not including) the final two heads (Flatten + Dense
         // reconstruction + Dense forecast). The layer just before Flatten is the last
@@ -452,95 +451,38 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         // batchSize == 1). Each candidate (bj, pj) contributes its hidden
         // vector weighted by cosine(h_{b,pi}, h_{bj,pj}) / tau.
         double tau = _similarityTemperature > 0 ? _similarityTemperature : 0.1;
-        var aggregated = new Tensor<T>(hidden._shape);
-        int totalPositions = batchSize * numPatches;
-        var scores = new double[totalPositions];
-        var weights = new double[totalPositions];
-        for (int b = 0; b < batchSize; b++)
+        Tensor<T> aggregated;
+        if (hasAnyVisible && totalPositions > 0 && _hiddenDimension > 0)
         {
-            for (int pi = 0; pi < numPatches; pi++)
+            var hiddenFlat = hidden.Reshape(new[] { totalPositions, _hiddenDimension });
+            var sqNorms = Engine.ReduceSum(Engine.TensorMultiply(hiddenFlat, hiddenFlat), new[] { 1 }, keepDims: true);
+            var norms = Engine.TensorAddScalar(Engine.TensorSqrt(sqNorms), NumOps.FromDouble(1e-8));
+            var normalized = Engine.TensorDivide(hiddenFlat, norms);
+            var sim = Engine.TensorMultiplyScalar(
+                Engine.TensorMatMul(normalized, Engine.TensorTranspose(normalized)),
+                NumOps.FromDouble(1.0 / tau));
+
+            var peerBiasData = new double[totalPositions * totalPositions];
+            for (int i = 0; i < totalPositions; i++)
             {
-                // Only MASKED patches get reconstructed from visible peers per
-                // Dong et al. 2023. Visible patches pass through unchanged so
-                // the reconstruction loss doesn't drive the model to overwrite
-                // uncorrupted evidence with a similarity-weighted blur.
-                int queryIdx = b * numPatches + pi;
-                bool isMasked = !NumOps.Equals(patchMask.Data.Span[queryIdx], NumOps.Zero);
-                if (!isMasked)
+                for (int j = 0; j < totalPositions; j++)
                 {
-                    for (int h = 0; h < _hiddenDimension; h++)
-                        aggregated.Data.Span[queryIdx * _hiddenDimension + h] =
-                            hidden.Data.Span[queryIdx * _hiddenDimension + h];
-                    continue;
-                }
-
-                double normI = 0;
-                for (int h = 0; h < _hiddenDimension; h++)
-                {
-                    double v = NumOps.ToDouble(hidden.Data.Span[(b * numPatches + pi) * _hiddenDimension + h]);
-                    normI += v * v;
-                }
-                normI = Math.Sqrt(normI) + 1e-8;
-
-                double maxScore = double.NegativeInfinity;
-                for (int bj = 0; bj < batchSize; bj++)
-                {
-                    for (int pj = 0; pj < numPatches; pj++)
-                    {
-                        int idx = bj * numPatches + pj;
-                        // Skip self-position so a masked query does not attend to itself.
-                        if (bj == b && pj == pi) { scores[idx] = double.NegativeInfinity; continue; }
-                        // Only aggregate over VISIBLE patches (mask == 0) across the full batch.
-                        if (!NumOps.Equals(patchMask.Data.Span[idx], NumOps.Zero))
-                        {
-                            scores[idx] = double.NegativeInfinity;
-                            continue;
-                        }
-                        double dot = 0, normJ = 0;
-                        for (int h = 0; h < _hiddenDimension; h++)
-                        {
-                            double vi = NumOps.ToDouble(hidden.Data.Span[(b * numPatches + pi) * _hiddenDimension + h]);
-                            double vj = NumOps.ToDouble(hidden.Data.Span[idx * _hiddenDimension + h]);
-                            dot += vi * vj;
-                            normJ += vj * vj;
-                        }
-                        normJ = Math.Sqrt(normJ) + 1e-8;
-                        scores[idx] = dot / (normI * normJ) / tau;
-                        if (scores[idx] > maxScore) maxScore = scores[idx];
-                    }
-                }
-
-                // Softmax over visible peers.
-                double denom = 0;
-                for (int k = 0; k < totalPositions; k++)
-                {
-                    if (double.IsNegativeInfinity(scores[k])) { weights[k] = 0; continue; }
-                    weights[k] = Math.Exp(scores[k] - maxScore);
-                    denom += weights[k];
-                }
-                if (denom < 1e-12)
-                {
-                    // All peers masked (pathological). Fall back to self-hidden.
-                    for (int h = 0; h < _hiddenDimension; h++)
-                        aggregated.Data.Span[(b * numPatches + pi) * _hiddenDimension + h] =
-                            hidden.Data.Span[(b * numPatches + pi) * _hiddenDimension + h];
-                    continue;
-                }
-                for (int k = 0; k < totalPositions; k++)
-                    weights[k] /= denom;
-
-                // Weighted sum of visible peers' hidden states (cross-batch + cross-patch).
-                for (int h = 0; h < _hiddenDimension; h++)
-                {
-                    double agg = 0;
-                    for (int k = 0; k < totalPositions; k++)
-                    {
-                        if (weights[k] == 0) continue;
-                        agg += weights[k] * NumOps.ToDouble(hidden.Data.Span[k * _hiddenDimension + h]);
-                    }
-                    aggregated.Data.Span[(b * numPatches + pi) * _hiddenDimension + h] = NumOps.FromDouble(agg);
+                    peerBiasData[i * totalPositions + j] = (i == j || maskData[j] > 0.0) ? -1e30 : 0.0;
                 }
             }
+            var peerBias = new Tensor<T>(new[] { totalPositions, totalPositions }, new Vector<T>(Array.ConvertAll(peerBiasData, NumOps.FromDouble)));
+            var weights = Engine.TensorSoftmax(Engine.TensorAdd(sim, peerBias), axis: 1);
+            var reconstructedFlat = Engine.TensorMatMul(weights, hiddenFlat);
+
+            var maskFlat = patchMask.Reshape(new[] { totalPositions, 1 });
+            var visibleFlat = visibleMask.Reshape(new[] { totalPositions, 1 });
+            aggregated = Engine.TensorAdd(
+                Engine.TensorMultiply(reconstructedFlat, maskFlat),
+                Engine.TensorMultiply(hiddenFlat, visibleFlat)).Reshape(hidden._shape);
+        }
+        else
+        {
+            aggregated = hidden;
         }
 
         // Feed the aggregated hidden states through the reconstruction head (the

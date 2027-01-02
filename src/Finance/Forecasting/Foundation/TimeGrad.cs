@@ -381,33 +381,36 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
                 throw new ArgumentException(
                     $"TimeGrad's target holds {target.Length} values; [{batch}, {_forecastHorizon}] needs {batch * _forecastHorizon}.",
                     nameof(target));
+            var targetFlat = Array.ConvertAll(target.ToArray(), NumOps.ToDouble);
             for (int b = 0; b < batch; b++)
                 for (int t = 0; t < _forecastHorizon; t++)
-                    future[b, t] = NumOps.ToDouble(target[b * _forecastHorizon + t]);
+                    future[b, t] = targetFlat[b * _forecastHorizon + t];
         }
 
         var random = RandomHelper.CreateSeededRandom(DrawSeed(draw));
-        var packed = new Tensor<T>(new[] { batch, PackedWidth });
-        var noise = new Tensor<T>(new[] { batch, _forecastHorizon });
+        var packedArr = new double[batch * PackedWidth];
+        var noiseArr = new double[batch * _forecastHorizon];
         for (int b = 0; b < batch; b++)
         {
             double scale = MeanScale(context, b);
             int row = b * PackedWidth;
             for (int t = 0; t < _contextLength; t++)
-                packed[row + t] = NumOps.FromDouble(context[b, t] / scale);
+                packedArr[row + t] = context[b, t] / scale;
             for (int t = 0; t < _forecastHorizon - 1; t++)
-                packed[row + _contextLength + t] = NumOps.FromDouble(future[b, t] / scale);
+                packedArr[row + _contextLength + t] = future[b, t] / scale;
             for (int t = 0; t < _forecastHorizon; t++)
             {
                 int k = random.Next(_numDiffusionSteps);
                 double eps = StandardNormal(random);
                 double noisy = _sqrtAlphasCumprod[k] * future[b, t] / scale + _sqrtOneMinusAlphasCumprod[k] * eps;
-                packed[row + TeacherForcedLength + t] = NumOps.FromDouble(noisy);
-                packed[row + TeacherForcedLength + _forecastHorizon + t] = NumOps.FromDouble(k);
-                noise[b * _forecastHorizon + t] = NumOps.FromDouble(eps);
+                packedArr[row + TeacherForcedLength + t] = noisy;
+                packedArr[row + TeacherForcedLength + _forecastHorizon + t] = k;
+                noiseArr[b * _forecastHorizon + t] = eps;
             }
         }
 
+        var packed = new Tensor<T>(new[] { batch, PackedWidth }, new Vector<T>(Array.ConvertAll(packedArr, NumOps.FromDouble)));
+        var noise = new Tensor<T>(new[] { batch, _forecastHorizon }, new Vector<T>(Array.ConvertAll(noiseArr, NumOps.FromDouble)));
         return (packed, noise);
     }
 
@@ -544,15 +547,16 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
         var paths = SampleForecasts(input, out int batch);
-        var mean = new Tensor<T>(new[] { batch, _forecastHorizon });
+        var meanArr = new double[batch * _forecastHorizon];
         for (int b = 0; b < batch; b++)
             for (int t = 0; t < _forecastHorizon; t++)
             {
                 double sum = 0;
                 for (int s = 0; s < _numSamples; s++) sum += paths[s, b, t];
-                mean[b * _forecastHorizon + t] = NumOps.FromDouble(sum / _numSamples);
+                meanArr[b * _forecastHorizon + t] = sum / _numSamples;
             }
 
+        var mean = new Tensor<T>(new[] { batch, _forecastHorizon }, new Vector<T>(Array.ConvertAll(meanArr, NumOps.FromDouble)));
         return input.Rank == 1 ? Engine.Reshape(mean, new[] { _forecastHorizon }) : mean;
     }
 
@@ -563,7 +567,7 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
             if (double.IsNaN(q) || q < 0 || q > 1)
                 throw new ArgumentOutOfRangeException(nameof(quantiles), $"Quantile {q} is outside [0, 1].");
         var paths = SampleForecasts(input, out int batch);
-        var result = new Tensor<T>(new[] { batch, _forecastHorizon, quantiles.Length });
+        var outArr = new double[batch * _forecastHorizon * quantiles.Length];
         var values = new double[_numSamples];
         for (int b = 0; b < batch; b++)
             for (int t = 0; t < _forecastHorizon; t++)
@@ -575,12 +579,12 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
                     double position = quantiles[q] * (_numSamples - 1);
                     int lower = (int)Math.Floor(position);
                     int upper = Math.Min(lower + 1, _numSamples - 1);
-                    double value = values[lower] + (position - lower) * (values[upper] - values[lower]);
-                    result[(b * _forecastHorizon + t) * quantiles.Length + q] = NumOps.FromDouble(value);
+                    outArr[(b * _forecastHorizon + t) * quantiles.Length + q] =
+                        values[lower] + (position - lower) * (values[upper] - values[lower]);
                 }
             }
 
-        return result;
+        return new Tensor<T>(new[] { batch, _forecastHorizon, quantiles.Length }, new Vector<T>(Array.ConvertAll(outArr, NumOps.FromDouble)));
     }
 
     /// <summary>
@@ -621,41 +625,44 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
             var x = new double[paths];
             var hiddenStates = new Tensor<T>?[network.RecurrentLayerCount];
             var cellStates = new Tensor<T>?[network.RecurrentLayerCount];
-            var contextSteps = new Tensor<T>(new[] { paths, _contextLength, TargetDimension });
+            var contextFlat = new double[paths * _contextLength];
             for (int p = 0; p < paths; p++)
                 for (int i = 0; i < _contextLength; i++)
-                    contextSteps[p * _contextLength + i] = NumOps.FromDouble(values[p, i]);
+                    contextFlat[p * _contextLength + i] = values[p, i];
+            var contextSteps = new Tensor<T>(new[] { paths, _contextLength, TargetDimension }, new Vector<T>(Array.ConvertAll(contextFlat, NumOps.FromDouble)));
+            var stepScalars = Array.ConvertAll(Enumerable.Range(0, _numDiffusionSteps).ToArray(), s => NumOps.FromDouble(s));
+            var stepTensors = new Tensor<T>[_numDiffusionSteps];
+            for (int k = 0; k < _numDiffusionSteps; k++)
+            {
+                var st = new Tensor<T>(new[] { paths, 1 });
+                st.Data.Span.Fill(stepScalars[k]);
+                stepTensors[k] = st;
+            }
             // The RNN reads the context once; each sampled value then advances it by one step.
             var condition = network.AdvanceHistory(Engine, contextSteps, hiddenStates, cellStates);
+            var prevFlat = new double[paths];
             for (int t = 0; t < _forecastHorizon; t++)
             {
                 int length = _contextLength + t;
                 if (t > 0)
                 {
-                    var previous = new Tensor<T>(new[] { paths, 1, TargetDimension });
-                    for (int p = 0; p < paths; p++) previous[p] = NumOps.FromDouble(values[p, length - 1]);
+                    for (int p = 0; p < paths; p++) prevFlat[p] = values[p, length - 1];
+                    var previous = new Tensor<T>(new[] { paths, 1, TargetDimension }, new Vector<T>(Array.ConvertAll(prevFlat, NumOps.FromDouble)));
                     condition = network.AdvanceHistory(Engine, previous, hiddenStates, cellStates);
                 }
 
                 for (int p = 0; p < paths; p++) x[p] = StandardNormal(randoms[p % batch]);
                 for (int k = _numDiffusionSteps - 1; k >= 0; k--)
                 {
-                    var noisy = new Tensor<T>(new[] { paths, TargetDimension });
-                    var steps = new Tensor<T>(new[] { paths, 1 });
-                    T stepValue = NumOps.FromDouble(k);
-                    for (int p = 0; p < paths; p++)
-                    {
-                        noisy[p] = NumOps.FromDouble(x[p]);
-                        steps[p] = stepValue;
-                    }
-
-                    var eps = network.PredictNoise(Engine, noisy, condition, network.StepEmbedding(Engine, steps));
+                    var noisy = new Tensor<T>(new[] { paths, TargetDimension }, new Vector<T>(Array.ConvertAll(x, NumOps.FromDouble)));
+                    var eps = network.PredictNoise(Engine, noisy, condition, network.StepEmbedding(Engine, stepTensors[k]));
+                    var epsFlat = Array.ConvertAll(eps.ToArray(), NumOps.ToDouble);
                     double noiseCoefficient = _betas[k] / _sqrtOneMinusAlphasCumprod[k];
                     double inverseSqrtAlpha = 1.0 / Math.Sqrt(_alphas[k]);
                     double sigma = Math.Sqrt(_posteriorVariance[k]);
                     for (int p = 0; p < paths; p++)
                     {
-                        double mean = inverseSqrtAlpha * (x[p] - noiseCoefficient * NumOps.ToDouble(eps[p]));
+                        double mean = inverseSqrtAlpha * (x[p] - noiseCoefficient * epsFlat[p]);
                         x[p] = k > 0 ? mean + sigma * StandardNormal(randoms[p % batch]) : mean;
                     }
                 }
@@ -700,11 +707,12 @@ public partial class TimeGrad<T> : TimeSeriesFoundationModelBase<T>
 
         if (length < _contextLength)
             throw new ArgumentException($"TimeGrad needs at least {_contextLength} past steps; got {length}.", nameof(input));
+        var inputFlat = Array.ConvertAll(input.ToArray(), NumOps.ToDouble);
         var rows = new double[batch, _contextLength];
         int offset = length - _contextLength;
         for (int b = 0; b < batch; b++)
             for (int t = 0; t < _contextLength; t++)
-                rows[b, t] = NumOps.ToDouble(input[b * length + offset + t]);
+                rows[b, t] = inputFlat[b * length + offset + t];
         return rows;
     }
 

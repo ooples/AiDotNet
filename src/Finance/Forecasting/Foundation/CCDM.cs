@@ -536,20 +536,19 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         }
 
         int windows = input.Length / perWindow;
-        var values = input.ToArray();
+        var values = Array.ConvertAll(input.ToArray(), NumOps.ToDouble);
         var result = new List<Window>(windows);
         for (int w = 0; w < windows; w++)
         {
             var mean = new double[_numFeatures];
             var std = new double[_numFeatures];
-            var tokens = new Tensor<T>(new[] { 1, _numFeatures, _contextLength });
-            var span = tokens.Data.Span;
+            var tokenVals = new double[_numFeatures * _contextLength];
             for (int f = 0; f < _numFeatures; f++)
             {
                 double sum = 0, sumSq = 0;
                 for (int t = 0; t < _contextLength; t++)
                 {
-                    double v = NumOps.ToDouble(values[w * perWindow + t * _numFeatures + f]);
+                    double v = values[w * perWindow + t * _numFeatures + f];
                     sum += v; sumSq += v * v;
                 }
                 double m = sum / _contextLength;
@@ -558,10 +557,11 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
                 mean[f] = m; std[f] = s;
                 for (int t = 0; t < _contextLength; t++)
                 {
-                    double v = NumOps.ToDouble(values[w * perWindow + t * _numFeatures + f]);
-                    span[f * _contextLength + t] = NumOps.FromDouble((v - m) / s);
+                    double v = values[w * perWindow + t * _numFeatures + f];
+                    tokenVals[f * _contextLength + t] = (v - m) / s;
                 }
             }
+            var tokens = new Tensor<T>(new[] { 1, _numFeatures, _contextLength }, new Vector<T>(Array.ConvertAll(tokenVals, NumOps.FromDouble)));
             result.Add(new Window(tokens, mean, std));
         }
         return result;
@@ -571,7 +571,7 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     private List<double[]> SplitTargets(Tensor<T> target, int windows)
     {
         int perWindow = _forecastHorizon * _numFeatures;
-        var values = target.ToArray();
+        var values = Array.ConvertAll(target.ToArray(), NumOps.ToDouble);
         var result = new List<double[]>(windows);
         for (int w = 0; w < windows; w++)
         {
@@ -581,7 +581,7 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
             for (int i = 0; i < perWindow; i++)
             {
                 int src = w * perWindow + i;
-                row[i] = src < values.Length ? NumOps.ToDouble(values[src]) : double.NaN;
+                row[i] = src < values.Length ? values[src] : double.NaN;
             }
             result.Add(row);
         }
@@ -826,21 +826,23 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
                 : rand.Next(_diffusionSteps);
         }
 
-        var noise = new Tensor<T>(new[] { rows, _forecastHorizon, _numFeatures });
-        var noisy = new Tensor<T>(new[] { rows, _forecastHorizon, _numFeatures });
-        var noiseSpan = noise.Data.Span;
-        var noisySpan = noisy.Data.Span;
+        var sqrtAlphaFlat = Array.ConvertAll(_sqrtAlphasCumprod.ToArray(), NumOps.ToDouble);
+        var sqrtOneMinusFlat = Array.ConvertAll(_sqrtOneMinusAlphasCumprod.ToArray(), NumOps.ToDouble);
+        var noiseArr = new double[rows * perRow];
+        var noisyArr = new double[rows * perRow];
         for (int r = 0; r < rows; r++)
         {
-            double a = NumOps.ToDouble(_sqrtAlphasCumprod[steps[r]]);
-            double b = NumOps.ToDouble(_sqrtOneMinusAlphasCumprod[steps[r]]);
+            double a = sqrtAlphaFlat[steps[r]];
+            double b = sqrtOneMinusFlat[steps[r]];
             for (int i = 0; i < perRow; i++)
             {
-                T epsilon = SampleStandardNormal(rand);
-                noiseSpan[r * perRow + i] = epsilon;
-                noisySpan[r * perRow + i] = NumOps.FromDouble(a * clean[i] + b * NumOps.ToDouble(epsilon));
+                double epsilon = SeededNoiseTensors.NextStandardNormal(rand);
+                noiseArr[r * perRow + i] = epsilon;
+                noisyArr[r * perRow + i] = a * clean[i] + b * epsilon;
             }
         }
+        var noise = new Tensor<T>(new[] { rows, _forecastHorizon, _numFeatures }, new Vector<T>(Array.ConvertAll(noiseArr, NumOps.FromDouble)));
+        var noisy = new Tensor<T>(new[] { rows, _forecastHorizon, _numFeatures }, new Vector<T>(Array.ConvertAll(noisyArr, NumOps.FromDouble)));
         return new DenoisingDraw(window, noisy, noise, steps, clean);
     }
 
@@ -906,15 +908,15 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
         if (n > 0)
         {
+            var sqrtAlphaFlat = Array.ConvertAll(_sqrtAlphasCumprod.ToArray(), NumOps.ToDouble);
+            var sqrtOneMinusFlat = Array.ConvertAll(_sqrtOneMinusAlphasCumprod.ToArray(), NumOps.ToDouble);
             foreach (var mode in new[] { false, true })
             {
                 foreach (var draw in draws)
                 {
-                    var negNoisy = new Tensor<T>(new[] { rows * n, _forecastHorizon, _numFeatures });
-                    var negNoise = new Tensor<T>(new[] { rows * n, _forecastHorizon, _numFeatures });
+                    var negNoisyArr = new double[rows * n * perRow];
+                    var negNoiseArr = new double[rows * n * perRow];
                     var negSteps = new int[rows * n];
-                    var noisySpan = negNoisy.Data.Span;
-                    var noiseSpan = negNoise.Data.Span;
                     for (int j = 0; j < n; j++)
                     {
                         var augmented = mode
@@ -924,16 +926,18 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
                         {
                             int row = r * n + j;
                             negSteps[row] = draw.Steps[r];
-                            double a = NumOps.ToDouble(_sqrtAlphasCumprod[draw.Steps[r]]);
-                            double b = NumOps.ToDouble(_sqrtOneMinusAlphasCumprod[draw.Steps[r]]);
+                            double a = sqrtAlphaFlat[draw.Steps[r]];
+                            double b = sqrtOneMinusFlat[draw.Steps[r]];
                             for (int i = 0; i < perRow; i++)
                             {
-                                T epsilon = SampleStandardNormal(negativeRandom);
-                                noiseSpan[row * perRow + i] = epsilon;
-                                noisySpan[row * perRow + i] = NumOps.FromDouble(a * augmented[i] + b * NumOps.ToDouble(epsilon));
+                                double epsilon = SeededNoiseTensors.NextStandardNormal(negativeRandom);
+                                negNoiseArr[row * perRow + i] = epsilon;
+                                negNoisyArr[row * perRow + i] = a * augmented[i] + b * epsilon;
                             }
                         }
                     }
+                    var negNoisy = new Tensor<T>(new[] { rows * n, _forecastHorizon, _numFeatures }, new Vector<T>(Array.ConvertAll(negNoisyArr, NumOps.FromDouble)));
+                    var negNoise = new Tensor<T>(new[] { rows * n, _forecastHorizon, _numFeatures }, new Vector<T>(Array.ConvertAll(negNoiseArr, NumOps.FromDouble)));
                     inputs.Add(negNoisy);
                     inputs.Add(StepFrequencies(negSteps, rows * n));
                     targets.Add(negNoise);
@@ -1185,23 +1189,23 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// </summary>
     private Tensor<T> Summarize(Tensor<T> paths, Window window, int samples, int perRow, double[]? quantiles)
     {
-        var values = paths.ToArray();
+        var values = Array.ConvertAll(paths.ToArray(), NumOps.ToDouble);
         var levels = quantiles ?? new[] { 0.5 };
-        var result = new Tensor<T>(quantiles is null
+        var shape = quantiles is null
             ? new[] { 1, _forecastHorizon, _numFeatures }
-            : new[] { 1, _forecastHorizon, _numFeatures, levels.Length });
-        var span = result.Data.Span;
+            : new[] { 1, _forecastHorizon, _numFeatures, levels.Length };
+        var outVals = new double[perRow * levels.Length];
         var column = new double[samples];
         for (int i = 0; i < perRow; i++)
         {
             int f = i % _numFeatures;
             for (int s = 0; s < samples; s++)
-                column[s] = NumOps.ToDouble(values[s * perRow + i]) * window.Std[f] + window.Mean[f];
+                column[s] = values[s * perRow + i] * window.Std[f] + window.Mean[f];
             Array.Sort(column);
             for (int q = 0; q < levels.Length; q++)
-                span[i * levels.Length + q] = NumOps.FromDouble(EmpiricalQuantile(column, levels[q]));
+                outVals[i * levels.Length + q] = EmpiricalQuantile(column, levels[q]);
         }
-        return result;
+        return new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(outVals, NumOps.FromDouble)));
     }
 
     /// <summary>Linearly interpolated empirical quantile of a sorted sample (the median for 0.5).</summary>
@@ -1251,8 +1255,7 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         for (int w = 0; w < windows.Count; w++)
         {
             var clean = NormalizeTarget(windows[w], targets[w]);
-            var cleanTensor = new Tensor<T>(new[] { perRow });
-            for (int i = 0; i < perRow; i++) cleanTensor[i] = NumOps.FromDouble(clean[i]);
+            var cleanTensor = new Tensor<T>(new[] { perRow }, new Vector<T>(Array.ConvertAll(clean, NumOps.FromDouble)));
             var (noisy, noise, steps) = BuildDeterministicDenoisingBatch(
                 cleanTensor, perRow, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
             draws.Add(new DenoisingDraw(

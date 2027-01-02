@@ -405,15 +405,16 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
                 throw new ArgumentException(
                     $"DiffusionTS's target holds {target.Length} values; [{batch}, {_forecastHorizon}, {_numFeatures}] needs " +
                     $"{batch * _forecastHorizon * _numFeatures}.", nameof(target));
+            var targetFlat = Array.ConvertAll(target.ToArray(), NumOps.ToDouble);
             for (int b = 0; b < batch; b++)
                 for (int t = 0; t < _forecastHorizon; t++)
                     for (int f = 0; f < _numFeatures; f++)
-                        future[b, t, f] = NumOps.ToDouble(target[(b * _forecastHorizon + t) * _numFeatures + f]);
+                        future[b, t, f] = targetFlat[(b * _forecastHorizon + t) * _numFeatures + f];
         }
 
         var random = RandomHelper.CreateSeededRandom(DrawSeed(draw));
-        var packed = new Tensor<T>(new[] { batch, PackedWidth });
-        var objective = new Tensor<T>(new[] { batch, ObjectiveWidth });
+        var packedArr = new double[batch * PackedWidth];
+        var objectiveArr = new double[batch * ObjectiveWidth];
         var clean = new double[Window * _numFeatures];
         bool l2 = _options.ReconstructionLoss == DiffusionReconstructionLoss.L2;
         int terms = _options.UseFourierLoss ? 3 : 1;
@@ -430,17 +431,19 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
             int k = random.Next(_numDiffusionSteps);
             int row = b * PackedWidth;
             for (int i = 0; i < WindowValues; i++)
-                packed[row + i] = NumOps.FromDouble(
-                    _sqrtAlphasCumprod[k] * clean[i] + _sqrtOneMinusAlphasCumprod[k] * StandardNormal(random));
-            packed[row + WindowValues] = NumOps.FromDouble(k);
+                packedArr[row + i] =
+                    _sqrtAlphasCumprod[k] * clean[i] + _sqrtOneMinusAlphasCumprod[k] * StandardNormal(random);
+            packedArr[row + WindowValues] = k;
             // Both sides are multiplied by this scale, so the mean loss over the row is the reference's weighted mean.
             double scale = l2 ? Math.Sqrt(terms * _lossWeight[k]) : terms * _lossWeight[k];
-            packed[row + WindowValues + 1] = NumOps.FromDouble(scale);
+            packedArr[row + WindowValues + 1] = scale;
 
             var targetRow = ObjectiveOf(clean, scale);
-            for (int i = 0; i < targetRow.Length; i++) objective[b * ObjectiveWidth + i] = NumOps.FromDouble(targetRow[i]);
+            Array.Copy(targetRow, 0, objectiveArr, b * ObjectiveWidth, targetRow.Length);
         }
 
+        var packed = new Tensor<T>(new[] { batch, PackedWidth }, new Vector<T>(Array.ConvertAll(packedArr, NumOps.FromDouble)));
+        var objective = new Tensor<T>(new[] { batch, ObjectiveWidth }, new Vector<T>(Array.ConvertAll(objectiveArr, NumOps.FromDouble)));
         return (packed, objective);
     }
 
@@ -509,17 +512,20 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
 
     private (Tensor<T> Cosine, Tensor<T> Sine) FourierBasis()
     {
-        var cosine = new Tensor<T>(new[] { Window, Window });
-        var sine = new Tensor<T>(new[] { Window, Window });
+        var cosArr = new double[Window * Window];
+        var sinArr = new double[Window * Window];
         for (int t = 0; t < Window; t++)
             for (int k = 0; k < Window; k++)
             {
                 double angle = 2.0 * Math.PI * k * t / Window;
-                cosine[t * Window + k] = NumOps.FromDouble(Math.Cos(angle) / Window);
-                sine[t * Window + k] = NumOps.FromDouble(-Math.Sin(angle) / Window);
+                cosArr[t * Window + k] = Math.Cos(angle) / Window;
+                sinArr[t * Window + k] = -Math.Sin(angle) / Window;
             }
 
-        return (cosine, sine);
+        var shape = new[] { Window, Window };
+        return (
+            new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(cosArr, NumOps.FromDouble))),
+            new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(sinArr, NumOps.FromDouble))));
     }
 
     #endregion
@@ -551,14 +557,11 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
         double tail = (1.0 - confidenceLevel) / 2.0;
         // One set of generated windows serves the mean and both bounds; each set costs NumDiffusionSteps denoiser passes.
         var windows = SampleWindows(input, out int batch);
-        var bounds = QuantilesOf(windows, batch, new[] { tail, 1.0 - tail }, PointShape(input));
-        var lower = new Tensor<T>(PointShape(input));
-        var upper = new Tensor<T>(PointShape(input));
-        for (int i = 0; i < lower.Length; i++)
-        {
-            lower[i] = bounds[2 * i];
-            upper[i] = bounds[2 * i + 1];
-        }
+        var pointShape = PointShape(input);
+        var bounds = QuantilesOf(windows, batch, new[] { tail, 1.0 - tail }, pointShape);
+        int lastAxis = bounds.Rank - 1;
+        var lower = Engine.Reshape(Engine.TensorNarrow(bounds, lastAxis, 0, 1).Contiguous(), pointShape);
+        var upper = Engine.Reshape(Engine.TensorNarrow(bounds, lastAxis, 1, 1).Contiguous(), pointShape);
 
         return (MeanOf(windows, batch, input), lower, upper);
     }
@@ -591,16 +594,17 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
 
     private Tensor<T> MeanOf(double[,,] windows, int batch, Tensor<T> input)
     {
-        var mean = new Tensor<T>(new[] { batch, _forecastHorizon, _numFeatures });
         int values = _forecastHorizon * _numFeatures;
+        var meanArr = new double[batch * values];
         for (int b = 0; b < batch; b++)
             for (int i = 0; i < values; i++)
             {
                 double sum = 0;
                 for (int s = 0; s < _numSamples; s++) sum += windows[s, b, i];
-                mean[b * values + i] = NumOps.FromDouble(sum / _numSamples);
+                meanArr[b * values + i] = sum / _numSamples;
             }
 
+        var mean = new Tensor<T>(new[] { batch, _forecastHorizon, _numFeatures }, new Vector<T>(Array.ConvertAll(meanArr, NumOps.FromDouble)));
         return IsUnbatched(input) ? Engine.Reshape(mean, new[] { _forecastHorizon, _numFeatures }) : mean;
     }
 
@@ -618,7 +622,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
     {
         int values = _forecastHorizon * _numFeatures;
         var shape = pointShape.Concat(new[] { quantiles.Length }).ToArray();
-        var result = new Tensor<T>(shape);
+        var outArr = new double[batch * values * quantiles.Length];
         var sorted = new double[_numSamples];
         for (int b = 0; b < batch; b++)
             for (int i = 0; i < values; i++)
@@ -630,12 +634,12 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
                     double position = quantiles[q] * (_numSamples - 1);
                     int lower = (int)Math.Floor(position);
                     int upper = Math.Min(lower + 1, _numSamples - 1);
-                    result[(b * values + i) * quantiles.Length + q] =
-                        NumOps.FromDouble(sorted[lower] + (position - lower) * (sorted[upper] - sorted[lower]));
+                    outArr[(b * values + i) * quantiles.Length + q] =
+                        sorted[lower] + (position - lower) * (sorted[upper] - sorted[lower]);
                 }
             }
 
-        return result;
+        return new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(outArr, NumOps.FromDouble)));
     }
 
     /// <summary>
@@ -683,26 +687,28 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
             using var compiler = compile ? new CompiledNeuralPredictor<T>.StepCompiler(s_capture.Strict) : null;
             var noisy = new Tensor<T>(new[] { paths, Window, _numFeatures });
             var steps = new Tensor<T>(new[] { paths, 1 });
+            var noisyFlat = new double[paths * Window * _numFeatures];
+            var stepScalars = Array.ConvertAll(Enumerable.Range(0, _numDiffusionSteps).ToArray(), s => NumOps.FromDouble(s));
             for (int k = _numDiffusionSteps - 1; k >= 0; k--)
             {
+                steps.Data.Span.Fill(stepScalars[k]);
                 for (int p = 0; p < paths; p++)
-                {
-                    steps[p] = NumOps.FromDouble(k);
                     for (int t = 0; t < Window; t++)
                         for (int f = 0; f < _numFeatures; f++)
-                            noisy[(p * Window + t) * _numFeatures + f] = NumOps.FromDouble(x[p, t, f]);
-                }
+                            noisyFlat[(p * Window + t) * _numFeatures + f] = x[p, t, f];
+                Array.ConvertAll(noisyFlat, NumOps.FromDouble).CopyTo(noisy.Data.Span);
 
                 var clean = compiler is null
                     ? network.PredictCleanWindow(Engine, noisy, steps)
                     : compiler.Execute([noisy, steps], k, leaves => network.PredictCleanWindow(Engine, leaves[0], leaves[1]));
+                var cleanFlat = Array.ConvertAll(clean.ToArray(), NumOps.ToDouble);
                 double sigma = Math.Sqrt(_posteriorVariance[k]);
                 double bound = _options.DenoisedClip ?? double.PositiveInfinity;
                 for (int p = 0; p < paths; p++)
                     for (int t = 0; t < Window; t++)
                         for (int f = 0; f < _numFeatures; f++)
                         {
-                            double predicted = Math.Max(-bound, Math.Min(bound, NumOps.ToDouble(clean[(p * Window + t) * _numFeatures + f])));
+                            double predicted = Math.Max(-bound, Math.Min(bound, cleanFlat[(p * Window + t) * _numFeatures + f]));
                             x[p, t, f] = k > 0
                                 ? _posteriorMeanClean[k] * predicted + _posteriorMeanNoisy[k] * x[p, t, f] + sigma * StandardNormal(randoms[p % batch])
                                 : predicted;
@@ -769,12 +775,13 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredicti
 
         if (length < _sequenceLength)
             throw new ArgumentException($"DiffusionTS needs at least {_sequenceLength} past steps; got {length}.", nameof(input));
+        var inputFlat = Array.ConvertAll(input.ToArray(), NumOps.ToDouble);
         var rows = new double[batch, _sequenceLength, _numFeatures];
         int offset = length - _sequenceLength;
         for (int b = 0; b < batch; b++)
             for (int t = 0; t < _sequenceLength; t++)
                 for (int f = 0; f < _numFeatures; f++)
-                    rows[b, t, f] = NumOps.ToDouble(input[(b * length + offset + t) * _numFeatures + f]);
+                    rows[b, t, f] = inputFlat[(b * length + offset + t) * _numFeatures + f];
         return rows;
     }
 

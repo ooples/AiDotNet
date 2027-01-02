@@ -384,26 +384,29 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         int batch = Math.Max(1, _trainingBatchSize);
         var timesteps = new int[batch];
         var dropConditioning = new bool[batch];
-        var epsilonTrue = new Tensor<T>(new[] { batch, outputLen });
-        var xt = new Tensor<T>(new[] { batch, outputLen });
+        var targetFlat = Array.ConvertAll(target.ToArray(), NumOps.ToDouble);
+        var sqrtAlphaFlat = Array.ConvertAll(_sqrtAlphasCumprod.ToArray(), NumOps.ToDouble);
+        var sqrtOneMinusFlat = Array.ConvertAll(_sqrtOneMinusAlphasCumprod.ToArray(), NumOps.ToDouble);
+        var epsArr = new double[batch * outputLen];
+        var xtArr = new double[batch * outputLen];
         for (int b = 0; b < batch; b++)
         {
             int tb = rand.Next(_numDiffusionSteps);
             timesteps[b] = tb;
             dropConditioning[b] = rand.NextDouble() < _unconditionalProbability;
-            T sqrtAlphaBar = _sqrtAlphasCumprod[tb];
-            T sqrtOneMinus = _sqrtOneMinusAlphasCumprod[tb];
+            double sqrtAlphaBar = sqrtAlphaFlat[tb];
+            double sqrtOneMinus = sqrtOneMinusFlat[tb];
             for (int i = 0; i < outputLen; i++)
             {
-                T noise = SampleStandardNormal(rand);
-                T y = i < target.Length ? target[i] : NumOps.Zero;
+                double noise = SeededNoiseTensors.NextStandardNormal(rand);
+                double y = i < targetFlat.Length ? targetFlat[i] : 0.0;
                 int flat = b * outputLen + i;
-                epsilonTrue.Data.Span[flat] = noise;
-                xt.Data.Span[flat] = NumOps.Add(
-                    NumOps.Multiply(sqrtAlphaBar, y),
-                    NumOps.Multiply(sqrtOneMinus, noise));
+                epsArr[flat] = noise;
+                xtArr[flat] = sqrtAlphaBar * y + sqrtOneMinus * noise;
             }
         }
+        var epsilonTrue = new Tensor<T>(new[] { batch, outputLen }, new Vector<T>(Array.ConvertAll(epsArr, NumOps.FromDouble)));
+        var xt = new Tensor<T>(new[] { batch, outputLen }, new Vector<T>(Array.ConvertAll(xtArr, NumOps.FromDouble)));
         // The denoiser's input row carries no parameter dependency (x_t, the conditioning copy and the timestep
         // encoding), so it is built here and handed to the shared fused session as the step's input: a compiled
         // plan replays each step's own draws.
@@ -495,6 +498,9 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         int rowLen = xtCols + condLen + DiffusionTimestepEmbeddingDim;
         var packed = new Tensor<T>(new[] { rows, rowLen });
         var din = packed.Data.Span;
+        var xtArr = xt.ToArray();
+        var condArr = condFlat is null ? Array.Empty<T>() : condFlat.ToArray();
+        T zero = NumOps.Zero;
         for (int r = 0; r < rows; r++)
         {
             int stepR = timesteps.Count == 1 ? timesteps[0] : timesteps[r];
@@ -504,14 +510,14 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             for (int i = 0; i < xtCols; i++)
             {
                 int flat = r * xtCols + i;
-                din[baseIdx + i] = flat < xt.Length ? xt[flat] : NumOps.Zero;
+                din[baseIdx + i] = flat < xtArr.Length ? xtArr[flat] : zero;
             }
 
             // The unconditional branch keeps the same row WIDTH with the conditioning zeroed, so
             // classifier-free guidance blends two estimates from one lazily-sized projection
             // rather than baking a second input width on the first unconditional call.
-            if (!dropR && condFlat is not null)
-                for (int i = 0; i < condLen; i++) din[baseIdx + xtCols + i] = condFlat[condStart + i];
+            if (dropR == false && condArr.Length > 0)
+                for (int i = 0; i < condLen; i++) din[baseIdx + xtCols + i] = condArr[condStart + i];
 
             WriteDiffusionTimestepEmbedding(
                 din.Slice(baseIdx + xtCols + condLen, DiffusionTimestepEmbeddingDim), stepR);
@@ -615,21 +621,24 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             : RandomHelper.CreateSecureRandom();
 
         // Start from pure Gaussian noise
-        var xt = new Tensor<T>(new[] { samples, outputLen });
-        for (int i = 0; i < samples * outputLen; i++)
-            xt.Data.Span[i] = SampleStandardNormal(rand);
+        var xtInit = new double[samples * outputLen];
+        for (int i = 0; i < xtInit.Length; i++)
+            xtInit[i] = SeededNoiseTensors.NextStandardNormal(rand);
+        var xt = new Tensor<T>(new[] { samples, outputLen }, new Vector<T>(Array.ConvertAll(xtInit, NumOps.FromDouble)));
 
         // Per-step update coefficients, computed once for the whole schedule.
         T eps10 = NumOps.FromDouble(1e-10);
-        T[] noiseCoeffTable, sqrtAlphaTable, sigmaTable;
+        T guidanceT = NumOps.FromDouble(_guidanceScale);
+        T zeroT = NumOps.Zero;
+        T[] noiseCoeffTable, sqrtAlphaPlusEpsTable, sigmaTable;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var betas = Tensor<T>.FromVector(_betas);
             var abar = Tensor<T>.FromVector(_alphasCumprod);
-            // beta_t / (sqrt(1 - alpha-bar_t) + eps), sqrt(alpha_t) and sigma_t = sqrt(beta_t).
+            // beta_t / (sqrt(1 - alpha-bar_t) + eps), sqrt(alpha_t) + eps and sigma_t = sqrt(beta_t).
             var sqrtOneMinusAbar = Engine.TensorSqrt(Engine.TensorSubtract(Engine.TensorFullLike(abar, NumOps.One), abar));
             noiseCoeffTable = Engine.TensorDivide(betas, Engine.TensorAddScalar(sqrtOneMinusAbar, eps10)).ToArray();
-            sqrtAlphaTable = Engine.TensorSqrt(Tensor<T>.FromVector(_alphas)).ToArray();
+            sqrtAlphaPlusEpsTable = Engine.TensorAddScalar(Engine.TensorSqrt(Tensor<T>.FromVector(_alphas)), eps10).ToArray();
             sigmaTable = Engine.TensorSqrt(betas).ToArray();
         }
 
@@ -654,7 +663,6 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
                 //   eps_guided = eps_uncond + scale * (eps_cond - eps_uncond)
                 // Built out of Engine SIMD ops so the per-element work
                 // vectorises at paper scale (outputLen x hiddenDim >= 1024).
-                T guidanceT = NumOps.FromDouble(_guidanceScale);
                 var delta = Engine.TensorSubtract(epsCond, epsUncond);
                 var weighted = Engine.TensorMultiplyScalar(delta, guidanceT);
                 epsGuided = Engine.TensorAdd(epsUncond, weighted);
@@ -666,8 +674,8 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
 
             // DDPM reverse step: x_{t-1} = (x_t - beta_t/sqrt(1-alpha_bar_t) * eps) / sqrt(alpha_t) + sigma_t * z
             T noiseCoeffT = noiseCoeffTable[t];
-            T sqrtAlphaT = sqrtAlphaTable[t];
-            T sigmaT = t > 0 ? sigmaTable[t] : NumOps.Zero;
+            T sqrtAlphaPlusEpsT = sqrtAlphaPlusEpsTable[t];
+            T sigmaT = t > 0 ? sigmaTable[t] : zeroT;
 
             int epsCols = samples > 0 ? epsGuided.Length / samples : 0;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -693,15 +701,20 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
 
                 var meanT = Engine.TensorDivideScalar(
                     Engine.TensorSubtract(xt, Engine.TensorMultiplyScalar(epsAligned, noiseCoeffT)),
-                    NumOps.Add(sqrtAlphaT, eps10));
+                    sqrtAlphaPlusEpsT);
 
                 // Noise in the same row-major draw order; none is drawn at the last step.
-                var z = new Tensor<T>(gridShape);
+                Tensor<T> z;
                 if (t > 0)
                 {
-                    var zSpan = z.Data.Span;
-                    for (int k = 0; k < samples * outputLen; k++)
-                        zSpan[k] = SampleStandardNormal(rand);
+                    var zArr = new double[samples * outputLen];
+                    for (int k = 0; k < zArr.Length; k++)
+                        zArr[k] = SeededNoiseTensors.NextStandardNormal(rand);
+                    z = new Tensor<T>(gridShape, new Vector<T>(Array.ConvertAll(zArr, NumOps.FromDouble)));
+                }
+                else
+                {
+                    z = new Tensor<T>(gridShape);
                 }
 
                 xt = Engine.TensorAdd(meanT, Engine.TensorMultiplyScalar(z, sigmaT));
@@ -728,18 +741,19 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             // NaN compares equal to everything under the reference comparer, so where it lands (and
             // which value becomes the median) depends on the comparison sort itself. Run that exact
             // sort for every column so NaN is placed precisely where it always was.
-            var result = new Tensor<T>(new[] { outputLen });
-            var column = new T[samples];
+            var pathsFlat = Array.ConvertAll(paths.ToArray(), NumOps.ToDouble);
+            var outVals = new double[outputLen];
+            var column = new double[samples];
             for (int i = 0; i < outputLen; i++)
             {
-                for (int s = 0; s < samples; s++) column[s] = paths[s * outputLen + i];
-                Array.Sort(column, (a, b) => NumOps.LessThan(a, b) ? -1 : NumOps.LessThan(b, a) ? 1 : 0);
-                result[i] = (samples % 2) == 1
+                for (int s = 0; s < samples; s++) column[s] = pathsFlat[s * outputLen + i];
+                Array.Sort(column, (a, b) => a < b ? -1 : b < a ? 1 : 0);
+                outVals[i] = (samples % 2) == 1
                     ? column[samples / 2]
-                    : NumOps.Divide(NumOps.Add(column[samples / 2 - 1], column[samples / 2]), NumOps.FromDouble(2.0));
+                    : (column[samples / 2 - 1] + column[samples / 2]) / 2.0;
             }
 
-            return result;
+            return new Tensor<T>(new[] { outputLen }, new Vector<T>(Array.ConvertAll(outVals, NumOps.FromDouble)));
         }
 
         var sorted = Engine.TensorSort(grid, 0, false).Values;
