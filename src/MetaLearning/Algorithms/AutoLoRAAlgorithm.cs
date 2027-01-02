@@ -144,7 +144,8 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
 
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
+        var rankRegs = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
 
@@ -174,12 +175,10 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             }
 
             // Evaluate on query set
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
 
             // Add rank regularization: penalize active rank (encourages sparsity)
-            T rankReg = ComputeRankRegularization(selectionWeights);
-            var totalLoss = NumOps.Add(queryLoss, NumOps.Multiply(rankRegularization, rankReg));
-            losses.Add(totalLoss);
+            rankRegs.Add(ComputeRankRegularization(selectionWeights));
 
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
@@ -196,7 +195,10 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _selectionLogits, _algoOptions.OuterLearningRate, ComputeAutoLoRALoss);
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _rankComponents, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeAutoLoRALoss);
 
-        return ComputeMean(losses);
+        var totalLosses = Engine.Add(
+            new Vector<T>(queryLosses),
+            Engine.Multiply(new Vector<T>(rankRegs), rankRegularization));
+        return totalLosses.Length == 0 ? NumOps.Zero : Engine.Mean(totalLosses);
     }
 
     /// <inheritdoc/>

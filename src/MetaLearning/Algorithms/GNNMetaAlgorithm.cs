@@ -720,23 +720,35 @@ public partial class GNNMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         // Update message passing weights (sample a subset for efficiency)
         int sampleCount = Math.Min(_messagePassingWeights.Length, 50);
         // Scale factor for unbiased gradient estimation when subsampling
+        if (_messagePassingWeights.Length == 0)
+        {
+            return;
+        }
+
         double scaleFactor = (double)_messagePassingWeights.Length / sampleCount;
         T stepSize = NumOps.FromDouble(_gnnOptions.OuterLearningRate * scaleFactor);
+
+        var perturbedWeights = Engine.TensorAddScalar(Tensor<T>.FromVector(_messagePassingWeights), epsilonT).ToVector();
+        var perturbedSpan = perturbedWeights.AsSpan();
+        var weightsSpan = _messagePassingWeights.AsWritableSpan();
 
         for (int i = 0; i < sampleCount; i++)
         {
             int idx = (i * _messagePassingWeights.Length / sampleCount) % _messagePassingWeights.Length;
 
-            T original = _messagePassingWeights[idx];
-            _messagePassingWeights[idx] = NumOps.Add(original, epsilonT);
+            T original = weightsSpan[idx];
+            weightsSpan[idx] = perturbedSpan[idx];
 
             // Recompute loss with perturbed weight
             T newLoss = ComputeBatchLoss(taskBatch);
-            T grad = NumOps.Divide(NumOps.Subtract(newLoss, currentLoss), epsilonT);
-
-            // Apply scaled gradient update
-            _messagePassingWeights[idx] = NumOps.Subtract(original, NumOps.Multiply(stepSize, grad));
+            weightsSpan[idx] = ApplyFiniteDifferenceUpdate(original, newLoss, currentLoss, epsilonT, stepSize);
         }
+    }
+
+    private T ApplyFiniteDifferenceUpdate(T original, T newLoss, T currentLoss, T epsilon, T stepSize)
+    {
+        T grad = NumOps.Divide(NumOps.Subtract(newLoss, currentLoss), epsilon);
+        return NumOps.Subtract(original, NumOps.Multiply(stepSize, grad));
     }
 
     /// <summary>
@@ -765,16 +777,20 @@ public partial class GNNMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
     /// </summary>
     private Vector<T> InitializeWeights(int size)
     {
-        var weights = new Vector<T>(size);
+        if (size <= 0)
+        {
+            return new Vector<T>(0);
+        }
+
         double scale = Math.Sqrt(2.0 / size);
+        var raw = new double[size];
 
         for (int i = 0; i < size; i++)
         {
-            double value = (RandomGenerator.NextDouble() * 2 - 1) * scale;
-            weights[i] = NumOps.FromDouble(value);
+            raw[i] = (RandomGenerator.NextDouble() * 2.0 - 1.0) * scale;
         }
 
-        return weights;
+        return new Tensor<double>(raw, new[] { size }).Cast<T>().ToVector();
     }
 
     /// <summary>

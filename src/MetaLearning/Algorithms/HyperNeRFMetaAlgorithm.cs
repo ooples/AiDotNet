@@ -148,24 +148,21 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
+
+        // Conditioning weight regularization (shared across all tasks in the batch)
+        T condReg = Engine.DotProduct(_conditioningWeights, _conditioningWeights);
+        T regPenalty = NumOps.Multiply(
+            NumOps.FromDouble(_algoOptions.ConditioningRegWeight / _conditioningWeights.Length), condReg);
 
         foreach (var task in taskBatch.Tasks)
         {
             var adaptedParams = AdaptConditioned(task, initParams, clip: true, recondition: true);
 
             ParamModel.SetParameters(adaptedParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // Conditioning weight regularization
-            T condReg = Engine.DotProduct(_conditioningWeights, _conditioningWeights);
-
-            var totalLoss = NumOps.Add(queryLoss, NumOps.Multiply(
-                NumOps.FromDouble(_algoOptions.ConditioningRegWeight / _conditioningWeights.Length), condReg));
-
-            losses.Add(totalLoss);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
 
@@ -173,7 +170,7 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _conditioningWeights, _algoOptions.OuterLearningRate * 0.1, ComputeNeRFLoss);
 
-        return ComputeMean(losses);
+        return queryLosses.Count == 0 ? NumOps.Zero : NumOps.Add(ComputeMean(queryLosses), regPenalty);
     }
 
     /// <inheritdoc/>

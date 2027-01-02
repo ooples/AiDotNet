@@ -325,18 +325,20 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
     private void InitializeHashTables()
     {
         var random = Random;
+        int entryCount = _hashTableSize * _featuresPerLevel;
 
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         for (int level = 0; level < _numLevels; level++)
         {
-            var table = new T[_hashTableSize * _featuresPerLevel];
+            var raw = new double[entryCount];
 
             // Initialize with small random values
-            for (int i = 0; i < table.Length; i++)
+            for (int i = 0; i < raw.Length; i++)
             {
-                table[i] = NumOps.FromDouble(random.NextDouble() * 0.0001 - 0.00005);
+                raw[i] = random.NextDouble() * 0.0001 - 0.00005;
             }
 
-            _hashTables[level] = new Tensor<T>(table, [_hashTableSize, _featuresPerLevel]);
+            _hashTables[level] = new Tensor<double>(raw, new[] { _hashTableSize, _featuresPerLevel }).Cast<T>();
         }
     }
 
@@ -848,15 +850,22 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
     {
         int numRays = rayOrigins.Shape[0];
         int totalSamples = numRays * numSamples;
-        var positions = new T[totalSamples * 3];
+        var rawPositions = new double[totalSamples * 3];
         var directions = new T[totalSamples * 3];
         var mask = new bool[totalSamples];
         var sampleTs = new double[totalSamples];
         var rayNear = new double[numRays];
         var rayFar = new double[numRays];
 
-        var originData = rayOrigins.Data.Span;
-        var dirData = rayDirections.Data.Span;
+        double[] originDoubles;
+        double[] dirDoubles;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            originDoubles = rayOrigins.Contiguous().Cast<double>().ToArray();
+            dirDoubles = rayDirections.Contiguous().Cast<double>().ToArray();
+        }
+
+        var dirData = rayDirections.Contiguous().AsSpan();
         double near = NumOps.ToDouble(nearBound);
         double far = NumOps.ToDouble(farBound);
         int gridSize = _occupancyGridResolution;
@@ -868,12 +877,12 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
 
         for (int r = 0; r < numRays; r++)
         {
-            double ox = NumOps.ToDouble(originData[r * 3]);
-            double oy = NumOps.ToDouble(originData[r * 3 + 1]);
-            double oz = NumOps.ToDouble(originData[r * 3 + 2]);
-            double dx = NumOps.ToDouble(dirData[r * 3]);
-            double dy = NumOps.ToDouble(dirData[r * 3 + 1]);
-            double dz = NumOps.ToDouble(dirData[r * 3 + 2]);
+            double ox = originDoubles[r * 3];
+            double oy = originDoubles[r * 3 + 1];
+            double oz = originDoubles[r * 3 + 2];
+            double dx = dirDoubles[r * 3];
+            double dy = dirDoubles[r * 3 + 1];
+            double dz = dirDoubles[r * 3 + 2];
 
             if (!ComputeRayBounds(ox, oy, oz, dx, dy, dz, near, far, out double tMin, out double tMax))
             {
@@ -895,13 +904,9 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
                     int sampleIdx = r * numSamples + s;
                     int baseIdx = sampleIdx * 3;
 
-                    double px = ox + t * dx;
-                    double py = oy + t * dy;
-                    double pz = oz + t * dz;
-
-                    positions[baseIdx] = NumOps.FromDouble(px);
-                    positions[baseIdx + 1] = NumOps.FromDouble(py);
-                    positions[baseIdx + 2] = NumOps.FromDouble(pz);
+                    rawPositions[baseIdx] = ox + t * dx;
+                    rawPositions[baseIdx + 1] = oy + t * dy;
+                    rawPositions[baseIdx + 2] = oz + t * dz;
 
                     directions[baseIdx] = dirData[r * 3];
                     directions[baseIdx + 1] = dirData[r * 3 + 1];
@@ -938,9 +943,9 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
                 {
                     int sampleIdx = baseSampleIdx + samplesTaken;
                     int baseIdx = sampleIdx * 3;
-                    positions[baseIdx] = NumOps.FromDouble(px);
-                    positions[baseIdx + 1] = NumOps.FromDouble(py);
-                    positions[baseIdx + 2] = NumOps.FromDouble(pz);
+                    rawPositions[baseIdx] = px;
+                    rawPositions[baseIdx + 1] = py;
+                    rawPositions[baseIdx + 2] = pz;
                     directions[baseIdx] = dirData[r * 3];
                     directions[baseIdx + 1] = dirData[r * 3 + 1];
                     directions[baseIdx + 2] = dirData[r * 3 + 2];
@@ -968,8 +973,14 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
             }
         }
 
-        return (new Tensor<T>(positions, [totalSamples, 3]),
-            new Tensor<T>(directions, [totalSamples, 3]),
+        Tensor<T> posTensor;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            posTensor = new Tensor<double>(rawPositions, new[] { totalSamples, 3 }).Cast<T>();
+        }
+
+        return (posTensor,
+            new Tensor<T>(directions, new[] { totalSamples, 3 }),
             mask,
             sampleTs,
             rayNear,
@@ -1004,7 +1015,6 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
             return;
         }
 
-        var gridData = _occupancyGrid.Data.Span;
         double decay = _occupancyDecay;
         if (decay < 0.0)
         {
@@ -1016,7 +1026,7 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
         }
 
         int batchSize = Math.Min(totalCells, Math.Max(4096, totalCells / 16));
-        var unitDirection = new[] { NumOps.Zero, NumOps.Zero, NumOps.One };
+        var unitDirRow = new Tensor<T>(new[] { NumOps.Zero, NumOps.Zero, NumOps.One }, new[] { 1, 3 });
         int samplesPerCell = Math.Max(1, _occupancySamplesPerCell);
         double jitter = _occupancyJitter;
         if (jitter < 0.0)
@@ -1038,80 +1048,65 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
         bool originalMode = IsTrainingMode;
         SetTrainingMode(false);
 
-        for (int start = 0; start < totalCells; start += batchSize)
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            int count = Math.Min(batchSize, totalCells - start);
-            int sampleCount = count * samplesPerCell;
-            var positions = new T[sampleCount * 3];
-            var directions = new T[sampleCount * 3];
+            var gridDouble = _occupancyGrid.Contiguous().Cast<double>().ToArray();
 
-            for (int i = 0; i < count; i++)
+            for (int start = 0; start < totalCells; start += batchSize)
             {
-                int cellIndex = start + i;
-                int gx = cellIndex / (gridSize * gridSize);
-                int rem = cellIndex - gx * gridSize * gridSize;
-                int gy = rem / gridSize;
-                int gz = rem - gy * gridSize;
+                int count = Math.Min(batchSize, totalCells - start);
+                int sampleCount = count * samplesPerCell;
+                var rawPositions = new double[sampleCount * 3];
 
-                for (int s = 0; s < samplesPerCell; s++)
+                for (int i = 0; i < count; i++)
                 {
-                    double jx = jitter > 0.0 ? (random.NextDouble() - 0.5) * jitter : 0.0;
-                    double jy = jitter > 0.0 ? (random.NextDouble() - 0.5) * jitter : 0.0;
-                    double jz = jitter > 0.0 ? (random.NextDouble() - 0.5) * jitter : 0.0;
+                    int cellIndex = start + i;
+                    int gx = cellIndex / (gridSize * gridSize);
+                    int rem = cellIndex - gx * gridSize * gridSize;
+                    int gy = rem / gridSize;
+                    int gz = rem - gy * gridSize;
 
-                    double sampleX = Math.Min(Math.Max(gx + 0.5 + jx, 0.0), gridSize - 1e-6);
-                    double sampleY = Math.Min(Math.Max(gy + 0.5 + jy, 0.0), gridSize - 1e-6);
-                    double sampleZ = Math.Min(Math.Max(gz + 0.5 + jz, 0.0), gridSize - 1e-6);
-
-                    double nx = sampleX / gridSize;
-                    double ny = sampleY / gridSize;
-                    double nz = sampleZ / gridSize;
-
-                    double px = _sceneMin[0] + nx * _sceneSize[0];
-                    double py = _sceneMin[1] + ny * _sceneSize[1];
-                    double pz = _sceneMin[2] + nz * _sceneSize[2];
-
-                    int sampleIndex = i * samplesPerCell + s;
-                    int baseIdx = sampleIndex * 3;
-                    positions[baseIdx] = NumOps.FromDouble(px);
-                    positions[baseIdx + 1] = NumOps.FromDouble(py);
-                    positions[baseIdx + 2] = NumOps.FromDouble(pz);
-
-                    directions[baseIdx] = unitDirection[0];
-                    directions[baseIdx + 1] = unitDirection[1];
-                    directions[baseIdx + 2] = unitDirection[2];
-                }
-            }
-
-            var posTensor = new Tensor<T>(positions, [sampleCount, 3]);
-            var dirTensor = new Tensor<T>(directions, [sampleCount, 3]);
-            var (_, density) = QueryField(posTensor, dirTensor);
-            var densityData = density.Data.Span;
-
-            for (int i = 0; i < count; i++)
-            {
-                int gridIndex = start + i;
-                double previous = NumOps.ToDouble(gridData[gridIndex]);
-                double maxAlpha = 0.0;
-                int baseSample = i * samplesPerCell;
-                for (int s = 0; s < samplesPerCell; s++)
-                {
-                    double sigma = NumOps.ToDouble(densityData[baseSample + s]);
-                    if (sigma < 0.0)
+                    for (int s = 0; s < samplesPerCell; s++)
                     {
-                        continue;
-                    }
+                        double jx = jitter > 0.0 ? (random.NextDouble() - 0.5) * jitter : 0.0;
+                        double jy = jitter > 0.0 ? (random.NextDouble() - 0.5) * jitter : 0.0;
+                        double jz = jitter > 0.0 ? (random.NextDouble() - 0.5) * jitter : 0.0;
 
-                    double alpha = 1.0 - Math.Exp(-sigma * cellSize);
-                    if (alpha > maxAlpha)
-                    {
-                        maxAlpha = alpha;
+                        double sampleX = Math.Min(Math.Max(gx + 0.5 + jx, 0.0), gridSize - 1e-6);
+                        double sampleY = Math.Min(Math.Max(gy + 0.5 + jy, 0.0), gridSize - 1e-6);
+                        double sampleZ = Math.Min(Math.Max(gz + 0.5 + jz, 0.0), gridSize - 1e-6);
+
+                        double nx = sampleX / gridSize;
+                        double ny = sampleY / gridSize;
+                        double nz = sampleZ / gridSize;
+
+                        int sampleIndex = i * samplesPerCell + s;
+                        int baseIdx = sampleIndex * 3;
+                        rawPositions[baseIdx] = _sceneMin[0] + nx * _sceneSize[0];
+                        rawPositions[baseIdx + 1] = _sceneMin[1] + ny * _sceneSize[1];
+                        rawPositions[baseIdx + 2] = _sceneMin[2] + nz * _sceneSize[2];
                     }
                 }
 
-                double updated = Math.Max(previous * decay, maxAlpha);
-                gridData[gridIndex] = NumOps.FromDouble(updated);
+                var posTensor = new Tensor<double>(rawPositions, new[] { sampleCount, 3 }).Cast<T>();
+                var dirTensor = Engine.TensorTile(unitDirRow, new[] { sampleCount, 1 });
+                var (_, density) = QueryField(posTensor, dirTensor);
+
+                var densityDouble = Engine.Reshape(density.Contiguous().Cast<double>(), new[] { count, samplesPerCell });
+                var clampedSigma = Engine.TensorMax(densityDouble, 0.0);
+                var alphas = Engine.ScalarMinusTensor(
+                    1.0,
+                    Engine.TensorExp(Engine.TensorMultiplyScalar(clampedSigma, -cellSize)));
+                var maxAlphas = Engine.ReduceMax(alphas, new[] { 1 }, keepDims: false).ToArray();
+
+                for (int i = 0; i < count; i++)
+                {
+                    int gridIndex = start + i;
+                    gridDouble[gridIndex] = Math.Max(gridDouble[gridIndex] * decay, maxAlphas[i]);
+                }
             }
+
+            new Tensor<double>(gridDouble, _occupancyGrid._shape).Cast<T>().AsSpan().CopyTo(_occupancyGrid.AsWritableSpan());
         }
 
         SetTrainingMode(originalMode);

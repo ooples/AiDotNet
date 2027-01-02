@@ -184,15 +184,20 @@ public partial class BMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     private Vector<T>[] InitializeParticles(Vector<T> metaParams)
     {
         var particles = new Vector<T>[_algoOptions.NumParticles];
+        if (_paramDim == 0)
+        {
+            for (int i = 0; i < _algoOptions.NumParticles; i++)
+            {
+                particles[i] = new Vector<T>(0);
+            }
+            return particles;
+        }
+
+        T scale = NumOps.FromDouble(_algoOptions.ParticleInitScale);
         for (int i = 0; i < _algoOptions.NumParticles; i++)
         {
-            particles[i] = new Vector<T>(_paramDim);
-            for (int d = 0; d < _paramDim; d++)
-            {
-                double noise = SampleNormal();
-                particles[i][d] = NumOps.Add(metaParams[d],
-                    NumOps.FromDouble(_algoOptions.ParticleInitScale * noise));
-            }
+            var noise = Engine.GenerateGaussianNoise(_paramDim, NumOps.Zero, scale, RandomGenerator.Next());
+            particles[i] = Engine.Add(metaParams, noise);
         }
         return particles;
     }

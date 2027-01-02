@@ -575,56 +575,71 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     {
         // Use finite differences for gradient computation
         double epsilon = 1e-5;
+        T epsT = NumOps.FromDouble(epsilon);
 
         // Compute encoder gradients with scale factor for unbiased estimation
         var encoderGradients = new Vector<T>(_encoderWeights.Length);
-        int encoderSampleCount = Math.Min(_encoderWeights.Length, 100);
-        double encoderScaleFactor = (double)_encoderWeights.Length / encoderSampleCount;
-        for (int i = 0; i < encoderSampleCount; i++)
+        if (_encoderWeights.Length > 0)
         {
-            int idx = encoderSampleCount > 0 ? (i * _encoderWeights.Length / encoderSampleCount) : i;
+            var encSpan = _encoderWeights.AsWritableSpan();
+            var encPerturbed = Engine.TensorAddScalar(Tensor<T>.FromVector(_encoderWeights), epsT).ToVector();
+            var encPerturbedSpan = encPerturbed.AsSpan();
+            var encGradSpan = encoderGradients.AsWritableSpan();
+            int encoderSampleCount = Math.Min(_encoderWeights.Length, 100);
+            double encoderScaleFactor = (double)_encoderWeights.Length / encoderSampleCount;
+            for (int i = 0; i < encoderSampleCount; i++)
+            {
+                int idx = encoderSampleCount > 0 ? (i * _encoderWeights.Length / encoderSampleCount) : i;
 
-            // Perturb encoder weight
-            T original = _encoderWeights[idx];
-            _encoderWeights[idx] = NumOps.Add(original, NumOps.FromDouble(epsilon));
+                // Perturb encoder weight
+                T original = encSpan[idx];
+                encSpan[idx] = encPerturbedSpan[idx];
 
-            // Recompute with perturbed encoder
-            var perturbedRep = EncodeTask(task.SupportInput, task.SupportOutput);
-            var perturbedWeights = GenerateFastWeights(perturbedRep);
-            var perturbedModel = CloneModel();
-            ApplyFastWeights(perturbedModel, perturbedWeights);
-            T perturbedLoss = TaskQueryLoss(perturbedModel, task);
+                // Recompute with perturbed encoder
+                var perturbedRep = EncodeTask(task.SupportInput, task.SupportOutput);
+                var perturbedWeights = GenerateFastWeights(perturbedRep);
+                var perturbedModel = CloneModel();
+                ApplyFastWeights(perturbedModel, perturbedWeights);
+                T perturbedLoss = TaskQueryLoss(perturbedModel, task);
 
-            // Compute gradient with scale factor
-            encoderGradients[idx] = FiniteDifference(perturbedLoss, currentLoss, epsilon, encoderScaleFactor);
+                // Compute gradient with scale factor
+                encGradSpan[idx] = FiniteDifference(perturbedLoss, currentLoss, epsilon, encoderScaleFactor);
 
-            // Restore
-            _encoderWeights[idx] = original;
+                // Restore
+                encSpan[idx] = original;
+            }
         }
 
         // Compute adaptation network gradients with scale factor for unbiased estimation
         var adaptationGradients = new Vector<T>(_adaptationNetworkWeights.Length);
-        int adaptSampleCount = Math.Min(_adaptationNetworkWeights.Length, 100);
-        double adaptScaleFactor = (double)_adaptationNetworkWeights.Length / adaptSampleCount;
-        for (int i = 0; i < adaptSampleCount; i++)
+        if (_adaptationNetworkWeights.Length > 0)
         {
-            int idx = adaptSampleCount > 0 ? (i * _adaptationNetworkWeights.Length / adaptSampleCount) : i;
+            var adaptSpan = _adaptationNetworkWeights.AsWritableSpan();
+            var adaptPerturbed = Engine.TensorAddScalar(Tensor<T>.FromVector(_adaptationNetworkWeights), epsT).ToVector();
+            var adaptPerturbedSpan = adaptPerturbed.AsSpan();
+            var adaptGradSpan = adaptationGradients.AsWritableSpan();
+            int adaptSampleCount = Math.Min(_adaptationNetworkWeights.Length, 100);
+            double adaptScaleFactor = (double)_adaptationNetworkWeights.Length / adaptSampleCount;
+            for (int i = 0; i < adaptSampleCount; i++)
+            {
+                int idx = adaptSampleCount > 0 ? (i * _adaptationNetworkWeights.Length / adaptSampleCount) : i;
 
-            // Perturb adaptation weight
-            T original = _adaptationNetworkWeights[idx];
-            _adaptationNetworkWeights[idx] = NumOps.Add(original, NumOps.FromDouble(epsilon));
+                // Perturb adaptation weight
+                T original = adaptSpan[idx];
+                adaptSpan[idx] = adaptPerturbedSpan[idx];
 
-            // Recompute with perturbed adaptation network
-            var perturbedWeights = GenerateFastWeights(taskRepresentation);
-            var perturbedModel = CloneModel();
-            ApplyFastWeights(perturbedModel, perturbedWeights);
-            T perturbedLoss = TaskQueryLoss(perturbedModel, task);
+                // Recompute with perturbed adaptation network
+                var perturbedWeights = GenerateFastWeights(taskRepresentation);
+                var perturbedModel = CloneModel();
+                ApplyFastWeights(perturbedModel, perturbedWeights);
+                T perturbedLoss = TaskQueryLoss(perturbedModel, task);
 
-            // Compute gradient with scale factor
-            adaptationGradients[idx] = FiniteDifference(perturbedLoss, currentLoss, epsilon, adaptScaleFactor);
+                // Compute gradient with scale factor
+                adaptGradSpan[idx] = FiniteDifference(perturbedLoss, currentLoss, epsilon, adaptScaleFactor);
 
-            // Restore
-            _adaptationNetworkWeights[idx] = original;
+                // Restore
+                adaptSpan[idx] = original;
+            }
         }
 
         return (encoderGradients, adaptationGradients);
@@ -735,17 +750,21 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </summary>
     private Vector<T> InitializeWeights(int size)
     {
-        var weights = new Vector<T>(size);
+        if (size <= 0)
+        {
+            return new Vector<T>(0);
+        }
+
         double scale = Math.Sqrt(2.0 / size);
+        var raw = new double[size];
 
         for (int i = 0; i < size; i++)
         {
             // Xavier initialization
-            double value = (RandomGenerator.NextDouble() * 2 - 1) * scale;
-            weights[i] = NumOps.FromDouble(value);
+            raw[i] = (RandomGenerator.NextDouble() * 2.0 - 1.0) * scale;
         }
 
-        return weights;
+        return new Tensor<double>(raw, new[] { size }).Cast<T>().ToVector();
     }
 
     /// <summary>

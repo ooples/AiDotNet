@@ -319,21 +319,24 @@ public partial class ATAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         }
 
         int width = _stateWidth, classes = _algoOptions.NumClasses;
-        _taskParameters = new Vector<T>(width + classes * width + classes);
+        int totalLength = width + classes * width + classes;
+        var raw = new double[totalLength];
 
         // theta_ATT starts near one so the first pass is close to an unweighted mean of the states, and the
         // classifier takes the usual fan-in uniform initialisation.
         int position = 0;
         for (int i = 0; i < width; i++)
         {
-            _taskParameters[position++] = NumOps.FromDouble(1.0 + 0.1 * (RandomGenerator.NextDouble() - 0.5));
+            raw[position++] = 1.0 + 0.1 * (RandomGenerator.NextDouble() - 0.5);
         }
 
         double bound = 1.0 / Math.Sqrt(Math.Max(width, 1));
         for (int i = 0; i < classes * width; i++)
         {
-            _taskParameters[position++] = NumOps.FromDouble((2.0 * RandomGenerator.NextDouble() - 1.0) * bound);
+            raw[position++] = (2.0 * RandomGenerator.NextDouble() - 1.0) * bound;
         }
+
+        _taskParameters = new Tensor<double>(raw, new[] { totalLength }).Cast<T>().ToVector();
     }
 
     private int[] ReadLabels(TOutput labels)

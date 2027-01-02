@@ -90,32 +90,37 @@ internal sealed class AwgimNetwork<T>
     /// </summary>
     public Vector<T> Initialize(Random random)
     {
-        var weights = new Vector<T>(ParameterCount);
+        var raw = new double[ParameterCount];
         int offset = 0;
         foreach (var (name, rows, columns) in _shapes)
         {
             int count = rows * columns;
-            for (int i = 0; i < count; i++)
+            if (name.EndsWith(".gamma", StringComparison.Ordinal))
             {
-                double value;
-                if (name.EndsWith(".gamma", StringComparison.Ordinal)) value = 1.0;
-                else if (name.EndsWith(".beta", StringComparison.Ordinal)) value = 0.0;
-                else if (name.EndsWith(".q", StringComparison.Ordinal) || name.EndsWith(".k", StringComparison.Ordinal)
-                    || name.EndsWith(".v", StringComparison.Ordinal) || name.EndsWith(".o", StringComparison.Ordinal))
-                    value = random.NextGaussian() / Math.Sqrt(_latent);
-                else
-                {
-                    double bound = Math.Sqrt(6.0 / (rows + columns));
-                    value = (2.0 * random.NextDouble() - 1.0) * bound;
-                }
-
-                weights[offset + i] = Ops.FromDouble(value);
+                ArrayPolyfill.Fill(raw, 1.0, offset, count);
+            }
+            else if (name.EndsWith(".beta", StringComparison.Ordinal))
+            {
+                // Already zero-initialized
+            }
+            else if (name.EndsWith(".q", StringComparison.Ordinal) || name.EndsWith(".k", StringComparison.Ordinal)
+                || name.EndsWith(".v", StringComparison.Ordinal) || name.EndsWith(".o", StringComparison.Ordinal))
+            {
+                double invSqrtLatent = 1.0 / Math.Sqrt(_latent);
+                for (int i = 0; i < count; i++)
+                    raw[offset + i] = random.NextGaussian() * invSqrtLatent;
+            }
+            else
+            {
+                double bound = Math.Sqrt(6.0 / (rows + columns));
+                for (int i = 0; i < count; i++)
+                    raw[offset + i] = (2.0 * random.NextDouble() - 1.0) * bound;
             }
 
             offset += count;
         }
 
-        return weights;
+        return new Tensor<double>(raw, new[] { ParameterCount }).Cast<T>().ToVector();
     }
 
     /// <summary>The flat-vector range of every declared tensor whose name starts with <paramref name="prefix"/>.</summary>
@@ -404,9 +409,10 @@ internal sealed class AwgimNetwork<T>
         public Tensor<T> Drop(Tensor<T> rows)
         {
             if (_random is null || _dropout <= 0) return rows;
-            var mask = new Tensor<T>(rows._shape);
-            T keep = Ops.FromDouble(1.0 / (1.0 - _dropout));
-            for (int i = 0; i < mask.Length; i++) mask[i] = _random.NextDouble() >= _dropout ? keep : Ops.Zero;
+            double keep = 1.0 / (1.0 - _dropout);
+            var raw = new double[rows.Length];
+            for (int i = 0; i < raw.Length; i++) raw[i] = _random.NextDouble() >= _dropout ? keep : 0.0;
+            var mask = new Tensor<double>(raw, rows._shape).Cast<T>();
             return AiDotNetEngine.Current.TensorMultiply(rows, mask);
         }
 
@@ -414,7 +420,7 @@ internal sealed class AwgimNetwork<T>
         {
             var random = WeightNoise ?? throw new InvalidOperationException("Weights are not sampled outside training.");
             var noise = new Tensor<T>(new[] { rows, columns });
-            for (int i = 0; i < noise.Length; i++) noise[i] = Ops.FromDouble(random.NextGaussian());
+            SeededNoiseTensors.WriteNextGaussian(noise.AsWritableSpan(), random);
             return noise;
         }
     }

@@ -119,11 +119,8 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
 
     private Vector<T> InitRandom(int size)
     {
-        var v = new Vector<T>(size);
-        double scale = 1.0 / Math.Sqrt(size);
-        for (int i = 0; i < size; i++)
-            v[i] = NumOps.FromDouble(scale * SampleNormal());
-        return v;
+        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(size));
+        return Engine.GenerateGaussianNoise(size, NumOps.Zero, scale, RandomGenerator.Next());
     }
 
     /// <inheritdoc/>
@@ -132,7 +129,8 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
         if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
 
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
+        var paramRegs = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
 
@@ -158,12 +156,10 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
             }
 
             ParamModel.SetParameters(taskParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
 
             // Parameter regularization: ||Δθ||²
-            var totalLoss = NumOps.Add(queryLoss, ParamRegularization(paramDelta));
-
-            losses.Add(totalLoss);
+            paramRegs.Add(ParamRegularization(paramDelta));
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
 
@@ -173,7 +169,8 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _hyperLayer1, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeHyperNetLoss);
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _hyperLayer2, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeHyperNetLoss);
 
-        return ComputeMean(losses);
+        var totalLosses = Engine.Add(new Vector<T>(queryLosses), new Vector<T>(paramRegs));
+        return totalLosses.Length == 0 ? NumOps.Zero : Engine.Mean(totalLosses);
     }
 
     /// <inheritdoc/>
@@ -230,7 +227,8 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
 
     private double ComputeHyperNetLoss(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>(taskBatch.Tasks.Length);
+        var queryLosses = new List<T>(taskBatch.Tasks.Length);
+        var paramRegs = new List<T>(taskBatch.Tasks.Length);
         var initParams = ParamModel.GetParameters();
         foreach (var task in taskBatch.Tasks)
         {
@@ -246,14 +244,20 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
                 tp = ApplyInnerGradients(tp, g, _algoOptions.InnerLearningRate, step == 0);
             }
             ParamModel.SetParameters(tp);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
 
             // Include parameter regularization to match MetaTrain objective
-            losses.Add(NumOps.Add(queryLoss, ParamRegularization(pd)));
+            paramRegs.Add(ParamRegularization(pd));
         }
         ParamModel.SetParameters(initParams);
 
+        if (queryLosses.Count == 0)
+        {
+            return 0.0;
+        }
+
         // The SPSA callback contract is a double; the batch mean is reduced in T and converted once.
-        return NumOps.ToDouble(ComputeMean(losses));
+        var totalLosses = Engine.Add(new Vector<T>(queryLosses), new Vector<T>(paramRegs));
+        return NumOps.ToDouble(Engine.Mean(totalLosses));
     }
 }

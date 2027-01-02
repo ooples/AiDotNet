@@ -483,40 +483,21 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (_fitnessFunc is not null)
             return _fitnessFunc(data, target, mask);
 
-        int n = data.Rows;
-        int nSelected = mask.Count(b => b);
-        if (nSelected == 0) return double.NegativeInfinity;
-
-        double totalCorr = 0;
+        var selectedIndices = new List<int>();
         for (int j = 0; j < mask.Length; j++)
         {
-            if (!mask[j]) continue;
-
-            double xMean = 0, yMean = 0;
-            for (int i = 0; i < n; i++)
-            {
-                xMean += NumOps.ToDouble(data[i, j]);
-                yMean += NumOps.ToDouble(target[i]);
-            }
-            xMean /= n;
-            yMean /= n;
-
-            double ssXY = 0, ssXX = 0, ssYY = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double dx = NumOps.ToDouble(data[i, j]) - xMean;
-                double dy = NumOps.ToDouble(target[i]) - yMean;
-                ssXY += dx * dy;
-                ssXX += dx * dx;
-                ssYY += dy * dy;
-            }
-
-            if (ssXX > 1e-10 && ssYY > 1e-10)
-                totalCorr += Math.Abs(ssXY / Math.Sqrt(ssXX * ssYY));
+            if (mask[j])
+                selectedIndices.Add(j);
         }
 
+        int nSelected = selectedIndices.Count;
+        if (nSelected == 0) return double.NegativeInfinity;
+
+        double avgCorr = FeatureSelectionEngineOps.ComputeAverageAbsolutePearsonCorrelation(
+            Engine, NumOps, data, target, selectedIndices.ToArray());
+
         double penalty = nSelected > _nFeaturesToSelect ? 0.1 * (nSelected - _nFeaturesToSelect) : 0;
-        return totalCorr / nSelected - penalty;
+        return avgCorr - penalty;
     }
 
     /// <inheritdoc />
@@ -557,15 +538,7 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             return result;
         }
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var resultArr = new T[numRows, numCols];
-
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                resultArr[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(resultArr);
+        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
     }
 
     /// <inheritdoc />

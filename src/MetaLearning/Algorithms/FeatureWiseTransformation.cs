@@ -107,17 +107,34 @@ public sealed class FeatureWiseTransformation<T>
         var result = new Vector<T>(features.Length);
         int channels = Math.Min(features.Length, FeatureDimension);
 
-        for (int c = 0; c < channels; c++)
+        if (channels > 0)
         {
-            double gamma = 1.0 + SampleGaussian() * Softplus(Ops.ToDouble(ScaleHyperparameters[c]));
-            double beta = SampleGaussian() * Softplus(Ops.ToDouble(BiasHyperparameters[c]));
-            result[c] = Ops.FromDouble(gamma * Ops.ToDouble(features[c]) + beta);
+            var scaleSpan = ScaleHyperparameters.AsTensor().Cast<double>().Data.Span;
+            var biasSpan = BiasHyperparameters.AsTensor().Cast<double>().Data.Span;
+            var gammaRaw = new double[channels];
+            var betaRaw = new double[channels];
+            for (int c = 0; c < channels; c++)
+            {
+                gammaRaw[c] = 1.0 + SampleGaussian() * Softplus(scaleSpan[c]);
+                betaRaw[c] = SampleGaussian() * Softplus(biasSpan[c]);
+            }
+
+            var engine = AiDotNetEngine.Current;
+            var gamma = new Tensor<double>(gammaRaw, new[] { channels }).Cast<T>().ToVector();
+            var beta = new Tensor<double>(betaRaw, new[] { channels }).Cast<T>().ToVector();
+            var featHead = new Vector<T>(channels);
+            features.AsSpan().Slice(0, channels).CopyTo(featHead.AsWritableSpan());
+            var transformed = engine.Add(engine.Multiply(gamma, featHead), beta);
+            transformed.AsSpan().CopyTo(result.AsWritableSpan().Slice(0, channels));
         }
 
         // Channels past C are passed through untouched rather than dropped: the transformation is
         // defined per-channel over C, and silently truncating the feature vector would change the
         // encoder's output width instead of perturbing it.
-        for (int c = channels; c < features.Length; c++) result[c] = features[c];
+        if (channels < features.Length)
+        {
+            features.AsSpan().Slice(channels).CopyTo(result.AsWritableSpan().Slice(channels));
+        }
 
         return result;
     }

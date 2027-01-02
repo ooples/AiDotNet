@@ -114,7 +114,8 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
                 $"NumPosteriorSamples must be positive, but is {_algoOptions.NumPosteriorSamples}.");
         }
 
-        var losses = new List<T>();
+        var ensembleLosses = new List<T>();
+        var klTerms = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
         T transductiveLR = NumOps.FromDouble(_algoOptions.TransductiveLR);
@@ -133,13 +134,10 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
                 ParamModel.SetParameters(sampled);
                 finalLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
             }
-            var ensembleLoss = ComputeMean(finalLosses);
+            ensembleLosses.Add(ComputeMean(finalLosses));
 
             // KL divergence: KL(N(adapted, σ²) || N(init, I))
-            T kl = DiagonalGaussianKL(adaptedMean, initParams);
-
-            var totalLoss = NumOps.Add(ensembleLoss, NumOps.Multiply(klScale, kl));
-            losses.Add(totalLoss);
+            klTerms.Add(DiagonalGaussianKL(adaptedMean, initParams));
 
             ParamModel.SetParameters(adaptedMean);
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
@@ -160,7 +158,15 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 
         _spsaMeans = Array.Empty<Vector<T>>();
         _spsaNoise = Array.Empty<Vector<T>>();
-        return ComputeMean(losses);
+        if (ensembleLosses.Count == 0)
+        {
+            return NumOps.Zero;
+        }
+
+        var totalLosses = Engine.Add(
+            new Vector<T>(ensembleLosses),
+            Engine.Multiply(new Vector<T>(klTerms), klScale));
+        return Engine.Mean(totalLosses);
     }
 
     /// <summary>
@@ -207,13 +213,15 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 
     private Vector<T> SamplePosterior(Vector<T> mean)
     {
-        var sample = new Vector<T>(_paramDim);
-        for (int d = 0; d < _paramDim; d++)
+        if (_paramDim == 0)
         {
-            double std = Math.Exp(0.5 * NumOps.ToDouble(_logVar[d]));
-            sample[d] = NumOps.Add(mean[d], NumOps.FromDouble(std * SampleNormal()));
+            return new Vector<T>(0);
         }
-        return sample;
+
+        var std = Engine.TensorExp(
+            Engine.TensorMultiplyScalar(Tensor<T>.FromVector(_logVar), NumOps.FromDouble(0.5))).ToVector();
+        var noise = Engine.GenerateGaussianNoise(_paramDim, NumOps.Zero, NumOps.One, RandomGenerator.Next());
+        return Engine.Add(mean, Engine.Multiply(std, noise));
     }
 
     /// <summary>KL(N(mean, diag exp(logVar)) || N(prior, I)) = 0.5 * sum_d [v_d + (mean_d - prior_d)^2 - 1 - log v_d].</summary>

@@ -812,17 +812,17 @@ public partial class LEOAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             Tensor<T> Gaussian(int rows, int columns)
             {
                 var t = new Tensor<T>(new[] { rows, columns });
-                for (int i = 0; i < t.Length; i++) t[i] = Ops.FromDouble(random.NextGaussian());
+                SeededNoiseTensors.WriteNextGaussian(t.AsWritableSpan(), random);
                 return t;
             }
 
             Tensor<T>? Mask(int rows)
             {
                 if (options.DropoutRate <= 0) return null;
-                var t = new Tensor<T>(new[] { rows, d });
-                T keep = Ops.FromDouble(1.0 / (1.0 - options.DropoutRate));
-                for (int i = 0; i < t.Length; i++) t[i] = random.NextDouble() >= options.DropoutRate ? keep : Ops.Zero;
-                return t;
+                double keep = 1.0 / (1.0 - options.DropoutRate);
+                var raw = new double[rows * d];
+                for (int i = 0; i < raw.Length; i++) raw[i] = random.NextDouble() >= options.DropoutRate ? keep : 0.0;
+                return new Tensor<double>(raw, new[] { rows, d }).Cast<T>();
             }
 
             var weightNoise = new Tensor<T>?[options.AdaptationSteps + 1];
@@ -976,10 +976,13 @@ public partial class LEOAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     private void GlorotUniform(Vector<T> weights, int offset, int count, int fanIn, int fanOut)
     {
         double bound = Math.Sqrt(6.0 / (fanIn + fanOut));
+        var raw = new double[count];
         for (int i = 0; i < count; i++)
         {
-            weights[offset + i] = NumOps.FromDouble((2.0 * RandomGenerator.NextDouble() - 1.0) * bound);
+            raw[i] = (2.0 * RandomGenerator.NextDouble() - 1.0) * bound;
         }
+
+        new Tensor<double>(raw, new[] { count }).Cast<T>().Data.Span.CopyTo(weights.AsWritableSpan().Slice(offset, count));
     }
 
     /// <summary>
@@ -1010,14 +1013,16 @@ public partial class LEOAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         }
 
         // Stored as [2d, nz]: entry (row r of the output, latent k).
+        var raw = new double[d2 * nz];
         for (int r = 0; r < d2; r++)
         {
             for (int k = 0; k < nz; k++)
             {
-                double value = byRows ? basis[k][r] : basis[r][k];
-                _decoderWeights[r * nz + k] = NumOps.FromDouble(value);
+                raw[r * nz + k] = byRows ? basis[k][r] : basis[r][k];
             }
         }
+
+        new Tensor<double>(raw, new[] { d2 * nz }).Cast<T>().Data.Span.CopyTo(_decoderWeights.AsWritableSpan());
     }
 
     private static Vector<T> Filled(int length, double value)

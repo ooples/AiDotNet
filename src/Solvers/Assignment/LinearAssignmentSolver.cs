@@ -83,24 +83,17 @@ public sealed class LinearAssignmentSolver<T>
         int n = transposed ? columnCount : rowCount;   // rows in the working orientation
         int m = transposed ? rowCount : columnCount;   // columns in the working orientation
 
-        T Cost(int i, int j) => transposed ? cost[j, i] : cost[i, j];
+        var engine = SolverTensorOps<T>.Engine;
+        var costTensor = SolverTensorOps<T>.AsTensor(cost);
+        var workingTensor = transposed ? engine.TensorTranspose(costTensor).Contiguous() : costTensor;
+        var workCost = workingTensor.Cast<double>().ToArray();
 
         // Potentials (dual variables) for rows and columns, and the row currently matched to each
         // column. Index 0 of each array is a sentinel used by the augmenting-path search.
-        var rowPotential = new T[n + 1];
-        var columnPotential = new T[m + 1];
+        var rowPotential = new double[n + 1];
+        var columnPotential = new double[m + 1];
         var matchedRowOfColumn = new int[m + 1];
         var previousColumn = new int[m + 1];
-
-        for (int i = 0; i <= n; i++) rowPotential[i] = NumOps.Zero;
-        for (int j = 0; j <= m; j++)
-        {
-            columnPotential[j] = NumOps.Zero;
-            matchedRowOfColumn[j] = 0;
-            previousColumn[j] = -1;
-        }
-
-        var maximumValue = NumOps.MaxValue;
 
         for (int row = 1; row <= n; row++)
         {
@@ -108,14 +101,12 @@ public sealed class LinearAssignmentSolver<T>
             matchedRowOfColumn[0] = row;
             int currentColumn = 0;
 
-            var minimumSlack = new T[m + 1];
+            var minimumSlack = new double[m + 1];
             var slackInitialized = new bool[m + 1];
             var visited = new bool[m + 1];
             for (int j = 0; j <= m; j++)
             {
-                minimumSlack[j] = maximumValue;
-                slackInitialized[j] = false;
-                visited[j] = false;
+                minimumSlack[j] = double.MaxValue;
                 previousColumn[j] = -1;
             }
 
@@ -124,7 +115,9 @@ public sealed class LinearAssignmentSolver<T>
             {
                 visited[currentColumn] = true;
                 int currentRow = matchedRowOfColumn[currentColumn];
-                T delta = maximumValue;
+                int rowOffset = (currentRow - 1) * m;
+                double currentRowPotential = rowPotential[currentRow];
+                double delta = double.MaxValue;
                 bool deltaInitialized = false;
                 int nextColumn = -1;
 
@@ -133,19 +126,16 @@ public sealed class LinearAssignmentSolver<T>
                     if (visited[j]) continue;
 
                     // Reduced cost of pairing currentRow with column j under the current potentials.
-                    T reducedCost = NumOps.Subtract(
-                        NumOps.Subtract(Cost(currentRow - 1, j - 1), rowPotential[currentRow]),
-                        columnPotential[j]);
+                    double reducedCost = workCost[rowOffset + (j - 1)] - currentRowPotential - columnPotential[j];
 
-                    if (!slackInitialized[j] || NumOps.LessThan(reducedCost, minimumSlack[j]))
+                    if (!slackInitialized[j] || reducedCost < minimumSlack[j])
                     {
                         minimumSlack[j] = reducedCost;
                         slackInitialized[j] = true;
                         previousColumn[j] = currentColumn;
                     }
 
-                    if (slackInitialized[j] &&
-                        (!deltaInitialized || NumOps.LessThan(minimumSlack[j], delta)))
+                    if (slackInitialized[j] && (!deltaInitialized || minimumSlack[j] < delta))
                     {
                         delta = minimumSlack[j];
                         deltaInitialized = true;
@@ -168,13 +158,12 @@ public sealed class LinearAssignmentSolver<T>
                 {
                     if (visited[j])
                     {
-                        rowPotential[matchedRowOfColumn[j]] =
-                            NumOps.Add(rowPotential[matchedRowOfColumn[j]], delta);
-                        columnPotential[j] = NumOps.Subtract(columnPotential[j], delta);
+                        rowPotential[matchedRowOfColumn[j]] += delta;
+                        columnPotential[j] -= delta;
                     }
                     else if (slackInitialized[j])
                     {
-                        minimumSlack[j] = NumOps.Subtract(minimumSlack[j], delta);
+                        minimumSlack[j] -= delta;
                     }
                 }
 
@@ -197,7 +186,7 @@ public sealed class LinearAssignmentSolver<T>
             }
         }
 
-        var assignment = new Vector<int>(rowCount);
+        var assignment = new int[rowCount];
         for (int i = 0; i < rowCount; i++) assignment[i] = -1;
 
         for (int j = 1; j <= m; j++)
@@ -217,7 +206,7 @@ public sealed class LinearAssignmentSolver<T>
             }
         }
 
-        return assignment;
+        return new Vector<int>(assignment);
     }
 
     /// <summary>

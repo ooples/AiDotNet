@@ -135,20 +135,18 @@ public partial class KrigingInterpolation<T> : I2DInterpolation<T>
     public T Interpolate(T x, T y)
     {
         Vector<T> point = new Vector<T>(new[] { x, y });
-        Vector<T> k = new Vector<T>(_x.Length);
-        for (int i = 0; i < _x.Length; i++)
+        int n = _x.Length;
+        var xSpan = _x.AsSpan();
+        var ySpan = _y.AsSpan();
+        var kValues = new T[n];
+
+        for (int i = 0; i < n; i++)
         {
-            Vector<T> dataPoint = new Vector<T>(new[] { _x[i], _y[i] });
-            k[i] = _kernel.Calculate(point, dataPoint);
+            Vector<T> dataPoint = new Vector<T>(new[] { xSpan[i], ySpan[i] });
+            kValues[i] = _kernel.Calculate(point, dataPoint);
         }
 
-        T result = _numOps.Zero;
-        for (int i = 0; i < _weights.Length; i++)
-        {
-            result = _numOps.Add(result, _numOps.Multiply(_weights[i], k[i]));
-        }
-
-        return result;
+        return AiDotNetEngine.Current.DotProduct(_weights, new Vector<T>(kValues));
     }
 
     /// <summary>
@@ -166,24 +164,30 @@ public partial class KrigingInterpolation<T> : I2DInterpolation<T>
     private void CalculateWeights()
     {
         int n = _x.Length;
-        Matrix<T> K = new Matrix<T>(n, n);
+        var xSpan = _x.AsSpan();
+        var ySpan = _y.AsSpan();
+        T diag = _numOps.Add(_sill, _nugget);
+        var data = new T[n * n];
 
         for (int i = 0; i < n; i++)
         {
-            Vector<T> point1 = new Vector<T>(new[] { _x[i], _y[i] });
+            Vector<T> point1 = new Vector<T>(new[] { xSpan[i], ySpan[i] });
+            int rowOffset = i * n;
             for (int j = 0; j < n; j++)
             {
                 if (i == j)
                 {
-                    K[i, j] = _numOps.Add(_sill, _nugget);
+                    data[rowOffset + j] = diag;
                 }
                 else
                 {
-                    Vector<T> point2 = new Vector<T>([_x[j], _y[j]]);
-                    K[i, j] = _kernel.Calculate(point1, point2);
+                    Vector<T> point2 = new Vector<T>([xSpan[j], ySpan[j]]);
+                    data[rowOffset + j] = _kernel.Calculate(point1, point2);
                 }
             }
         }
+
+        Matrix<T> K = new Tensor<T>(data, [n, n]).ToMatrix();
 
         // Solve the system
         var decomposition = _decomposition ?? new LuDecomposition<T>(K);

@@ -122,15 +122,23 @@ public partial class RadialBasisFunctionInterpolation<T> : I2DInterpolation<T>
     /// </remarks>
     public T Interpolate(T x, T y)
     {
-        T result = _numOps.Zero;
+        var engine = AiDotNetEngine.Current;
+        int n = _x.Length;
+        var xQuery = Tensor<T>.CreateDefault([n], x);
+        var yQuery = Tensor<T>.CreateDefault([n], y);
+        var dx = engine.TensorSubtract(xQuery, _x.AsTensor());
+        var dy = engine.TensorSubtract(yQuery, _y.AsTensor());
+        var distSq = engine.TensorAdd(engine.TensorMultiply(dx, dx), engine.TensorMultiply(dy, dy));
+        var dist = engine.TensorSqrt(distSq);
+        var distSpan = dist.AsSpan();
+        var rbfValues = new T[n];
 
-        for (int i = 0; i < _x.Length; i++)
+        for (int i = 0; i < n; i++)
         {
-            T r = CalculateDistance(x, y, _x[i], _y[i]);
-            result = _numOps.Add(result, _numOps.Multiply(_weights[i], _rbf.Compute(r)));
+            rbfValues[i] = _rbf.Compute(distSpan[i]);
         }
 
-        return result;
+        return engine.DotProduct(_weights, new Vector<T>(rbfValues));
     }
 
     /// <summary>
@@ -154,17 +162,26 @@ public partial class RadialBasisFunctionInterpolation<T> : I2DInterpolation<T>
     /// </remarks>
     private void CalculateWeights()
     {
+        var engine = AiDotNetEngine.Current;
         int n = _x.Length;
-        Matrix<T> A = new Matrix<T>(n, n);
+        int[] shape = [n, n];
+        var xCol = engine.TensorBroadcastTo(_x.AsTensor().Reshape(n, 1), shape);
+        var xRow = engine.TensorBroadcastTo(_x.AsTensor().Reshape(1, n), shape);
+        var yCol = engine.TensorBroadcastTo(_y.AsTensor().Reshape(n, 1), shape);
+        var yRow = engine.TensorBroadcastTo(_y.AsTensor().Reshape(1, n), shape);
+        var dx = engine.TensorSubtract(xCol, xRow);
+        var dy = engine.TensorSubtract(yCol, yRow);
+        var distSq = engine.TensorAdd(engine.TensorMultiply(dx, dx), engine.TensorMultiply(dy, dy));
+        var dist = engine.TensorSqrt(distSq);
+        var distSpan = dist.AsSpan();
+        var data = new T[n * n];
 
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < data.Length; i++)
         {
-            for (int j = 0; j < n; j++)
-            {
-                T r = CalculateDistance(_x[i], _y[i], _x[j], _y[j]);
-                A[i, j] = _rbf.Compute(r);
-            }
+            data[i] = _rbf.Compute(distSpan[i]);
         }
+
+        Matrix<T> A = new Tensor<T>(data, [n, n]).ToMatrix();
 
         // Solve the system
         var decomposition = _decomposition ?? new LuDecomposition<T>(A);

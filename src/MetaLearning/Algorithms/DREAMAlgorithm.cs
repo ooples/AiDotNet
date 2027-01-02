@@ -85,9 +85,8 @@ public partial class DREAMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
         // Shaper MLP: input(3) → hidden → output(1)
         int shaperSize = 3 * _hiddenDim + _hiddenDim; // weights + output weights
-        _shaperParams = new Vector<T>(shaperSize);
-        for (int i = 0; i < shaperSize; i++)
-            _shaperParams[i] = NumOps.FromDouble(0.1 * SampleNormal());
+        _shaperParams = Engine.GenerateGaussianNoise(
+            shaperSize, NumOps.Zero, NumOps.FromDouble(0.1), RandomGenerator.Next());
     }
 
     /// <inheritdoc/>
@@ -97,7 +96,8 @@ public partial class DREAMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         if (taskBatch.Tasks.Length == 0)
             return NumOps.Zero;
 
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
+        var shapingPenalties = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
 
@@ -106,11 +106,8 @@ public partial class DREAMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             var adaptedParams = AdaptWithShaping(task, initParams, clip: true, out T shapingPenalty);
 
             ParamModel.SetParameters(adaptedParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            var totalLoss = NumOps.Add(queryLoss,
-                NumOps.Multiply(NumOps.FromDouble(_algoOptions.RewardShapingWeight), shapingPenalty));
-
-            losses.Add(totalLoss);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+            shapingPenalties.Add(shapingPenalty);
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
 
@@ -118,7 +115,10 @@ public partial class DREAMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _shaperParams, _algoOptions.OuterLearningRate * 0.1, ComputeDREAMLoss);
 
-        return ComputeMean(losses);
+        var totalLosses = Engine.Add(
+            new Vector<T>(queryLosses),
+            Engine.Multiply(new Vector<T>(shapingPenalties), NumOps.FromDouble(_algoOptions.RewardShapingWeight)));
+        return totalLosses.Length == 0 ? NumOps.Zero : Engine.Mean(totalLosses);
     }
 
     /// <inheritdoc/>

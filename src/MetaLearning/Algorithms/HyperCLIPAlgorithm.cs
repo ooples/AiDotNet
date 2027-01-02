@@ -82,10 +82,11 @@ public partial class HyperCLIPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         int projDim = options.ProjectionDim;
         // Task projection + param projection
         int totalWeights = 2 * embDim * projDim;
-        _projectionWeights = new Vector<T>(totalWeights);
         double scale = 1.0 / Math.Sqrt(projDim);
+        var raw = new double[totalWeights];
         for (int i = 0; i < totalWeights; i++)
-            _projectionWeights[i] = NumOps.FromDouble(scale * (RandomGenerator.NextDouble() - 0.5));
+            raw[i] = scale * (RandomGenerator.NextDouble() - 0.5);
+        _projectionWeights = new Tensor<double>(raw, new[] { totalWeights }).Cast<T>().ToVector();
     }
 
     /// <inheritdoc/>
