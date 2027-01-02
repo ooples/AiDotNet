@@ -126,7 +126,7 @@ public class SequenceModelOptionsContractTests
     [InlineData(typeof(JambaOptions), 65536, 256, 8, 8, 16, 512, 8, 0, 0.0)]
     [InlineData(typeof(Mamba2Options), 50277, 768, 24, 24, 128, 512, 0, 0, 0.0)]
     [InlineData(typeof(MambaOptions), 50277, 256, 4, 0, 16, 512, 0, 2, 0.0)]
-    [InlineData(typeof(RecurrentGemmaOptions), 256000, 256, 4, 0, 0, 512, 0, 0, 0.0)]
+    [InlineData(typeof(RecurrentGemmaOptions), 256000, 256, 4, 1, 0, 512, 3, 0, 0.0)]
     [InlineData(typeof(RWKV4Options), 50277, 256, 4, 0, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(RWKV7Options), 65536, 256, 4, 4, 0, 512, 0, 0, 3.5)]
     [InlineData(typeof(SambaOptions), 32000, 256, 8, 8, 16, 512, 2, 0, 0.0)]
@@ -167,7 +167,9 @@ public class SequenceModelOptionsContractTests
             new[] { finch.MinLearningRate, finch.Beta1, finch.Beta2, finch.WeightDecay, finch.MaxGradientNorm });
         Assert.True(finch.EnableGradientClipping);
         Assert.Equal(3e-4, new GLAOptions().LearningRate);
-        Assert.Equal(3e-4, new GatedDeltaNetOptions().LearningRate);
+        // Yang et al. 2024 (Gated Delta Networks), Sec. 5: AdamW, peak learning rate 4e-4. #3422 moved
+        // the default to the paper rate; the class declares the same value in its PaperOptimizer attribute.
+        Assert.Equal(4e-4, new GatedDeltaNetOptions().LearningRate);
         Assert.Equal(1e-3, new XLSTMOptions().LearningRate);
     }
 

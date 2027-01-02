@@ -34,6 +34,9 @@ public abstract class MetaLearningModelBase<T, TInput, TOutput> : ModelWrapperBa
     }
 
     /// <inheritdoc/>
+    private protected override bool RequiresOwnParameters => true;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Direct training is not supported for meta-learning adapted models. Use the corresponding
     /// meta-learning algorithm to adapt the model to a new task.

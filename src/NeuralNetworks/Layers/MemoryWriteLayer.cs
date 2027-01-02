@@ -404,10 +404,11 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
     /// <remarks>
     /// <para>
     /// This method implements the forward pass of the memory write layer. It computes queries, keys, and values
-    /// from the input, computes attention scores between the queries and memory, applies softmax to get
-    /// attention weights, and then uses these weights to selectively update memory with the computed values.
-    /// The method uses a scaled dot-product attention mechanism, dividing the attention scores by the square
-    /// root of the key dimension for stability.
+    /// from the input. The attention <c>w = softmax(q M^T / sqrt(d))</c> of the queries over the memory decides where the
+    /// values are written, the keys read the written memory <c>M' = M + w^T v</c> back with <c>r = softmax(k M'^T / sqrt(d))</c>,
+    /// and the output is <c>f((v + r M') W + b)</c>: the answer <c>W (o + u)</c> of Sukhbaatar et al. 2015, with u the
+    /// values and o what was read. Every row of a batch writes into its own copy of the memory, so rows do not see each
+    /// other, and the caller's <paramref name="memory"/> is left as it is.
     /// </para>
     /// <para><b>For Beginners:</b> This method performs the actual memory writing operation based on the input.
     /// 
@@ -419,7 +420,8 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
     /// 2. Compare queries with memory to get attention scores
     /// 3. Scale the scores for stability and convert to weights using softmax
     /// 4. Use these weights to determine where to write the values
-    /// 5. Apply additional transformations and activation function for the final output
+    /// 5. Compare the keys with the written memory and read back what fits
+    /// 6. Apply additional transformations and activation function for the final output
     /// 
     /// This process allows the layer to selectively update different parts of memory
     /// based on the relevance of the current input, rather than writing to all
@@ -472,6 +474,7 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
         // Compute attention scores: queries × memory^T
         var memoryTransposed = Engine.TensorTranspose(memory);
         var attentionScores = Engine.TensorMatMul(queries, memoryTransposed);
+        var featureAxis = new[] { input.Rank - 1 };
 
         // Scale attention scores by sqrt(key_dim) for stability
         T scaleFactor = NumOps.FromDouble(1.0 / Math.Sqrt(keys.Shape[1]));
@@ -483,10 +486,24 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
         // Read only by ComputeAuxiliaryLoss, so it is kept only while that loss can be asked for.
         _lastAttentionScores = IsTrainingMode && !InferenceMode.IsActive && UseAuxiliaryLoss ? attentionWeights : null;
 
-        // For the output, we transform the values (what we're writing) through output weights
+        // Read the written memory M' = M + w^T v back without building one memory per row:
+        // k M'^T = k M^T + (k · v) w, and r M' = r M + (r · w) v. The attention used to be computed and dropped, so the
+        // query and key weights never got a gradient and the memory did not reach the output.
+        var keyValueMatch = Engine.ReduceSum(Engine.TensorMultiply(keys, values), featureAxis, keepDims: true);
+        var readScores = Engine.TensorMultiplyScalar(
+            Engine.TensorAdd(
+                Engine.TensorMatMul(keys, memoryTransposed),
+                Engine.TensorMultiply(attentionWeights, keyValueMatch)),
+            scaleFactor);
+        var readWeights = softmaxActivation.Activate(readScores);
+        var writtenShare = Engine.ReduceSum(Engine.TensorMultiply(readWeights, attentionWeights), featureAxis, keepDims: true);
+        var readout = Engine.TensorAdd(
+            Engine.TensorMatMul(readWeights, memory),
+            Engine.TensorMultiply(values, writtenShare));
+
         // This maintains [batch, memoryDim] shape for downstream layers
-        // Output: values × outputWeights + outputBias = [batch, memoryDim]
-        var projected = Engine.TensorMatMul(values, _outputWeights);
+        // Output: (values + readout) × outputWeights + outputBias = [batch, memoryDim]
+        var projected = Engine.TensorMatMul(Engine.TensorAdd(values, readout), _outputWeights);
 
         // Broadcast bias and add
         var batchSize = input.Shape[0];
@@ -633,11 +650,11 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
         EnsureInitializedFromInput(input);
         // For a memory write layer, we need both input and memory
         // When only input is provided, we create a zero-initialized memory tensor
-        int batchSize = input.Shape[0];
         int memoryDimension = _queryWeights.Shape[1];
 
-        // Create an empty memory tensor and initialize with zeros
-        var emptyMemory = TensorAllocator.Rent<T>([batchSize, memoryDimension]);
+        // One empty slot, whatever the batch: every row writes into and reads from the same memory, so a slot per row
+        // would make a row's share of the readout 1 / batch and its output depend on how many rows came with it.
+        var emptyMemory = TensorAllocator.Rent<T>([1, memoryDimension]);
         emptyMemory.Fill(NumOps.Zero);
 
         // Call the overloaded Forward method with the empty memory

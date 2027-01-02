@@ -31,7 +31,7 @@ public class FusedTrainableSetTests
     [Fact]
     public void TabDDPM_eager_step_updates_every_layer()
     {
-        // Compilation off, so this exercises the eager DenoiserForwardTensors / BackwardAndStepOnPrecomputedLoss
+        // Compilation off, so this exercises the eager DenoiseSlots / BackwardAndStepOnPrecomputedLoss
         // path whatever engine or codec setting the process happens to carry (the fused plan also commits on CPU).
         var codec = TensorCodecOptions.Current;
         bool saved = codec.EnableCompilation;
@@ -58,6 +58,108 @@ public class FusedTrainableSetTests
             AiDotNetEngine.Current = prior;
             gpu.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Every row is learned in every epoch, also the rows after the last full batch: 60 rows in batches of 25 are three
+    /// steps, not two, and one step per batch, not one per row. The reference loaders keep the smaller last batch (tab-ddpm's FastTensorDataLoader, and TabSyn's
+    /// DataLoader without drop_last).
+    /// </summary>
+    [Theory]
+    [InlineData("TabDDPM")]
+    [InlineData("TabFlow")]
+    [InlineData("TabSyn")]
+    [InlineData("TabTransformerGen")]
+    [InlineData("FinDiff")]
+    public void EveryRow_IsLearnedInEveryEpoch(string kind)
+    {
+        var generator = Small(kind);
+        var (data, columns) = Table();
+
+        // The eager step counts itself on the optimizer; a compiled plan would not. The setting belongs to this thread.
+        var codec = TensorCodecOptions.Current;
+        bool saved = codec.EnableCompilation;
+        codec.EnableCompilation = false;
+        try { generator.Fit(data, columns, Epochs); }
+        finally { codec.EnableCompilation = saved; }
+
+        var optimizer = Assert.IsAssignableFrom<AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            generator.GetType().GetField("_optimizer", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(generator));
+        // One step per batch: two of 25 rows and one with the 10 that are left.
+        // TabSyn trains its autoencoder first and then its diffusion network, each for these epochs.
+        int stepsPerEpoch = kind == "TabSyn" ? 2 * 3 : 3;
+        Assert.Equal(stepsPerEpoch * Epochs, optimizer.TapeStepCount);
+    }
+
+    /// <summary>FitAsync has its own loop, and learns the same rows in the same order as Fit.</summary>
+    [Theory]
+    [InlineData("TabDDPM")]
+    [InlineData("TabFlow")]
+    [InlineData("TabSyn")]
+    [InlineData("FinDiff")]
+    public async System.Threading.Tasks.Task FitAsync_LearnsTheSameRowsAsFit(string kind)
+    {
+        var (data, columns) = Table();
+        var fitted = Small(kind);
+        fitted.Fit(data, columns, Epochs);
+        var fittedAsync = Small(kind);
+        await fittedAsync.FitAsync(data, columns, Epochs);
+        var expected = fitted.Generate(10);
+        var actual = fittedAsync.Generate(10);
+        for (int i = 0; i < expected.Rows; i++)
+            for (int j = 0; j < expected.Columns; j++)
+                Assert.Equal(expected[i, j], actual[i, j], 6);
+    }
+
+    private const int TableRows = 60;
+    private const int Epochs = 2;
+
+    private static ISyntheticTabularGenerator<double> Small(string kind)
+    {
+        var shape = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2) { RandomSeed = 5 };
+        return kind switch
+        {
+            "TabDDPM" => new TabDDPMGenerator<double>(shape, new TabDDPMOptions<double>
+            {
+                Seed = 1, MLPDimensions = [8], NumTimesteps = 10, NumCategoricalDiffusionSteps = 10,
+                TimestepEmbeddingDimension = 8, BatchSize = 25,
+            }),
+            "TabFlow" => new TabFlowGenerator<double>(shape, new TabFlowOptions<double>
+            {
+                Seed = 1, MLPDimensions = [8], NumSteps = 5, TimeEmbeddingDimension = 8, BatchSize = 25, VGMModes = 2,
+            }),
+            "TabSyn" => new TabSynGenerator<double>(shape, new TabSynOptions<double>
+            {
+                Seed = 1, EncoderDimensions = [8], DecoderDimensions = [8], DiffusionMLPDimensions = [8], LatentDimension = 4,
+                DiffusionSteps = 10, TimestepEmbeddingDimension = 8, BatchSize = 25, VGMModes = 2, DiffusionEpochs = Epochs,
+            }),
+            "TabTransformerGen" => new TabTransformerGenGenerator<double>(shape, new TabTransformerGenOptions<double>
+            {
+                Seed = 1, NumLayers = 1, NumHeads = 2, EmbeddingDimension = 8, FeedForwardDimension = 8, BatchSize = 25,
+                VGMModes = 2,
+            }),
+            _ => new FinDiffGenerator<double>(shape, new FinDiffOptions<double>
+            {
+                Seed = 1, MLPDimensions = [8], NumTimesteps = 10, TimestepEmbeddingDimension = 8, BatchSize = 25, VGMModes = 2,
+            }),
+        };
+    }
+
+    private static (Matrix<double> Data, ColumnMetadata[] Columns) Table()
+    {
+        var data = new Matrix<double>(TableRows, 2);
+        for (int i = 0; i < TableRows; i++)
+        {
+            data[i, 0] = 1000 + 20 * Math.Sin(i);
+            data[i, 1] = i % 3 == 0 ? 1 : 0;
+        }
+
+        return (data, new[]
+        {
+            new ColumnMetadata("amount", ColumnDataType.Continuous, columnIndex: 0),
+            new ColumnMetadata("kind", ColumnDataType.Categorical, new[] { "0", "1" }, columnIndex: 1),
+        });
     }
 
     private void AssertEveryLayerTrains(bool fused)

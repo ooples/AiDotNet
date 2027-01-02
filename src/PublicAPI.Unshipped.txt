@@ -36799,9 +36799,14 @@ AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Finance.Forecasting.Foundation.MGTSD<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Probabilistic.ScoreGrad<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.MemoryNetwork<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> System.Collections.Generic.Dictionary<string!, T>!
@@ -37066,6 +37071,25 @@ override AiDotNet.ActivationFunctions.HardTanhActivation<T>.Derivative(AiDotNet.
 override AiDotNet.ActivationFunctions.ISRUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ActivationFunctions.SoftSignActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ActivationFunctions.ThresholdedReLUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.SyntheticData.TabSynGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.NeuralNetworks.HopeNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.HopeNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.MetaLearning.Algorithms.LFTAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.OnParametersRestored() -> void
+override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Models.Options.ModelOptions.EmaDecay.get -> double
 AiDotNet.Models.Options.ModelOptions.EmaDecay.set -> void
 AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights.get -> bool

@@ -121,6 +121,7 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// unnormalized. The reference asserts that an encoder without blocks has no mixer normalization, so true with
     /// <see cref="EncoderNumBlocks"/> = 0 is rejected.
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("With the default EncoderNumBlocks = 0 the reference's 'auto' is already off and true is rejected, as the reference asserts, so no change of this option alone can act; with encoder blocks its layer is checked by TabRRetrievalTests.")]
     public bool? MixerNormalization { get; set; } = null;
 
     /// <summary>
@@ -190,16 +191,23 @@ public class TabROptions<T> : RiskModelOptions<T>
     public bool LiteNumericEmbedding { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of hidden layers of <see cref="AiDotNet.NeuralNetworks.Tabular.TabRNetwork{T}"/>'s
-    /// retrieval-free layer stack.
+    /// Gets or sets the number of hidden layers <see cref="AiDotNet.NeuralNetworks.Tabular.TabRNetwork{T}"/> puts before
+    /// the linear map of its encoder.
     /// </summary>
-    /// <value>The number of layers, defaulting to 4.</value>
+    /// <value>0 by default: the encoder of the paper's TabR-S configuration is the linear map alone.</value>
     /// <remarks>
-    /// Only the layer-stack network reads this. The retrieval models built on
-    /// <see cref="AiDotNet.NeuralNetworks.Tabular.TabRBase{T}"/> follow the reference architecture and take their depth
-    /// from <see cref="EncoderNumBlocks"/> and <see cref="PredictorNumBlocks"/>.
+    /// <para>
+    /// Only that network reads this. The models built on <see cref="AiDotNet.NeuralNetworks.Tabular.TabRBase{T}"/> take
+    /// their depth from <see cref="EncoderNumBlocks"/> and <see cref="PredictorNumBlocks"/>, which the network reads too.
+    /// Must not be negative.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> this controls how many extra processing steps each row goes through before TabR compares
+    /// it with the stored training rows. The paper's default uses none, and a single linear step is enough for most
+    /// tables; add layers only if the model underfits.
+    /// </para>
     /// </remarks>
-    public int NumLayers { get; set; } = 4;
+    public int NumLayers { get; set; }
 
     /// <summary>
     /// Gets or sets the dropout rate after every hidden activation: the reference implementation's <c>dropout0</c>.

@@ -406,6 +406,20 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         _transformation.SetHyperparameters(newScale, newBias);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// theta_gamma and theta_beta, which meta-training learns beside the encoder and the head. They were in no file,
+    /// so a reopened learner continued with the values of its options.
+    /// </remarks>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare("LFT.ScaleHyperparameters", () => _transformation.ScaleHyperparameters,
+            v => { if (v is not null) _transformation.SetHyperparameters(v, _transformation.BiasHyperparameters); });
+        state.Declare("LFT.BiasHyperparameters", () => _transformation.BiasHyperparameters,
+            v => { if (v is not null) _transformation.SetHyperparameters(_transformation.ScaleHyperparameters, v); });
+    }
+
     /// <summary>
     /// The pseudo-unseen classification loss, measured with the transformation OFF.
     /// </summary>

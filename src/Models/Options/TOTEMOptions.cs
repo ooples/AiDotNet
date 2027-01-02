@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using System;
 
 namespace AiDotNet.Models.Options;
@@ -21,12 +22,14 @@ namespace AiDotNet.Models.Options;
 /// <b>Key Advantages:</b>
 /// - Converts continuous time series to discrete tokens for LLM compatibility
 /// - Multiple codebooks capture different aspects of temporal patterns
-/// - The forecasting stage consumes a tokenizer/codebook trained separately
+/// - The tokenizer learns to rebuild the series, while the forecaster learns from the tokens
 /// </para>
 /// <para>
 /// <b>Reference:</b> Talukder et al., "TOTEM: TOkenized Time Series EMbeddings for General Time Series Analysis", 2024.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(DropoutRate), 0.0, Source = "Talukder et al. 2024, authors' TOTEM code, "
+    + "forecasting/train_forecaster.py: XcodeYtimeDecoder(..., dropout=0.0), the forecaster over the tokens")]
 public class TOTEMOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
@@ -34,7 +37,7 @@ public class TOTEMOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     public TOTEMOptions()
     {
-        DropoutRate = 0.1;
+        DropoutRate = 0.0; // As in the authors' forecaster.
     }
 
     /// <summary>
@@ -71,61 +74,60 @@ public class TOTEMOptions<T> : TimeSeriesFoundationModelOptions
     public int ForecastHorizon { get; set; } = 96;
 
     /// <summary>
-    /// Gets or sets the hidden dimension of the transformer layers.
+    /// Gets or sets the hidden dimension of the transformer layers. The tokenizer's convolutions are twice as wide.
     /// </summary>
-    /// <value>Defaults to 256.</value>
+    /// <value>Defaults to 64, as in the authors' code.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Internal representation size. Must be divisible by <see cref="NumHeads"/>.</para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 256;
+    public int HiddenDimension { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
     /// </summary>
-    /// <value>Defaults to 6.</value>
+    /// <value>Defaults to 4, as in the authors' code.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Depth of the encoder/decoder stacks.</para>
+    /// <para><b>For Beginners:</b> Depth of the forecaster.</para>
     /// </remarks>
-    public int NumLayers { get; set; } = 6;
+    public int NumLayers { get; set; } = 4;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
-    /// <value>Defaults to 8.</value>
+    /// <value>Defaults to 4, as in the authors' code.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Each head captures different temporal relationships.</para>
     /// </remarks>
-    public int NumHeads { get; set; } = 8;
+    public int NumHeads { get; set; } = 4;
 
     /// <summary>
     /// Gets or sets the number of entries in each codebook.
     /// </summary>
-    /// <value>Defaults to 1024.</value>
+    /// <value>Defaults to 256, as in the paper.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How many discrete "patterns" each codebook can represent.
-    /// Larger codebooks capture more patterns but are harder to train. 1024 is standard.</para>
+    /// Larger codebooks capture more patterns but are harder to train.</para>
     /// </remarks>
-    public int CodebookSize { get; set; } = 1024;
+    public int CodebookSize { get; set; } = 256;
 
     /// <summary>
     /// Gets or sets the dimension of each codebook entry.
     /// </summary>
     /// <value>Defaults to 64.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The vector size of each codebook entry. Should be
-    /// a fraction of <see cref="HiddenDimension"/> divided by <see cref="NumCodebooks"/>.</para>
+    /// <para><b>For Beginners:</b> The vector size of each codebook entry.</para>
     /// </remarks>
     public int CodebookDimension { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets the number of parallel codebooks (product quantization).
     /// </summary>
-    /// <value>Defaults to 4.</value>
+    /// <value>Defaults to 1, as in the paper.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Multiple codebooks work together to represent each
     /// time step. More codebooks = more expressive representations but more parameters.</para>
     /// </remarks>
-    public int NumCodebooks { get; set; } = 4;
+    public int NumCodebooks { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the peak Adam learning rate for forecasting.

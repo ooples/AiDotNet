@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.SyntheticData;
@@ -118,6 +120,106 @@ public class SyntheticDataReferenceFixTests
             if (diffusion.DenoisingStep(xt, logits, 1)[0] > 0.5) first++;
         }
         Assert.InRange(first / (double)draws, 0.89, 0.91);
+    }
+
+    /// <summary>
+    /// With the exact answer to "which category was this?", the reverse diffusion gives a category the share it has. With that
+    /// answer put into the posterior as it is, the 10% of this test became 23%.
+    /// </summary>
+    [Fact]
+    public void MultinomialDiffusion_DrawPrevious_KeepsTheShareOfARareCategory()
+    {
+        const int steps = 20;
+        const int rows = 4000;
+        const double first = 0.01, last = 0.5, share = 0.1;
+        var diffusion = new MultinomialDiffusion<double>(steps, first, last, RandomHelper.CreateSeededRandom(3));
+        var kept = new double[steps];
+        double product = 1;
+        for (int t = 0; t < steps; t++) kept[t] = product *= 1 - (first + t * (last - first) / (steps - 1));
+
+        // log p(x_0) q(x_t | x_0) for both clean categories.
+        Vector<double> Answer(Vector<double> noisy, int t)
+        {
+            double Likelihood(int clean) => (noisy[clean] > 0.5 ? kept[t] : 0) + (1 - kept[t]) / 2;
+            return new Vector<double>(new[] { Math.Log((1 - share) * Likelihood(0)), Math.Log(share * Likelihood(1)) });
+        }
+
+        int rare = 0;
+        for (int row = 0; row < rows; row++)
+        {
+            var category = diffusion.DrawNoisy(new Vector<double>(new[] { 0.5, 0.5 }), steps - 1);
+            for (int t = steps - 1; t >= 0; t--) category = diffusion.DrawPrevious(category, Answer(category, t), t);
+            Assert.Equal(1.0, category[0] + category[1]);
+            if (category[1] > 0.5) rare++;
+        }
+
+        Assert.InRange(rare / (double)rows, 0.08, 0.12);
+    }
+
+    private static NeuralSyntheticTabularGeneratorBase<double> SmallGenerator(string name)
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(4, 4, NetworkComplexity.Simple);
+        return name switch
+        {
+            "TabSyn" => new TabSynGenerator<double>(architecture, new TabSynOptions<double>
+            {
+                Seed = 3, EncoderDimensions = [8], DecoderDimensions = [8], LatentDimension = 4, DiffusionMLPDimensions = [8],
+                DiffusionSteps = 5, VAEEpochs = 1, DiffusionEpochs = 1, TimestepEmbeddingDimension = 8, BatchSize = 20, VGMModes = 2,
+            }),
+            "TabTransformerGen" => new TabTransformerGenGenerator<double>(architecture, new TabTransformerGenOptions<double>
+            {
+                Seed = 3, NumLayers = 1, NumHeads = 2, EmbeddingDimension = 8, FeedForwardDimension = 8, DropoutRate = 0, BatchSize = 20, VGMModes = 2,
+            }),
+            "TabDDPM" => new TabDDPMGenerator<double>(architecture, new TabDDPMOptions<double>
+            {
+                Seed = 3, MLPDimensions = [8], NumTimesteps = 5, NumCategoricalDiffusionSteps = 5, TimestepEmbeddingDimension = 8, BatchSize = 20,
+            }),
+            _ => throw new ArgumentOutOfRangeException(nameof(name)),
+        };
+    }
+
+    /// <summary>A file from before these generators were repaired would open and make other rows than it was saved with.</summary>
+    [Theory]
+    [InlineData("TabSyn", "TabSynGenerator.$latentScaling", true, true)]
+    [InlineData("TabTransformerGen", "TabTransformerGenGenerator.$masking", true, true)]
+    [InlineData("TabDDPM", "TabDDPMGenerator.$categoryDiffusion", true, true)]
+    [InlineData("TabDDPM", "TabDDPMGenerator.$categoryDiffusion", false, false)]
+    public void AFileFromBeforeTheRepair_IsRefusedWhenItsRowsWouldChange(string name, string marker, bool withCategories, bool refused)
+    {
+        var random = RandomHelper.CreateSeededRandom(5);
+        var data = new Matrix<double>(40, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = random.NextDouble();
+            data[i, 1] = withCategories ? random.Next(2) : random.NextDouble();
+        }
+
+        var columns = new List<ColumnMetadata>
+        {
+            new("number", ColumnDataType.Continuous, columnIndex: 0),
+            withCategories
+                ? new("kind", ColumnDataType.Categorical, new[] { "A", "B" }, columnIndex: 1)
+                : new("other", ColumnDataType.Continuous, columnIndex: 1),
+        };
+        var trained = SmallGenerator(name);
+        ((ISyntheticTabularGenerator<double>)trained).Fit(data, columns, 1);
+        byte[] current = trained.Serialize();
+        SmallGenerator(name).Deserialize((byte[])current.Clone());
+
+        // An older file lacks the marker: rename it, so that the reader does not find it.
+        byte[] older = (byte[])current.Clone();
+        byte[] text = System.Text.Encoding.UTF8.GetBytes(marker);
+        int at = Enumerable.Range(0, older.Length - text.Length + 1).Single(i => older.Skip(i).Take(text.Length).SequenceEqual(text));
+        older[at] = (byte)'x';
+        var reader = SmallGenerator(name);
+        if (!refused)
+        {
+            reader.Deserialize(older);
+            Assert.Equal(trained.GetParameters().ToArray(), reader.GetParameters().ToArray());
+            return;
+        }
+
+        Assert.Contains("Train the model again", Assert.Throws<System.IO.InvalidDataException>(() => reader.Deserialize(older)).Message);
     }
 
     [Fact]

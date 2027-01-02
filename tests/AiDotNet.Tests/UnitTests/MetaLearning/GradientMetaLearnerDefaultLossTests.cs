@@ -315,6 +315,128 @@ public class GradientMetaLearnerRelabelTests
         Assert.Equal(Math.Log(3), QueryLoss(learner, zeros, L(new[] { 0, 2 }, new[] { 0, 1, 2 }, oneHot: false)), 12);
     }
 
+    /// <summary>The outer step descends the whole loss MetaTrain reports, the penalty for overconfident queries included.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void OpenMAML_descends_the_penalty_it_reports()
+    {
+        const double Rate = 1e-3, Nudge = 1e-5;
+        (double Loss, Vector<double> After) Step(Vector<double> start)
+        {
+            var net = Net();
+            net.SetParameters(start);
+            var loss = new OpenMAMLAlgorithm<double, Tensor<double>, Tensor<double>>(
+                    new OpenMAMLOptions<double, Tensor<double>, Tensor<double>>(net)
+                    {
+                        AdaptationSteps = 0, OuterLearningRate = Rate, GradientClipThreshold = null, OpenSetTaskFraction = 1, OpenSetThreshold = 1, Seed = 7
+                    })
+                .MetaTrain(new TaskBatch<double, Tensor<double>, Tensor<double>>(new[] { Task(Relabel, oneHot: false) }));
+            return (loss, net.GetParameters());
+        }
+
+        var start = Net().GetParameters();
+        var after = Step(start).After;
+        for (int i = 0; i < start.Length; i++)
+        {
+            Vector<double> up = start.Clone(), down = start.Clone();
+            up[i] += Nudge;
+            down[i] -= Nudge;
+            Assert.Equal((Step(up).Loss - Step(down).Loss) / (2 * Nudge), (start[i] - after[i]) / Rate, 5);
+        }
+    }
+
+    /// <summary>A new task has no query labels, so the transductive steps give the same result whatever these labels say.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Transductive_steps_do_not_read_the_query_labels()
+    {
+        var told = Task(Relabel, oneHot: false);
+        var misled = Task(Relabel, oneHot: false);
+        misled.QuerySetY = L(QueryY, new[] { 1, 2, 0 }, oneHot: false);
+
+        double[] Active(MetaLearningTask<double, Tensor<double>, Tensor<double>> task, int steps)
+        {
+            var net = Net();
+            return new ActiveTransFSLAlgorithm<double, Tensor<double>, Tensor<double>>(
+                    new ActiveTransFSLOptions<double, Tensor<double>, Tensor<double>>(net) { TransductiveRefinementSteps = steps, Seed = 7 })
+                .Refine(task, net.GetParameters()).ToArray();
+        }
+
+        double[] Bayesian(MetaLearningTask<double, Tensor<double>, Tensor<double>> task, int steps)
+        {
+            var net = Net();
+            return new BayTransProtoAlgorithm<double, Tensor<double>, Tensor<double>>(
+                    new BayTransProtoOptions<double, Tensor<double>, Tensor<double>>(net) { TransductiveSteps = steps, Seed = 7 })
+                .AdaptPosteriorMean(task, net.GetParameters(), 0.01).ToArray();
+        }
+
+        Assert.Equal(Active(told, 3), Active(misled, 3));
+        Assert.NotEqual(Active(told, 0), Active(told, 3));
+        Assert.Equal(Bayesian(told, 3), Bayesian(misled, 3));
+        Assert.NotEqual(Bayesian(told, 0), Bayesian(told, 3));
+
+        // The queries' inputs do drive the refinement: with the support set unchanged, other queries give other
+        // parameters. A refinement that used only the support gradient would give the same ones.
+        var moved = Task(Relabel, oneHot: false);
+        var otherQueries = (double[,])QueryX.Clone();
+        for (int r = 0; r < otherQueries.GetLength(0); r++)
+            for (int c = 0; c < otherQueries.GetLength(1); c++)
+                otherQueries[r, c] = otherQueries[r, (c + 1) % otherQueries.GetLength(1)] * 0.5 + 0.3 * r;
+        moved.QuerySetX = T(otherQueries);
+        Assert.NotEqual(Active(told, 3), Active(moved, 3));
+        Assert.NotEqual(Bayesian(told, 3), Bayesian(moved, 3));
+    }
+
+    /// <summary>
+    /// TIM's transductive term (Boudiaf et al. 2020, eq. 3) over several queries: 0.1 times the mean entropy of each
+    /// query's prediction, minus the entropy of their mean prediction. Its value and its gradient with respect to the
+    /// scores are checked against a direct computation and finite differences.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void The_transductive_entropy_is_that_of_TIM_and_its_gradient_matches_finite_differences()
+    {
+        const int Rows = 3, Classes = 3;
+        const double Conditional = 0.1, Marginal = -1.0, Nudge = 1e-6;
+        double[] scores = { 1.2, -0.4, 0.3, 0.1, 0.9, -1.1, -0.5, 0.2, 1.4 };
+        var loss = new WeightedEntropyLoss<double>(Rows, probabilities: false, Conditional, Marginal);
+
+        double Expected(double[] z)
+        {
+            var p = new double[Rows, Classes];
+            var mean = new double[Classes];
+            double conditional = 0;
+            for (int r = 0; r < Rows; r++)
+            {
+                double max = Enumerable.Range(0, Classes).Max(c => z[r * Classes + c]);
+                double sum = Enumerable.Range(0, Classes).Sum(c => Math.Exp(z[r * Classes + c] - max));
+                for (int c = 0; c < Classes; c++)
+                {
+                    p[r, c] = Math.Exp(z[r * Classes + c] - max) / sum;
+                    conditional -= p[r, c] * Math.Log(p[r, c]) / Rows;
+                    mean[c] += p[r, c] / Rows;
+                }
+            }
+
+            double marginal = -mean.Sum(m => m * Math.Log(m));
+            return (Conditional * conditional) + (Marginal * marginal);
+        }
+
+        var predicted = new Tensor<double>(new[] { Rows, Classes }, new Vector<double>(scores));
+        var blank = new Tensor<double>(new[] { Rows, 1 });
+        Assert.Equal(Expected(scores), loss.CalculateLoss(predicted.ToVector(), blank.ToVector()), 12);
+
+        var gradient = loss.CalculateLossAndGradientGpu(predicted, blank).Gradient.ToArray();
+        Assert.Equal(scores.Length, gradient.Length);
+        for (int i = 0; i < scores.Length; i++)
+        {
+            double[] up = (double[])scores.Clone(), down = (double[])scores.Clone();
+            up[i] += Nudge;
+            down[i] -= Nudge;
+            Assert.Equal((Expected(up) - Expected(down)) / (2 * Nudge), gradient[i], 6);
+        }
+    }
+
     /// <summary>MetaTrain reports the same query loss for class-index labels as for the equivalent one-hot labels.</summary>
     [Fact]
     [Trait("category", "unit")]

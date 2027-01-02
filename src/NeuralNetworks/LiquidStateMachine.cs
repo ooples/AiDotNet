@@ -340,8 +340,9 @@ public partial class LiquidStateMachine<T> : SequenceModelLayoutBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // Clear any stored state from previous predictions (must be done before GPU path too)
-        ResetState();
+        // Clear any stored state from previous predictions (must be done before GPU path too), except between the steps
+        // of a series: those answer from the state the steps before them left.
+        if (!_continuesSeries) ResetState();
 
         Tensor<T> current = input;
 
@@ -439,6 +440,25 @@ public partial class LiquidStateMachine<T> : SequenceModelLayoutBase<T>
 
         return true;
     }
+
+    /// <summary>True between the steps of a time series, whose reservoir state goes on from step to step.</summary>
+    [Scratch]
+    private bool _continuesSeries;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Every training forward starts from the zero state, also when an optimizer runs several of them for one step or
+    /// calls this without <c>Train</c>; only <see cref="TrainOnTimeSeries"/> carries the state on.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (!_continuesSeries) ResetState();
+        return base.ForwardForTraining(input);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A compiled step would replay the reservoir state of the step it was recorded from.</remarks>
+    protected override bool SupportsFusedCompiledTraining => !_continuesSeries;
 
     /// <inheritdoc />
     // The rule above is the standard step; the reservoir starts every training step from its zero state on both paths.
@@ -648,13 +668,18 @@ public partial class LiquidStateMachine<T> : SequenceModelLayoutBase<T>
         // Reset state before starting the simulation
         ResetState();
 
-        // Process each time step
-        foreach (var input in timeSeriesInput)
+        // Process each time step; the reservoir state goes on from one to the next
+        _continuesSeries = true;
+        try
         {
-            var output = Predict(input);
-            outputs.Add(output);
-
-            // Note: We don't reset state between time steps to maintain temporal dynamics
+            foreach (var input in timeSeriesInput)
+            {
+                outputs.Add(Predict(input));
+            }
+        }
+        finally
+        {
+            _continuesSeries = false;
         }
 
         return outputs;
@@ -704,6 +729,7 @@ public partial class LiquidStateMachine<T> : SequenceModelLayoutBase<T>
         // whole point of LSM time-series training.
         ResetState();
         SetTrainingMode(true);
+        _continuesSeries = true;
         try
         {
             for (int i = 0; i < timeSeriesInput.Count; i++)
@@ -719,6 +745,7 @@ public partial class LiquidStateMachine<T> : SequenceModelLayoutBase<T>
         {
             // try/finally so a TrainCore throw mid-sequence doesn't leave
             // the model stuck in training mode.
+            _continuesSeries = false;
             SetTrainingMode(false);
         }
     }

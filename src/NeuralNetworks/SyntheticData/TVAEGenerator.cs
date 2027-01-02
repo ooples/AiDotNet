@@ -617,7 +617,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             int count = Math.Min(batchSize, rowCount - start);
             var indices = new int[count];
             Array.Copy(order, start, indices, 0, count);
-            ElboStep(Engine.TensorIndexSelect(rows, new Tensor<int>(indices, new[] { count }), 0));
+            RecordFitLoss(ElboStep(Engine.TensorIndexSelect(rows, new Tensor<int>(indices, new[] { count }), 0)), count);
         }
     }
 
@@ -627,7 +627,8 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     /// <see cref="ComputeElboLossTape"/> backpropagated through the encoder, the decoder and the decoder's sigma,
     /// and sigma clamped to [0.01, 1] after the step as ctgan does.
     /// </summary>
-    private void ElboStep(Tensor<T> input)
+    /// <returns>The batch-mean loss the step trained on, from before its update.</returns>
+    private T ElboStep(Tensor<T> input)
     {
         EnsureSizedForInput(input);
 
@@ -653,28 +654,30 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
                     trainableLayers, input, input,
                     forward: Fwd, computeLoss: Loss,
                     optimizer: ResolveCustomStepOptimizer(_optimizer),
-                    out T _,
+                    out T fusedLoss,
                     extraTensors: new[] { _sigma },
                     owner: this))
             {
                 ClampSigma();
-                return;
+                return fusedLoss;
             }
         }
 
         DistributedCoordinator?.EnsureInitialParametersSynchronized(
             CollectModelTrainableTensors(),
             InvalidateLayerWeightCaches);
+        T elboLoss;
         using (var tape = new GradientTape<T>())
         {
             var (mean, logVar) = EncoderForward(input);
             var z = Reparameterize(mean, logVar);
             var rawOutput = DecoderForward(z);
             var loss = ComputeElboLossTape(rawOutput, input, mean, logVar);
-            BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer);
+            elboLoss = BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer);
         }
 
         ClampSigma();
+        return elboLoss;
     }
 
     private static Tensor<T> InitialSigma(int width)
