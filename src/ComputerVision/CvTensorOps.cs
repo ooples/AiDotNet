@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
@@ -1720,17 +1721,17 @@ internal static class CvTensorOps<T>
     private static Tensor<T> RoIRows(double[] boxes, int[] batchIndices, double boxScale = 1.0)
     {
         int rois = batchIndices.Length;
-        var rows = new T[rois * 5];
+        var rows = new double[rois * 5];
         for (int r = 0; r < rois; r++)
         {
-            rows[5 * r] = NumOps.FromDouble(batchIndices[r]);
+            rows[5 * r] = batchIndices[r];
             for (int k = 0; k < 4; k++)
             {
-                rows[(5 * r) + 1 + k] = NumOps.FromDouble(boxes[(4 * r) + k] * boxScale);
+                rows[(5 * r) + 1 + k] = boxes[(4 * r) + k] * boxScale;
             }
         }
 
-        return new Tensor<T>(new[] { rois, 5 }, new Vector<T>(rows));
+        return new Tensor<double>(new[] { rois, 5 }, new Vector<double>(rows)).Cast<T>();
     }
 
     /// <summary>
@@ -1971,6 +1972,42 @@ internal static class CvTensorOps<T>
     /// <summary>A rank-2 <c>[rows.Count, columns]</c> tensor from per-row value arrays (no arithmetic).</summary>
     public static Tensor<T> FromRows(IReadOnlyList<T[]> rows, int columns)
         => new Tensor<T>(new[] { rows.Count, columns }, new Vector<T>(rows.SelectMany(r => r).ToArray()));
+
+    /// <summary>Converts a tensor's logical elements to a <c>double[]</c> in one bulk cast.</summary>
+    public static double[] ToDoubles(Tensor<T> tensor)
+    {
+        var source = tensor.IsContiguous ? tensor : tensor.Contiguous();
+        return source.Cast<double>().AsSpan().ToArray();
+    }
+
+    /// <summary>Creates a tensor of <typeparamref name="T"/> from a <c>double[]</c> in one bulk cast.</summary>
+    public static Tensor<T> FromDoubles(double[] values, int[] shape)
+        => new Tensor<double>(shape, new Vector<double>(values)).Cast<T>();
+
+    /// <summary>Writes a tensor's elements as <c>double</c> values to a <see cref="BinaryWriter"/> using a bulk cast.</summary>
+    public static void WriteTensorDoubles(BinaryWriter writer, Tensor<T> tensor)
+    {
+        var source = tensor.IsContiguous ? tensor : tensor.Contiguous();
+        var doubles = source.Cast<double>().AsSpan();
+        for (int i = 0; i < doubles.Length; i++)
+        {
+            writer.Write(doubles[i]);
+        }
+    }
+
+    /// <summary>Reads <c>tensor.Length</c> <c>double</c> values from a <see cref="BinaryReader"/> into <paramref name="tensor"/> using a bulk cast.</summary>
+    public static void ReadTensorDoubles(BinaryReader reader, Tensor<T> tensor)
+    {
+        int len = tensor.Length;
+        var doubles = new double[len];
+        for (int i = 0; i < len; i++)
+        {
+            doubles[i] = reader.ReadDouble();
+        }
+
+        var converted = new Tensor<double>(tensor.Shape.ToArray(), new Vector<double>(doubles)).Cast<T>();
+        converted.AsSpan().CopyTo(tensor.AsWritableSpan());
+    }
 
     private static int[] Dims(Tensor<T> t)
     {

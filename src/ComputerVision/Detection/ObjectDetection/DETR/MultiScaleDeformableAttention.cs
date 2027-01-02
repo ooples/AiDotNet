@@ -85,6 +85,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         _outputWeight = new Tensor<T>(new[] { dModel, dModel });
         _outputBias = new Tensor<T>(new[] { dModel });
 
+        var offsetBiasValues = new double[_offsetBias.Length];
         for (int m = 0; m < numHeads; m++)
         {
             double theta = m * (2.0 * Math.PI / numHeads);
@@ -95,11 +96,14 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
                 for (int p = 0; p < numPoints; p++)
                 {
                     int index = (((m * numLevels) + l) * numPoints + p) * 2;
-                    _offsetBias[index] = _numOps.FromDouble(cx / scale * (p + 1));
-                    _offsetBias[index + 1] = _numOps.FromDouble(cy / scale * (p + 1));
+                    offsetBiasValues[index] = cx / scale * (p + 1);
+                    offsetBiasValues[index + 1] = cy / scale * (p + 1);
                 }
             }
         }
+        CvTensorOps<T>.FromDoubles(offsetBiasValues, _offsetBias.Shape.ToArray())
+            .AsSpan()
+            .CopyTo(_offsetBias.AsWritableSpan());
 
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         XavierUniform(_valueWeight, random);
@@ -192,12 +196,13 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         if (refDim == 2)
         {
             // offset / (W, H) of its level
-            var normalizer = new Tensor<T>(new[] { 1, 1, 1, levels, 1, 2 });
+            var normValues = new double[levels * 2];
             for (int l = 0; l < levels; l++)
             {
-                normalizer[(l * 2) + 0] = _numOps.FromDouble(1.0 / spatialShapes[l][1]);
-                normalizer[(l * 2) + 1] = _numOps.FromDouble(1.0 / spatialShapes[l][0]);
+                normValues[(l * 2) + 0] = 1.0 / spatialShapes[l][1];
+                normValues[(l * 2) + 1] = 1.0 / spatialShapes[l][0];
             }
+            var normalizer = CvTensorOps<T>.FromDoubles(normValues, new[] { 1, 1, 1, levels, 1, 2 });
 
             var reference = engine.TensorBroadcastTo(
                 engine.Reshape(referencePoints, new[] { batch, numQueries, 1, levels, 1, 2 }), locationShape);
@@ -255,7 +260,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         writer.Write(_numHeads);
         writer.Write(_numPoints);
         foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) writer.Write(_numOps.ToDouble(tensor[i]));
+            CvTensorOps<T>.WriteTensorDoubles(writer, tensor);
     }
 
     /// <summary>Reads parameters written by <see cref="WriteParameters"/>, rejecting another configuration.</summary>
@@ -268,7 +273,7 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
                 $"MultiScaleDeformableAttention configuration mismatch: expected d={_dModel}, levels={_numLevels}, heads={_numHeads}, " +
                 $"points={_numPoints}; read d={dModel}, levels={levels}, heads={heads}, points={points}.");
         foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) tensor[i] = _numOps.FromDouble(reader.ReadDouble());
+            CvTensorOps<T>.ReadTensorDoubles(reader, tensor);
     }
 
     /// <inheritdoc/>
@@ -801,7 +806,6 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
     private void XavierUniform(Tensor<T> weight, Random random)
     {
         double bound = Math.Sqrt(6.0 / (weight.Shape[0] + weight.Shape[1]));
-        for (int i = 0; i < weight.Length; i++)
-            weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        CvTensorOps<T>.FillUniform(weight, random, bound);
     }
 }

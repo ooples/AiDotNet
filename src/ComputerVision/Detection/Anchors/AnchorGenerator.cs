@@ -91,10 +91,17 @@ public class AnchorGenerator<T>
         int stride,
         double baseSize)
     {
-        var anchors = new List<BoundingBox<T>>();
-
         // Generate base anchors (at origin) for all aspect ratios and scales
         var baseAnchors = GenerateBaseAnchors(baseSize);
+        int totalAnchors = featureHeight * featureWidth * baseAnchors.Count;
+        var anchors = new List<BoundingBox<T>>(totalAnchors);
+        if (totalAnchors == 0)
+        {
+            return anchors;
+        }
+
+        var coords = new double[totalAnchors * 4];
+        int offset = 0;
 
         // Place anchors at each feature map location
         for (int y = 0; y < featureHeight; y++)
@@ -108,19 +115,24 @@ public class AnchorGenerator<T>
                 // Shift base anchors to this location
                 foreach (var (width, height) in baseAnchors)
                 {
-                    double x1 = centerX - width / 2;
-                    double y1 = centerY - height / 2;
-                    double x2 = centerX + width / 2;
-                    double y2 = centerY + height / 2;
-
-                    anchors.Add(new BoundingBox<T>(
-                        _numOps.FromDouble(x1),
-                        _numOps.FromDouble(y1),
-                        _numOps.FromDouble(x2),
-                        _numOps.FromDouble(y2),
-                        BoundingBoxFormat.XYXY));
+                    coords[offset++] = centerX - width / 2;
+                    coords[offset++] = centerY - height / 2;
+                    coords[offset++] = centerX + width / 2;
+                    coords[offset++] = centerY + height / 2;
                 }
             }
+        }
+
+        var converted = CvTensorOps<T>.FromDoubles(coords, new[] { totalAnchors, 4 }).AsSpan();
+        for (int i = 0; i < totalAnchors; i++)
+        {
+            int o = i * 4;
+            anchors.Add(new BoundingBox<T>(
+                converted[o],
+                converted[o + 1],
+                converted[o + 2],
+                converted[o + 3],
+                BoundingBoxFormat.XYXY));
         }
 
         return anchors;

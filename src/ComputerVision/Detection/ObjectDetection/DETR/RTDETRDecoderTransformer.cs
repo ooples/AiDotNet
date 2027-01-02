@@ -55,7 +55,8 @@ internal sealed class RtdetrDecoderTransformer<T> : CvParameterModule<T>
         _encoderOutput.XavierUniformWeight();
         _encoderOutputNorm = new LayerNorm<T>(dModel, 1e-5);
         _encoderScore = new DetrLinear<T>(dModel, numClasses);
-        _encoderScore.Bias.Fill(_numOps.FromDouble(prior));
+        T priorBias = _numOps.FromDouble(prior);
+        _encoderScore.Bias.Fill(priorBias);
         _encoderBox = new DetrMlp<T>(dModel, dModel, 4, 3);
         _encoderBox.Layers[_encoderBox.Layers.Count - 1].Zero();
 
@@ -68,7 +69,7 @@ internal sealed class RtdetrDecoderTransformer<T> : CvParameterModule<T>
         {
             _layers.Add(new DeformableDecoderLayer<T>(dModel, feedForward, _numLevels, numHeads, numPoints, transformerWideXavier: false));
             var score = new DetrLinear<T>(dModel, numClasses);
-            score.Bias.Fill(_numOps.FromDouble(prior));
+            score.Bias.Fill(priorBias);
             _scoreHeads.Add(score);
             var box = new DetrMlp<T>(dModel, dModel, 4, 3);
             box.Layers[box.Layers.Count - 1].Zero();
@@ -114,8 +115,10 @@ internal sealed class RtdetrDecoderTransformer<T> : CvParameterModule<T>
 
         // _generate_anchors: grid centers with size 0.05 * 2^level, valid inside (0.01, 0.99), logit space. The
         // reference's +inf for an invalid anchor is a large finite logit here: sigmoid is exactly 1, gradient 0.
-        var anchors = new T[batch * tokens * 4];
+        var anchors = new double[batch * tokens * 4];
         var valid = new T[batch * tokens * _d];
+        T one = _numOps.One;
+        T zero = _numOps.Zero;
         for (int l = 0; l < _numLevels; l++)
         {
             int h = shapes[l][0], w = shapes[l][1];
@@ -129,15 +132,15 @@ internal sealed class RtdetrDecoderTransformer<T> : CvParameterModule<T>
                     {
                         int token = (b * tokens) + starts[l] + (y * w) + x;
                         for (int coord = 0; coord < 4; coord++)
-                            anchors[(token * 4) + coord] = _numOps.FromDouble(isValid ? Math.Log(anchor[coord] / (1 - anchor[coord])) : 1e4);
-                        for (int c = 0; c < _d; c++) valid[(token * _d) + c] = isValid ? _numOps.One : _numOps.Zero;
+                            anchors[(token * 4) + coord] = isValid ? Math.Log(anchor[coord] / (1 - anchor[coord])) : 1e4;
+                        for (int c = 0; c < _d; c++) valid[(token * _d) + c] = isValid ? one : zero;
                     }
                 }
         }
         var outputMemory = _encoderOutputNorm.Forward(_encoderOutput.Forward(
             engine.TensorMultiply(memory, new Tensor<T>(valid, new[] { batch, tokens, _d }))));
         var encoderClassAll = _encoderScore.Forward(outputMemory);
-        var encoderBoxAll = engine.TensorAdd(_encoderBox.Forward(outputMemory), new Tensor<T>(anchors, new[] { batch, tokens, 4 }));
+        var encoderBoxAll = engine.TensorAdd(_encoderBox.Forward(outputMemory), CvTensorOps<T>.FromDoubles(anchors, new[] { batch, tokens, 4 }));
 
         int k = Math.Min(_numQueries, tokens);
         int numClasses = _numClasses;
@@ -261,7 +264,7 @@ internal sealed class RtdetrDecoderTransformer<T> : CvParameterModule<T>
         writer.Write(_d); writer.Write(_numHeads); writer.Write(_numQueries); writer.Write(_numClasses); writer.Write(_layers.Count);
         foreach (var projection in _inputProjections) projection.Write(writer);
         _encoderOutput.Write(writer); _encoderOutputNorm.WriteParameters(writer); _encoderScore.Write(writer); _encoderBox.Write(writer);
-        for (int i = 0; i < _labelEmbed.Length; i++) writer.Write(_numOps.ToDouble(_labelEmbed[i]));
+        CvTensorOps<T>.WriteTensorDoubles(writer, _labelEmbed);
         foreach (var layer in _layers) layer.Write(writer);
         _queryPosHead.Write(writer);
         foreach (var head in _scoreHeads) head.Write(writer);
@@ -275,7 +278,7 @@ internal sealed class RtdetrDecoderTransformer<T> : CvParameterModule<T>
             throw new InvalidOperationException("RT-DETR decoder configuration mismatch in the weight file.");
         foreach (var projection in _inputProjections) projection.Read(reader);
         _encoderOutput.Read(reader); _encoderOutputNorm.ReadParameters(reader); _encoderScore.Read(reader); _encoderBox.Read(reader);
-        for (int i = 0; i < _labelEmbed.Length; i++) _labelEmbed[i] = _numOps.FromDouble(reader.ReadDouble());
+        CvTensorOps<T>.ReadTensorDoubles(reader, _labelEmbed);
         foreach (var layer in _layers) layer.Read(reader);
         _queryPosHead.Read(reader);
         foreach (var head in _scoreHeads) head.Read(reader);

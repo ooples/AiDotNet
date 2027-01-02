@@ -73,6 +73,25 @@ internal static class ContrastiveDenoising<T>
         var boxes = new double[batch * pad * 4];
         var occupied = new bool[batch * pad];
 
+        int totalTargets = 0;
+        for (int b = 0; b < batch; b++) totalTargets += targets[b].Count;
+        var gtRaw = new T[totalTargets * 4];
+        var gtImageOffsets = new int[batch];
+        int writeIdx = 0;
+        for (int b = 0; b < batch; b++)
+        {
+            gtImageOffsets[b] = writeIdx;
+            for (int t = 0; t < targets[b].Count; t++)
+            {
+                var gt = targets[b][t];
+                gtRaw[writeIdx++] = gt.CenterX;
+                gtRaw[writeIdx++] = gt.CenterY;
+                gtRaw[writeIdx++] = gt.Width;
+                gtRaw[writeIdx++] = gt.Height;
+            }
+        }
+        var gtDoubles = CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { totalTargets, 4 }, new Vector<T>(gtRaw)));
+
         // Reference order: every (copy r, concatenated target) entry, copy-major; even copies are positive.
         for (int r = 0; r < 2 * groups; r++)
         {
@@ -88,7 +107,8 @@ internal static class ContrastiveDenoising<T>
                     if (labelNoiseRatio > 0 && random.NextDouble() < labelNoiseRatio * 0.5) label = random.Next(numClasses);
                     labels[slot] = label;
 
-                    double cx = ops.ToDouble(gt.CenterX), cy = ops.ToDouble(gt.CenterY), w = ops.ToDouble(gt.Width), h = ops.ToDouble(gt.Height);
+                    int gtOffset = gtImageOffsets[b] + (t * 4);
+                    double cx = gtDoubles[gtOffset], cy = gtDoubles[gtOffset + 1], w = gtDoubles[gtOffset + 2], h = gtDoubles[gtOffset + 3];
                     double[] corners = { cx - (w / 2), cy - (h / 2), cx + (w / 2), cy + (h / 2) };
                     if (boxNoiseScale > 0)
                     {
@@ -132,17 +152,18 @@ internal static class ContrastiveDenoising<T>
     public static Tensor<bool> AttendMask(int batch, int heads, int total, ContrastiveDenoisingPlan<T> plan)
     {
         int pad = plan.PadSize, group = 2 * plan.SinglePad;
-        var mask = new Tensor<bool>(new[] { batch, heads, total, total });
+        var data = new bool[batch * heads * total * total];
+        int idx = 0;
         for (int b = 0; b < batch; b++)
             for (int h = 0; h < heads; h++)
                 for (int q = 0; q < total; q++)
                     for (int key = 0; key < total; key++)
                     {
-                        bool blocked = q >= pad
-                            ? key < pad
-                            : key < pad && (key / group) != (q / group);
-                        mask[b, h, q, key] = !blocked;
+                        bool allowed = q >= pad
+                            ? key >= pad
+                            : (key >= pad || (key / group) == (q / group));
+                        data[idx++] = allowed;
                     }
-        return mask;
+        return new Tensor<bool>(new[] { batch, heads, total, total }, new Vector<bool>(data));
     }
 }
