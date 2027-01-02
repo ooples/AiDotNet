@@ -252,6 +252,9 @@ internal static class TrainingDefaultsGate
             .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()))
         {
             object? value = property.GetValue(defaults ?? live);
+            // Every model inherits the weight average, which ships turned off. A model that turns it on needs a source.
+            if (property.Name == nameof(ModelOptions.EmaDecay) && value is 0.0) continue;
+            if (property.Name == nameof(ModelOptions.EvalWithEmaWeights) && value is false) continue;
             string? text = Describe(value);
             if (text is null) continue;
             string name = "Options." + property.Name;

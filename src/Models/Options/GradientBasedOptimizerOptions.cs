@@ -99,6 +99,8 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         // Only a length that was set: copying the default would make it count as the caller's choice.
         ConfiguredMaxIterations = other.ConfiguredMaxIterations;
         DefaultMaxIterations = other.DefaultMaxIterations;
