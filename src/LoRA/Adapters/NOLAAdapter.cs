@@ -214,17 +214,13 @@ public partial class NOLAAdapter<T> : LoRAAdapterBase<T>
         // Reset random generator to get consistent basis for this index
         Random gen = RandomHelper.CreateSeededRandom(_seed + basisIndex);
 
-        Matrix<T> basis = new Matrix<T>(rows, cols);
-        for (int i = 0; i < rows; i++)
+        double[] raw = new double[rows * cols];
+        for (int i = 0; i < raw.Length; i++)
         {
-            for (int j = 0; j < cols; j++)
-            {
-                // Uniform distribution in [-1, 1]
-                double value = gen.NextDouble() * 2.0 - 1.0;
-                basis[i, j] = NumOps.FromDouble(value);
-            }
+            // Uniform distribution in [-1, 1]
+            raw[i] = gen.NextDouble() * 2.0 - 1.0;
         }
-        return basis;
+        return new Tensor<double>(raw, [rows, cols]).Cast<T>().ToMatrix();
     }
 
     /// <summary>

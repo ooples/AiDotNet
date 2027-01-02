@@ -207,63 +207,66 @@ public partial class MoRAAdapter<T> : LoRAAdapterBase<T>
 
     private Matrix<T> GenerateOrthogonalMatrix(int rows, int cols)
     {
-        Matrix<T> randomMatrix = new Matrix<T>(rows, cols);
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < cols; j++)
-            {
-                randomMatrix[i, j] = NumOps.FromDouble(Random.NextGaussian());
-            }
-        }
-
-        Matrix<T> orthogonal = new Matrix<T>(rows, cols);
-
+        double[][] orthCols = new double[cols][];
         for (int j = 0; j < cols; j++)
         {
-            Vector<T> column = new Vector<T>(rows);
+            double[] column = new double[rows];
             for (int i = 0; i < rows; i++)
             {
-                column[i] = randomMatrix[i, j];
+                column[i] = Random.NextGaussian();
             }
 
             for (int k = 0; k < j; k++)
             {
-                Vector<T> prevColumn = new Vector<T>(rows);
+                double[] prevColumn = orthCols[k];
+                double dotProduct = 0.0;
                 for (int i = 0; i < rows; i++)
                 {
-                    prevColumn[i] = orthogonal[i, k];
+                    dotProduct += column[i] * prevColumn[i];
                 }
 
-                T dotProduct = NumOps.Zero;
-                dotProduct = NumOps.Add(dotProduct, Engine.DotProduct(column, prevColumn));
-
                 for (int i = 0; i < rows; i++)
                 {
-                    column[i] = NumOps.Subtract(column[i], NumOps.Multiply(dotProduct, prevColumn[i]));
+                    column[i] -= dotProduct * prevColumn[i];
                 }
             }
 
-            T norm = NumOps.Zero;
-            norm = NumOps.Add(norm, Engine.DotProduct(column, column));
-            norm = NumOps.Sqrt(norm);
+            double normSq = 0.0;
+            for (int i = 0; i < rows; i++)
+            {
+                normSq += column[i] * column[i];
+            }
+            double norm = Math.Sqrt(normSq);
 
-            if (NumOps.GreaterThan(norm, NumOps.FromDouble(1e-10)))
+            if (norm > 1e-10)
             {
                 for (int i = 0; i < rows; i++)
                 {
-                    orthogonal[i, j] = NumOps.Divide(column[i], norm);
+                    column[i] /= norm;
                 }
             }
             else
             {
                 for (int i = 0; i < rows; i++)
                 {
-                    orthogonal[i, j] = i == j ? NumOps.One : NumOps.Zero;
+                    column[i] = i == j ? 1.0 : 0.0;
                 }
+            }
+
+            orthCols[j] = column;
+        }
+
+        double[] flat = new double[rows * cols];
+        for (int i = 0; i < rows; i++)
+        {
+            int rowOffset = i * cols;
+            for (int j = 0; j < cols; j++)
+            {
+                flat[rowOffset + j] = orthCols[j][i];
             }
         }
 
-        return orthogonal;
+        return new Tensor<double>(flat, [rows, cols]).Cast<T>().ToMatrix();
     }
 
     /// <summary>

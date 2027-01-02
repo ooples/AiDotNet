@@ -91,38 +91,21 @@ public sealed class TargetStandardScaler<T, TOutput> : IDataTransformer<T, TOutp
             case Vector<T> v:
             {
                 var m = new Matrix<T>(v.Length, 1);
-                for (int i = 0; i < v.Length; i++)
-                {
-                    m[i, 0] = v[i];
-                }
-
+                v.AsSpan().CopyTo(m.AsWritableSpan());
                 return m;
             }
 
             case Tensor<T> t when t.Rank == 1:
             {
                 var m = new Matrix<T>(t.Shape[0], 1);
-                var span = t.Data.Span;
-                for (int i = 0; i < t.Shape[0]; i++)
-                {
-                    m[i, 0] = span[i];
-                }
-
+                t.Data.Span.CopyTo(m.AsWritableSpan());
                 return m;
             }
 
             case Tensor<T> t when t.Rank == 2:
             {
                 var m = new Matrix<T>(t.Shape[0], t.Shape[1]);
-                var span = t.Data.Span;
-                for (int i = 0; i < t.Shape[0]; i++)
-                {
-                    for (int j = 0; j < t.Shape[1]; j++)
-                    {
-                        m[i, j] = span[(i * t.Shape[1]) + j];
-                    }
-                }
-
+                t.Data.Span.CopyTo(m.AsWritableSpan());
                 return m;
             }
 
@@ -141,24 +124,11 @@ public sealed class TargetStandardScaler<T, TOutput> : IDataTransformer<T, TOutp
 
         if (shapeLike is Vector<T>)
         {
-            var v = new Vector<T>(m.Rows);
-            for (int i = 0; i < m.Rows; i++)
-            {
-                v[i] = m[i, 0];
-            }
-
-            return (TOutput)(object)v;
+            return (TOutput)(object)new Vector<T>(m.AsSpan().ToArray());
         }
 
         var rank1 = shapeLike is Tensor<T> t && t.Rank == 1;
-        var data = new T[m.Rows * m.Columns];
-        for (int i = 0; i < m.Rows; i++)
-        {
-            for (int j = 0; j < m.Columns; j++)
-            {
-                data[(i * m.Columns) + j] = m[i, j];
-            }
-        }
+        var data = m.AsSpan().ToArray();
 
         var tensorShape = rank1 ? new[] { m.Rows } : new[] { m.Rows, m.Columns };
         return (TOutput)(object)new Tensor<T>(tensorShape, new Vector<T>(data));
