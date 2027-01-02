@@ -3277,6 +3277,7 @@ public sealed class ModelStateRegistry<T>
                     w.Write(marker);
                     WriteOption(w, true);
                 }
+                WriteNestedOptions(w, options, 0);
             },
             r =>
             {
@@ -3336,16 +3337,23 @@ public sealed class ModelStateRegistry<T>
                     notRestored.AddRange(properties.Where(p => !IsCarriedScalar(p.PropertyType)).Select(p => p.Name));
                 }
 
+                var nested = ReadNestedOptions(r, options?.GetType(), 0);
                 if (options is null) return NoOp;
+                var nestedCommit = StageNestedOptions(options, nested);
                 if (notRestored.Count > 0)
                 {
                     string type = options.GetType().Name, names = string.Join(", ", notRestored);
                     assignments.RemoveAll(assignment => notRestored.Contains(assignment.Property.Name));
-                    if (assignments.Count == 0) return () => ReportNotRestored(type, names);
+                    if (assignments.Count == 0) return () =>
+                    {
+                        nestedCommit?.Invoke(get() ?? options);
+                        ReportNotRestored(type, names);
+                    };
                 }
                 else if (assignments.Count == 0)
                 {
-                    return NoOp;
+                    if (nestedCommit is null) return NoOp;
+                    return () => nestedCommit(get() ?? options);
                 }
 
                 // Dry-run every setter on a shallow copy, so a setter that validates rejects the checkpoint NOW, while
@@ -3365,6 +3373,7 @@ public sealed class ModelStateRegistry<T>
                     {
                         foreach (var (property, value) in assignments) property.SetValue(live, value);
                     });
+                    nestedCommit?.Invoke(live);
                     if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
                     if (notRestored.Count > 0) ReportNotRestored(live.GetType().Name, string.Join(", ", notRestored));
                 };
@@ -3393,6 +3402,175 @@ public sealed class ModelStateRegistry<T>
             foreach (var (property, old) in entries)
                 if (!Equals(property.GetValue(options), old)) property.SetValue(options, old);
         };
+    }
+
+    // Tags the section that follows the settings of an options payload with the settings of the options objects it holds
+    // (OpenVoice's training options, whose step count drives its learning-rate decay and sampling seed). A reader that
+    // predates the section stops before it: each state entry is read from its own bounded buffer.
+    private const int NestedOptionsSection = 0x4E4F5054;
+    private const int NestedOptionsDepth = 4;
+
+    /// <summary>The options objects an options object holds, in stable name order.</summary>
+    /// <remarks>
+    /// An options object is a class deriving <see cref="ModelOptions"/> or named like one. Other objects a setting may hold
+    /// (a kernel, a strategy, a delegate) stay with the constructor that builds them.
+    /// </remarks>
+    private static List<System.Reflection.PropertyInfo> NestedOptionProperties(Type type)
+        => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && IsNestedOptionsType(p.PropertyType)
+                && !Attribute.IsDefined(p, typeof(NotSavedWithModelAttribute)))
+            .GroupBy(p => p.Name, StringComparer.Ordinal)
+            .Select(same => same.Aggregate((a, b) => a.DeclaringType is { } declaring && b.DeclaringType?.IsAssignableFrom(declaring) == true ? a : b))
+            .OrderBy(p => p.Name, StringComparer.Ordinal)
+            .ToList();
+
+    private static bool IsNestedOptionsType(Type type)
+        => type.IsClass && type != typeof(string) && !type.IsArray && !typeof(Delegate).IsAssignableFrom(type)
+            && !typeof(System.Collections.IEnumerable).IsAssignableFrom(type)
+            && (typeof(ModelOptions).IsAssignableFrom(type) || type.Name.EndsWith("Options", StringComparison.Ordinal));
+
+    private static void WriteNestedOptions(BinaryWriter w, object options, int depth)
+    {
+        if (depth >= NestedOptionsDepth) return;
+        var held = new List<(string Name, object Value)>();
+        foreach (var property in NestedOptionProperties(options.GetType()))
+        {
+            if (property.GetValue(options) is { } value && !ReferenceEquals(value, options)) held.Add((property.Name, value));
+        }
+
+        if (held.Count == 0) return;
+        w.Write(NestedOptionsSection);
+        w.Write(held.Count);
+        foreach (var (name, value) in held)
+        {
+            using var buffer = new MemoryStream();
+            using (var inner = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                var properties = SavedOptionProperties(value.GetType());
+                inner.Write(properties.Count);
+                foreach (var property in properties)
+                {
+                    inner.Write(property.Name);
+                    if (!MaySave(property)) inner.Write(OptionLeftOut);
+                    else WriteOption(inner, property.PropertyType, property.GetValue(value));
+                }
+
+                WriteNestedOptions(inner, value, depth + 1);
+            }
+
+            w.Write(name);
+            var bytes = buffer.ToArray();
+            w.Write(bytes.Length);
+            w.Write(bytes);
+        }
+    }
+
+    /// <summary>A setting of an options object held by the model's options, by the path of properties that reach it.</summary>
+    private sealed class NestedOption
+    {
+        public NestedOption(string[] path, System.Reflection.PropertyInfo property, object? value)
+        {
+            Path = path;
+            Property = property;
+            Value = value;
+        }
+
+        public string[] Path { get; }
+
+        public System.Reflection.PropertyInfo Property { get; }
+
+        public object? Value { get; }
+    }
+
+    /// <summary>Reads the section <see cref="WriteNestedOptions"/> wrote, if the payload has one.</summary>
+    private static List<NestedOption> ReadNestedOptions(BinaryReader r, Type? optionsType, int depth)
+    {
+        var read = new List<NestedOption>();
+        var stream = r.BaseStream;
+        if (!stream.CanSeek || stream.Length - stream.Position < sizeof(int)) return read;
+        long start = stream.Position;
+        if (r.ReadInt32() != NestedOptionsSection)
+        {
+            stream.Position = start;
+            return read;
+        }
+
+        int count = r.ReadInt32();
+        if (count < 0) throw new InvalidDataException($"An options payload declares {count} nested options.");
+        var held = optionsType is null ? new List<System.Reflection.PropertyInfo>() : NestedOptionProperties(optionsType);
+        for (int i = 0; i < count; i++)
+        {
+            string name = r.ReadString();
+            int length = r.ReadInt32();
+            var bytes = r.ReadBytes(length);
+            if (length < 0 || bytes.Length != length)
+                throw new InvalidDataException($"The nested options '{name}' are truncated.");
+            // A setting the model no longer has is passed over.
+            var holder = held.FirstOrDefault(property => property.Name == name);
+            if (holder is null || depth + 1 > NestedOptionsDepth) continue;
+
+            using var buffer = new MemoryStream(bytes);
+            using var inner = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+            var byName = SavedOptionProperties(holder.PropertyType).ToDictionary(property => property.Name, StringComparer.Ordinal);
+            int settings = inner.ReadInt32();
+            for (int j = 0; j < settings; j++)
+            {
+                string setting = inner.ReadString();
+                byName.TryGetValue(setting, out var target);
+                bool excluded = target is null || !MaySave(target);
+                var value = ReadOption(inner, excluded ? null : target?.PropertyType);
+                if (!excluded && target is not null && !ReferenceEquals(value, LeftOut))
+                    read.Add(new NestedOption(new[] { name }, target, value));
+            }
+
+            foreach (var deeper in ReadNestedOptions(inner, holder.PropertyType, depth + 1))
+                read.Add(new NestedOption(new[] { name }.Concat(deeper.Path).ToArray(), deeper.Property, deeper.Value));
+        }
+
+        return read;
+    }
+
+    /// <summary>
+    /// Dry-runs the nested settings on copies of the objects that hold them, so a setter that validates rejects the file
+    /// while nothing is installed, and returns what installs them on the options the commit finds; null when none apply.
+    /// </summary>
+    private static Action<object>? StageNestedOptions(object options, List<NestedOption> nested)
+    {
+        if (nested.Count == 0) return null;
+        var probes = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var option in nested)
+        {
+            string key = string.Join(".", option.Path);
+            if (!probes.TryGetValue(key, out var probe))
+            {
+                if (Resolve(options, option.Path) is not { } holder) continue;
+                probes[key] = probe = ShallowCopy(holder);
+            }
+
+            if (option.Property.DeclaringType?.IsInstanceOfType(probe) == true) option.Property.SetValue(probe, option.Value);
+        }
+
+        return live =>
+        {
+            foreach (var option in nested)
+            {
+                if (Resolve(live, option.Path) is { } holder && option.Property.DeclaringType?.IsInstanceOfType(holder) == true)
+                    option.Property.SetValue(holder, option.Value);
+            }
+        };
+
+        static object? Resolve(object root, string[] path)
+        {
+            object? current = root;
+            foreach (var name in path)
+            {
+                if (current is null) return null;
+                var holder = NestedOptionProperties(current.GetType()).FirstOrDefault(property => property.Name == name);
+                current = holder?.GetValue(current);
+            }
+
+            return current;
+        }
     }
 
     /// <summary>The settings carried by an options payload in stable name order.</summary>
