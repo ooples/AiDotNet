@@ -37,12 +37,12 @@ public class AdaptiveCubicSplineInterpolation<T> : IInterpolation<T>
     /// <summary>
     /// The natural cubic spline interpolation instance.
     /// </summary>
-    private readonly IInterpolation<T> _naturalSpline;
+    private readonly CubicSplineInterpolation<T> _naturalSpline;
 
     /// <summary>
     /// The monotonic cubic spline interpolation instance.
     /// </summary>
-    private readonly IInterpolation<T> _monotonicSpline;
+    private readonly MonotoneCubicInterpolation<T> _monotonicSpline;
 
     /// <summary>
     /// Array indicating which interpolation method to use for each interval.
@@ -126,18 +126,30 @@ public class AdaptiveCubicSplineInterpolation<T> : IInterpolation<T>
     /// <returns>An array of boolean values indicating which intervals should use monotonic interpolation.</returns>
     private bool[] DetermineInterpolationMethod(T threshold)
     {
-        bool[] useMonotonic = new bool[_x.Length - 1];
-
-        for (int i = 0; i < _x.Length - 1; i++)
+        int count = _x.Length - 1;
+        if (count <= 0)
         {
-            T slope = _numOps.Divide(_numOps.Subtract(_y[i + 1], _y[i]), _numOps.Subtract(_x[i + 1], _x[i]));
-            T naturalValue = _naturalSpline.Interpolate(_numOps.Divide(_numOps.Add(_x[i], _x[i + 1]), _numOps.FromDouble(2)));
-            T monotonicValue = _monotonicSpline.Interpolate(_numOps.Divide(_numOps.Add(_x[i], _x[i + 1]), _numOps.FromDouble(2)));
+            return Array.Empty<bool>();
+        }
 
-            T naturalDiff = _numOps.Abs(_numOps.Subtract(naturalValue, _numOps.Divide(_numOps.Add(_y[i], _y[i + 1]), _numOps.FromDouble(2))));
-            T monotonicDiff = _numOps.Abs(_numOps.Subtract(monotonicValue, _numOps.Divide(_numOps.Add(_y[i], _y[i + 1]), _numOps.FromDouble(2))));
+        var engine = AiDotNetEngine.Current;
+        var yTensor = Tensor<T>.FromVector(_y);
+        var yLeft = engine.TensorSlice(yTensor, new[] { 0 }, new[] { count });
+        var yRight = engine.TensorSlice(yTensor, new[] { 1 }, new[] { count });
+        var midY = engine.TensorMultiplyScalar(engine.TensorAdd(yLeft, yRight), _numOps.FromDouble(0.5));
 
-            useMonotonic[i] = _numOps.GreaterThan(_numOps.Subtract(naturalDiff, monotonicDiff), threshold);
+        var naturalValues = _naturalSpline.EvaluateMidpoints();
+        var monotonicValues = _monotonicSpline.EvaluateMidpoints();
+
+        var naturalDiff = engine.TensorAbs(engine.TensorSubtract(naturalValues, midY));
+        var monotonicDiff = engine.TensorAbs(engine.TensorSubtract(monotonicValues, midY));
+        var diffMargin = engine.TensorSubtract(naturalDiff, monotonicDiff).Contiguous().Cast<double>().Data.Span;
+
+        double thresholdDouble = _numOps.ToDouble(threshold);
+        bool[] useMonotonic = new bool[count];
+        for (int i = 0; i < count; i++)
+        {
+            useMonotonic[i] = diffMargin[i] > thresholdDouble;
         }
 
         return useMonotonic;

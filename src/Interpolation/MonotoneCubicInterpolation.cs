@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace AiDotNet.Interpolation;
 
 /// <summary>
@@ -127,6 +129,35 @@ public partial class MonotoneCubicInterpolation<T> : IInterpolation<T>
         );
     }
 
+    internal Tensor<T> EvaluateMidpoints()
+    {
+        int n = _x.Length - 1;
+        if (n <= 0)
+        {
+            return new Tensor<T>(new[] { 0 });
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var xTensor = Tensor<T>.FromVector(_x);
+        var yTensor = Tensor<T>.FromVector(_y);
+        var mTensor = Tensor<T>.FromVector(_m);
+
+        var h = engine.TensorSubtract(
+            engine.TensorSlice(xTensor, new[] { 1 }, new[] { n }),
+            engine.TensorSlice(xTensor, new[] { 0 }, new[] { n }));
+        var y0 = engine.TensorSlice(yTensor, new[] { 0 }, new[] { n });
+        var y1 = engine.TensorSlice(yTensor, new[] { 1 }, new[] { n });
+        var m0 = engine.TensorSlice(mTensor, new[] { 0 }, new[] { n });
+        var m1 = engine.TensorSlice(mTensor, new[] { 1 }, new[] { n });
+
+        // At midpoint t = 0.5: h00 = h01 = 0.5, h10 = 0.125, h11 = -0.125
+        var linearMid = engine.TensorMultiplyScalar(engine.TensorAdd(y0, y1), _numOps.FromDouble(0.5));
+        var hermiteTerm = engine.TensorMultiplyScalar(
+            engine.TensorMultiply(h, engine.TensorSubtract(m0, m1)),
+            _numOps.FromDouble(0.125));
+        return engine.TensorAdd(linearMid, hermiteTerm);
+    }
+
     /// <summary>
     /// Calculates the slopes at each data point to ensure monotonicity.
     /// </summary>
@@ -147,57 +178,65 @@ public partial class MonotoneCubicInterpolation<T> : IInterpolation<T>
     {
         int n = _x.Length;
 
-        // Calculate secant slopes (delta_k = (y_{k+1} - y_k) / (x_{k+1} - x_k))
-        Vector<T> delta = new Vector<T>(n - 1);
-        for (int i = 0; i < n - 1; i++)
+        if (typeof(T) == typeof(double))
         {
-            delta[i] = _numOps.Divide(
-                _numOps.Subtract(_y[i + 1], _y[i]),
-                _numOps.Subtract(_x[i + 1], _x[i])
-            );
+            var xVec = _x;
+            var yVec = _y;
+            var mVec = _m;
+            CalculateSlopesDouble(
+                Unsafe.As<Vector<T>, Vector<double>>(ref xVec).AsSpan(),
+                Unsafe.As<Vector<T>, Vector<double>>(ref yVec).AsSpan(),
+                Unsafe.As<Vector<T>, Vector<double>>(ref mVec).AsWritableSpan(),
+                n);
+            return;
         }
 
-        // Step 1: Initialize slopes using central differences or one-sided differences
-        _m[0] = delta[0];
-        _m[n - 1] = delta[n - 2];
+        var xDouble = Tensor<T>.FromVector(_x).Contiguous().Cast<double>().Data.Span;
+        var yDouble = Tensor<T>.FromVector(_y).Contiguous().Cast<double>().Data.Span;
+        var mArr = new double[n];
+        CalculateSlopesDouble(xDouble, yDouble, mArr, n);
+        new Tensor<double>(mArr, new[] { n }).Cast<T>().Data.Span.CopyTo(_m.AsWritableSpan());
+    }
+
+    private static void CalculateSlopesDouble(
+        ReadOnlySpan<double> x,
+        ReadOnlySpan<double> y,
+        Span<double> m,
+        int n)
+    {
+        var delta = new double[n - 1];
+        for (int i = 0; i < n - 1; i++)
+        {
+            delta[i] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+        }
+
+        m[0] = delta[0];
+        m[n - 1] = delta[n - 2];
 
         for (int i = 1; i < n - 1; i++)
         {
-            // Check if adjacent secants have opposite signs (local extremum)
-            T product = _numOps.Multiply(delta[i - 1], delta[i]);
-            // Local extremum gets zero slope for monotonicity; otherwise use arithmetic mean of adjacent secants
-            _m[i] = _numOps.LessThanOrEquals(product, _numOps.Zero)
-                ? _numOps.Zero
-                : _numOps.Divide(_numOps.Add(delta[i - 1], delta[i]), _numOps.FromDouble(2));
+            double product = delta[i - 1] * delta[i];
+            m[i] = product <= 0.0 ? 0.0 : (delta[i - 1] + delta[i]) * 0.5;
         }
 
-        // Step 2: Apply Fritsch-Carlson monotonicity constraint
-        // For each interval, ensure alpha^2 + beta^2 <= 9 where
-        // alpha = m[i] / delta[i], beta = m[i+1] / delta[i]
         for (int i = 0; i < n - 1; i++)
         {
-            // Skip if secant is zero (flat section)
-            if (_numOps.Equals(delta[i], _numOps.Zero))
+            if (delta[i] == 0.0)
             {
-                _m[i] = _numOps.Zero;
-                _m[i + 1] = _numOps.Zero;
+                m[i] = 0.0;
+                m[i + 1] = 0.0;
                 continue;
             }
 
-            T alpha = _numOps.Divide(_m[i], delta[i]);
-            T beta = _numOps.Divide(_m[i + 1], delta[i]);
+            double alpha = m[i] / delta[i];
+            double beta = m[i + 1] / delta[i];
+            double sum = alpha * alpha + beta * beta;
 
-            // Check constraint: alpha^2 + beta^2 <= 9
-            T alpha2 = _numOps.Multiply(alpha, alpha);
-            T beta2 = _numOps.Multiply(beta, beta);
-            T sum = _numOps.Add(alpha2, beta2);
-
-            if (_numOps.GreaterThan(sum, _numOps.FromDouble(9)))
+            if (sum > 9.0)
             {
-                // Scale down slopes to satisfy constraint
-                T tau = _numOps.Divide(_numOps.FromDouble(3), _numOps.Sqrt(sum));
-                _m[i] = _numOps.Multiply(tau, _numOps.Multiply(alpha, delta[i]));
-                _m[i + 1] = _numOps.Multiply(tau, _numOps.Multiply(beta, delta[i]));
+                double tau = 3.0 / Math.Sqrt(sum);
+                m[i] = tau * alpha * delta[i];
+                m[i + 1] = tau * beta * delta[i];
             }
         }
     }

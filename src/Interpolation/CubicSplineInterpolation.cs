@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace AiDotNet.Interpolation;
 
 /// <summary>
@@ -120,6 +122,34 @@ public partial class CubicSplineInterpolation<T> : IInterpolation<T>
         );
     }
 
+    internal Tensor<T> EvaluateMidpoints()
+    {
+        int n = _x.Length - 1;
+        if (n <= 0)
+        {
+            return new Tensor<T>(new[] { 0 });
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var xTensor = Tensor<T>.FromVector(_x);
+        var xLeft = engine.TensorSlice(xTensor, new[] { 0 }, new[] { n });
+        var xRight = engine.TensorSlice(xTensor, new[] { 1 }, new[] { n });
+        var dx = engine.TensorMultiplyScalar(engine.TensorSubtract(xRight, xLeft), _numOps.FromDouble(0.5));
+        var dx2 = engine.TensorMultiply(dx, dx);
+        var dx3 = engine.TensorMultiply(dx2, dx);
+
+        var a = engine.TensorSlice(Tensor<T>.FromVector(_a), new[] { 0 }, new[] { n });
+        var b = Tensor<T>.FromVector(_b);
+        var c = engine.TensorSlice(Tensor<T>.FromVector(_c), new[] { 0 }, new[] { n });
+        var d = Tensor<T>.FromVector(_d);
+
+        return engine.TensorAdd(
+            engine.TensorAdd(
+                engine.TensorAdd(a, engine.TensorMultiply(b, dx)),
+                engine.TensorMultiply(c, dx2)),
+            engine.TensorMultiply(d, dx3));
+    }
+
     /// <summary>
     /// Calculates the coefficients of the cubic spline polynomials.
     /// </summary>
@@ -136,69 +166,84 @@ public partial class CubicSplineInterpolation<T> : IInterpolation<T>
     private void CalculateCoefficients()
     {
         int n = _x.Length - 1;
+        if (n <= 0)
+        {
+            return;
+        }
 
-        // Calculate the width of each interval
-        Vector<T> h = new Vector<T>(n);
+        if (typeof(T) == typeof(double))
+        {
+            var xVec = _x;
+            var yVec = _y;
+            var bVec = _b;
+            var cVec = _c;
+            var dVec = _d;
+            CalculateCoefficientsDouble(
+                Unsafe.As<Vector<T>, Vector<double>>(ref xVec).AsSpan(),
+                Unsafe.As<Vector<T>, Vector<double>>(ref yVec).AsSpan(),
+                Unsafe.As<Vector<T>, Vector<double>>(ref bVec).AsWritableSpan(),
+                Unsafe.As<Vector<T>, Vector<double>>(ref cVec).AsWritableSpan(),
+                Unsafe.As<Vector<T>, Vector<double>>(ref dVec).AsWritableSpan(),
+                n);
+            return;
+        }
+
+        var xDouble = Tensor<T>.FromVector(_x).Contiguous().Cast<double>().Data.Span;
+        var yDouble = Tensor<T>.FromVector(_y).Contiguous().Cast<double>().Data.Span;
+        var bArr = new double[n];
+        var cArr = new double[n + 1];
+        var dArr = new double[n];
+        CalculateCoefficientsDouble(xDouble, yDouble, bArr, cArr, dArr, n);
+
+        new Tensor<double>(bArr, new[] { n }).Cast<T>().Data.Span.CopyTo(_b.AsWritableSpan());
+        new Tensor<double>(cArr, new[] { n + 1 }).Cast<T>().Data.Span.CopyTo(_c.AsWritableSpan());
+        new Tensor<double>(dArr, new[] { n }).Cast<T>().Data.Span.CopyTo(_d.AsWritableSpan());
+    }
+
+    private static void CalculateCoefficientsDouble(
+        ReadOnlySpan<double> x,
+        ReadOnlySpan<double> y,
+        Span<double> b,
+        Span<double> c,
+        Span<double> d,
+        int n)
+    {
+        var h = new double[n];
         for (int i = 0; i < n; i++)
         {
-            h[i] = _numOps.Subtract(_x[i + 1], _x[i]);
+            h[i] = x[i + 1] - x[i];
         }
 
-        // Calculate the right-hand side of the tridiagonal system
-        Vector<T> alpha = new Vector<T>(n);
+        var alpha = new double[n];
         for (int i = 1; i < n; i++)
         {
-            alpha[i] = _numOps.Multiply(
-                _numOps.FromDouble(3),
-                _numOps.Subtract(
-                    _numOps.Divide(_numOps.Subtract(_y[i + 1], _y[i]), h[i]),
-                    _numOps.Divide(_numOps.Subtract(_y[i], _y[i - 1]), h[i - 1])
-                )
-            );
+            alpha[i] = 3.0 * ((y[i + 1] - y[i]) / h[i] - (y[i] - y[i - 1]) / h[i - 1]);
         }
 
-        // Solve the tridiagonal system using the Thomas algorithm
-        Vector<T> l = new Vector<T>(n + 1);
-        Vector<T> mu = new Vector<T>(n + 1);
-        Vector<T> z = new Vector<T>(n + 1);
+        var l = new double[n + 1];
+        var mu = new double[n + 1];
+        var z = new double[n + 1];
 
-        // Initialize the first row
-        l[0] = _numOps.One;
-        mu[0] = _numOps.Zero;
-        z[0] = _numOps.Zero;
+        l[0] = 1.0;
+        mu[0] = 0.0;
+        z[0] = 0.0;
 
-        // Forward elimination
         for (int i = 1; i < n; i++)
         {
-            l[i] = _numOps.Subtract(
-                _numOps.Multiply(_numOps.FromDouble(2), _numOps.Subtract(_x[i + 1], _x[i - 1])),
-                _numOps.Multiply(mu[i - 1], h[i - 1])
-            );
-            mu[i] = _numOps.Divide(h[i], l[i]);
-            z[i] = _numOps.Divide(
-                _numOps.Subtract(alpha[i], _numOps.Multiply(z[i - 1], h[i - 1])),
-                l[i]
-            );
+            l[i] = 2.0 * (x[i + 1] - x[i - 1]) - mu[i - 1] * h[i - 1];
+            mu[i] = h[i] / l[i];
+            z[i] = (alpha[i] - z[i - 1] * h[i - 1]) / l[i];
         }
 
-        // Set the boundary conditions for natural spline
-        l[n] = _numOps.One;
-        z[n] = _numOps.Zero;
-        _c[n] = _numOps.Zero;
+        l[n] = 1.0;
+        z[n] = 0.0;
+        c[n] = 0.0;
 
-        // Back substitution to find the c coefficients
         for (int j = n - 1; j >= 0; j--)
         {
-            _c[j] = _numOps.Subtract(z[j], _numOps.Multiply(mu[j], _c[j + 1]));
-
-            // Calculate b and d coefficients from c coefficients
-            // Standard formulas: b[j] = (y[j+1] - y[j])/h[j] - h[j]*(c[j+1] + 2*c[j])/3
-            //                    d[j] = (c[j+1] - c[j])/(3*h[j])
-            _b[j] = _numOps.Subtract(
-                _numOps.Divide(_numOps.Subtract(_y[j + 1], _y[j]), h[j]),
-                _numOps.Divide(_numOps.Multiply(h[j], _numOps.Add(_c[j + 1], _numOps.Multiply(_numOps.FromDouble(2), _c[j]))), _numOps.FromDouble(3))
-            );
-            _d[j] = _numOps.Divide(_numOps.Subtract(_c[j + 1], _c[j]), _numOps.Multiply(_numOps.FromDouble(3), h[j]));
+            c[j] = z[j] - mu[j] * c[j + 1];
+            b[j] = (y[j + 1] - y[j]) / h[j] - h[j] * (c[j + 1] + 2.0 * c[j]) / 3.0;
+            d[j] = (c[j + 1] - c[j]) / (3.0 * h[j]);
         }
     }
 
