@@ -91,15 +91,15 @@ public class Hdf5Dataset<T> : IDisposable
 
         _stream.Position = info.DataOffset;
         int numElements = (int)(info.DataLength / 8);
-        var data = new T[numElements];
+        if (numElements == 0) return new Tensor<T>(info.Shape);
+        var raw = new double[numElements];
 
         for (int i = 0; i < numElements; i++)
         {
-            double value = _reader.ReadDouble();
-            data[i] = NumOps.FromDouble(value);
+            raw[i] = _reader.ReadDouble();
         }
 
-        return new Tensor<T>(data, info.Shape);
+        return new Tensor<double>(raw, info.Shape).Cast<T>();
     }
 
     /// <summary>
@@ -133,18 +133,19 @@ public class Hdf5Dataset<T> : IDisposable
         _stream.Position = info.DataOffset + rowOffset;
 
         int totalElements = actualRows * elementsPerRow;
-        var data = new T[totalElements];
-        for (int i = 0; i < totalElements; i++)
-        {
-            data[i] = NumOps.FromDouble(_reader.ReadDouble());
-        }
-
         var sliceShape = new int[info.Shape.Length];
         sliceShape[0] = actualRows;
         for (int d = 1; d < info.Shape.Length; d++)
             sliceShape[d] = info.Shape[d];
 
-        return new Tensor<T>(data, sliceShape);
+        if (totalElements == 0) return new Tensor<T>(sliceShape);
+        var raw = new double[totalElements];
+        for (int i = 0; i < totalElements; i++)
+        {
+            raw[i] = _reader.ReadDouble();
+        }
+
+        return new Tensor<double>(raw, sliceShape).Cast<T>();
     }
 
     /// <summary>
@@ -186,9 +187,14 @@ public class Hdf5Dataset<T> : IDisposable
         foreach (var kvp in datasets)
         {
             long dataStart = stream.Position;
-            foreach (T value in kvp.Value.Data)
+            var dsData = kvp.Value.Data;
+            if (dsData.Length > 0)
             {
-                writer.Write(NumOps.ToDouble(value));
+                var doubles = new Tensor<T>(dsData, new[] { dsData.Length }).Cast<double>().AsSpan();
+                for (int i = 0; i < doubles.Length; i++)
+                {
+                    writer.Write(doubles[i]);
+                }
             }
             long dataLength = stream.Position - dataStart;
             offsets.Add((dataStart, dataLength));

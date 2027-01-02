@@ -142,6 +142,10 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
         }
 
         var hashEmbeddings = HashEmbeddings(hashNodes.ToArray(), halfNodeDim);
+        var hashEmbDoubles = hashEmbeddings.Length > 0
+            ? new Tensor<T>(hashEmbeddings, new[] { hashEmbeddings.Length }).Cast<double>().ToArray()
+            : Array.Empty<double>();
+        var featuresRaw = new double[totalSamples * totalFeatDim];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -154,35 +158,35 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             int halfNode = nodeFeatDim / 2;
             if (nodeFeatureMap.TryGetValue(src, out var srcFeats))
             {
-                for (int f = 0; f < Math.Min(halfNode, srcFeats.Length); f++)
-                    featuresData[featOff + f] = NumOps.FromDouble(srcFeats[f]);
+                int copyLen = Math.Min(halfNode, srcFeats.Length);
+                if (copyLen > 0) Array.Copy(srcFeats, 0, featuresRaw, featOff, copyLen);
             }
             else
             {
                 // Simple hash embedding for unknown nodes
                 if (halfNode > 0)
-                    Array.Copy(hashEmbeddings, hashRow[src] * halfNode, featuresData, featOff, halfNode);
+                    Array.Copy(hashEmbDoubles, hashRow[src] * halfNode, featuresRaw, featOff, halfNode);
             }
 
             if (nodeFeatureMap.TryGetValue(dst, out var dstFeats))
             {
-                for (int f = 0; f < Math.Min(halfNode, dstFeats.Length); f++)
-                    featuresData[featOff + halfNode + f] = NumOps.FromDouble(dstFeats[f]);
+                int copyLen = Math.Min(halfNode, dstFeats.Length);
+                if (copyLen > 0) Array.Copy(dstFeats, 0, featuresRaw, featOff + halfNode, copyLen);
             }
             else
             {
                 if (halfNode > 0)
-                    Array.Copy(hashEmbeddings, hashRow[dst] * halfNode, featuresData, featOff + halfNode, halfNode);
+                    Array.Copy(hashEmbDoubles, hashRow[dst] * halfNode, featuresRaw, featOff + halfNode, halfNode);
             }
 
             // Edge features
-            for (int f = 0; f < edgeFeatDim; f++)
-                featuresData[featOff + nodeFeatDim + f] = NumOps.FromDouble(edgeFeats[f]);
+            if (edgeFeatDim > 0)
+                Array.Copy(edgeFeats, 0, featuresRaw, featOff + nodeFeatDim, edgeFeatDim);
 
             labelsData[i] = label;
         }
 
-        LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, totalFeatDim });
+        LoadedFeatures = new Tensor<double>(featuresRaw, new[] { totalSamples, totalFeatDim }).Cast<T>();
         LoadedLabels = new Tensor<int>(labelsData, new[] { totalSamples, 1 }).Cast<T>();
         InitializeIndices(totalSamples);
     }
