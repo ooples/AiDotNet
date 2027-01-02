@@ -325,15 +325,18 @@ public class SIFVectorizer<T> : TextVectorizerBase<T>
 
         // Convert to output type
         int nDocs = docList.Count;
-        var output = new T[nDocs, _vectorSize];
+        var flat = new double[nDocs * _vectorSize];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * _vectorSize;
             for (int j = 0; j < _vectorSize; j++)
             {
-                output[i, j] = NumOps.FromDouble(embeddings[i, j]);
+                flat[rowOffset + j] = embeddings[i, j];
             }
         }
 
-        return new Matrix<T>(output);
+        var output = new Matrix<T>(nDocs, _vectorSize);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(flat, output.AsWritableSpan());
+        return output;
     }
 }

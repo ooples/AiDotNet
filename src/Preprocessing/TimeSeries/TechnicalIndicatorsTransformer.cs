@@ -185,10 +185,12 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         // Track first valid index for forward fill
         int firstValidIndex = -1;
         int maxWindow = GetMaxWindowSize();
+        var outDoubles = new double[outputTimeSteps * outputFeatures];
 
         for (int outT = 0; outT < outputTimeSteps; outT++)
         {
             int t = outT + startIndex;
+            int rowOffset = outT * outputFeatures;
             int outputIdx = 0;
 
             foreach (int windowSize in WindowSizes)
@@ -200,13 +202,13 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
                     int indicatorCount = CountEnabledIndicators() * inputFeatures;
                     for (int i = 0; i < indicatorCount; i++)
                     {
-                        output[outT, outputIdx++] = GetNaN();
+                        outDoubles[rowOffset + outputIdx++] = double.NaN;
                     }
                     continue;
                 }
 
                 // Track first valid index for forward fill
-                if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                if (firstValidIndex < 0 && IsEdgeRegion(t, maxWindow) == false)
                 {
                     firstValidIndex = outT;
                 }
@@ -219,14 +221,16 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
                         for (int f = 0; f < inputFeatures; f++)
                         {
                             var values = indicator.Values[f];
-                            output[outT, outputIdx++] = t < values.Length
-                                ? NumOps.FromDouble(values[t])
-                                : GetNaN();
+                            outDoubles[rowOffset + outputIdx++] = t < values.Length
+                                ? values[t]
+                                : double.NaN;
                         }
                     }
                 }
             }
         }
+
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(outDoubles, output.AsWritableSpan());
 
         // Apply forward fill if needed
         if (Options.EdgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
@@ -554,13 +558,16 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         }
         else
         {
+            var dataDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(data.AsSpan());
+            int stride = data.Rank > 1 ? features : 1;
             for (int f = 0; f < features; f++)
             {
-                priceData[f] = new double[timeSteps];
+                var arr = new double[timeSteps];
                 for (int t = 0; t < timeSteps; t++)
                 {
-                    priceData[f][t] = NumOps.ToDouble(GetValue(data, t, f));
+                    arr[t] = dataDoubles[t * stride + f];
                 }
+                priceData[f] = arr;
             }
         }
 

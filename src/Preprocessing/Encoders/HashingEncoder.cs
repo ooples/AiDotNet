@@ -140,32 +140,27 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         int numRows = data.Rows;
-        var result = new T[numRows, _nOutputFeatures];
-        GetColumnsToProcess(data.Columns); // validates the selection against this input; the layout uses the fitted one
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        GetColumnsToProcess(numCols); // validates the selection against this input; the layout uses the fitted one
 
-        // Initialize to zero
-        for (int i = 0; i < numRows; i++)
-        {
-            for (int j = 0; j < _nOutputFeatures; j++)
-            {
-                result[i, j] = NumOps.Zero;
-            }
-        }
+        var dataValues = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        var hashedBuckets = new double[numRows * outCols];
 
         for (int i = 0; i < numRows; i++)
         {
-            for (int col = 0; col < data.Columns; col++)
+            int rowSrc = i * numCols;
+            int rowDst = i * outCols;
+            for (int col = 0; col < numCols; col++)
             {
-                int outputStart = _featureIndicesStart[col];
-
-                if (!IsFittedSelection(col))
+                if (IsFittedSelection(col) == false)
                 {
-                    // Pass-through
-                    result[i, outputStart] = data[i, col];
                     continue;
                 }
 
-                double value = NumOps.ToDouble(data[i, col]);
+                int outputStart = _featureIndicesStart[col];
+                double value = dataValues[rowSrc + col];
 
                 // Hash the value
                 int hash = ComputeHash(col, value);
@@ -178,13 +173,29 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     sign = (hash >= 0) ? 1.0 : -1.0;
                 }
 
-                // Add to the appropriate bucket
-                double currentVal = NumOps.ToDouble(result[i, outputStart + bucket]);
-                result[i, outputStart + bucket] = NumOps.FromDouble(currentVal + sign);
+                hashedBuckets[rowDst + outputStart + bucket] += sign;
             }
         }
 
-        return new Matrix<T>(result);
+        ConversionsHelper.FromDoubles<T>(hashedBuckets, result.AsWritableSpan());
+
+        var dataSpan = data.AsSpan();
+        var resultSpan = result.AsWritableSpan();
+        for (int col = 0; col < numCols; col++)
+        {
+            if (IsFittedSelection(col))
+            {
+                continue;
+            }
+
+            int outputStart = _featureIndicesStart[col];
+            for (int i = 0; i < numRows; i++)
+            {
+                resultSpan[i * outCols + outputStart] = dataSpan[i * numCols + col];
+            }
+        }
+
+        return result;
     }
 
     private Matrix<T> TransformCoreDouble(Matrix<T> data)

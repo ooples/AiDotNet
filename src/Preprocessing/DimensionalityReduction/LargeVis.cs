@@ -125,12 +125,14 @@ public class LargeVis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             : RandomHelper.CreateSeededRandom(42);
 
         // Convert to double array
+        var flat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
         var X = new double[n, p];
         for (int i = 0; i < n; i++)
         {
+            int rowOffset = i * p;
             for (int j = 0; j < p; j++)
             {
-                X[i, j] = NumOps.ToDouble(data[i, j]);
+                X[i, j] = flat[rowOffset + j];
             }
         }
 
@@ -500,17 +502,20 @@ public class LargeVis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         int n = _embedding.GetLength(0);
         int d = _embedding.GetLength(1);
-        var result = new T[n, d];
+        var flat = new double[n * d];
 
         for (int i = 0; i < n; i++)
         {
+            int rowOffset = i * d;
             for (int j = 0; j < d; j++)
             {
-                result[i, j] = NumOps.FromDouble(_embedding[i, j]);
+                flat[rowOffset + j] = _embedding[i, j];
             }
         }
 
-        return new Matrix<T>(result);
+        var result = new Matrix<T>(n, d);
+        ConversionsHelper.FromDoubles<T>(flat, result.AsWritableSpan());
+        return result;
     }
 
     /// <summary>

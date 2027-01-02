@@ -248,15 +248,18 @@ public class TfidfVectorizer<T> : TextVectorizerBase<T>
         }
 
         // Convert to output type
-        var output = new T[nDocs, nFeatures];
+        var flat = new double[nDocs * nFeatures];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * nFeatures;
             for (int j = 0; j < nFeatures; j++)
             {
-                output[i, j] = NumOps.FromDouble(result[i, j]);
+                flat[rowOffset + j] = result[i, j];
             }
         }
 
-        return new Matrix<T>(output);
+        var output = new Matrix<T>(nDocs, nFeatures);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(flat, output.AsWritableSpan());
+        return output;
     }
 }

@@ -399,6 +399,7 @@ public class TimeSeriesTransformerPipeline<T> : ITimeSeriesFeatureExtractor<T>
         int minTimeSteps = outputs.Min(o => o.Shape[0]);
 
         var result = new Tensor<T>(new[] { minTimeSteps, totalFeatures });
+        var resultSpan = result.AsWritableSpan();
 
         int featureOffset = 0;
         foreach (var output in outputs)
@@ -408,16 +409,12 @@ public class TimeSeriesTransformerPipeline<T> : ITimeSeriesFeatureExtractor<T>
 
             // Align to the end (truncate from beginning if needed)
             int startT = outTimeSteps - minTimeSteps;
+            var outSpan = output.AsSpan();
 
             for (int t = 0; t < minTimeSteps; t++)
             {
-                for (int f = 0; f < outFeatures; f++)
-                {
-                    T value = output.Shape.Length > 1
-                        ? output[startT + t, f]
-                        : output[startT + t];
-                    result[t, featureOffset + f] = value;
-                }
+                outSpan.Slice((startT + t) * outFeatures, outFeatures)
+                    .CopyTo(resultSpan.Slice(t * totalFeatures + featureOffset, outFeatures));
             }
 
             featureOffset += outFeatures;

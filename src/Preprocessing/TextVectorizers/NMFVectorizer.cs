@@ -138,12 +138,14 @@ public class NMFVectorizer<T> : TextVectorizerBase<T>
         _featureNames = Enumerable.Range(0, _effectiveComponents).Select(i => $"nmf_topic_{i}").ToArray();
 
         // Convert to double array
+        var tfidfFlat = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(tfidfMatrix.AsSpan());
         var V = new double[nDocs, nFeatures];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * nFeatures;
             for (int j = 0; j < nFeatures; j++)
             {
-                V[i, j] = Math.Max(0, NumOps.ToDouble(tfidfMatrix[i, j])); // Ensure non-negative
+                V[i, j] = Math.Max(0, tfidfFlat[rowOffset + j]); // Ensure non-negative
             }
         }
 
@@ -390,12 +392,14 @@ public class NMFVectorizer<T> : TextVectorizerBase<T>
         int k = _components.GetLength(0);
 
         // Convert to double array
+        var tfidfFlat = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(tfidfMatrix.AsSpan());
         var V = new double[nDocs, nFeatures];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * nFeatures;
             for (int j = 0; j < nFeatures; j++)
             {
-                V[i, j] = Math.Max(0, NumOps.ToDouble(tfidfMatrix[i, j]));
+                V[i, j] = Math.Max(0, tfidfFlat[rowOffset + j]);
             }
         }
 
@@ -430,16 +434,19 @@ public class NMFVectorizer<T> : TextVectorizerBase<T>
         }
 
         // Convert to output type
-        var output = new T[nDocs, k];
+        var flat = new double[nDocs * k];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * k;
             for (int j = 0; j < k; j++)
             {
-                output[i, j] = NumOps.FromDouble(W[i, j]);
+                flat[rowOffset + j] = W[i, j];
             }
         }
 
-        return new Matrix<T>(output);
+        var output = new Matrix<T>(nDocs, k);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(flat, output.AsWritableSpan());
+        return output;
     }
 
     /// <summary>
