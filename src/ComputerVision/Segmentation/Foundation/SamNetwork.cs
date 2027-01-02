@@ -652,9 +652,15 @@ internal sealed class SamNetwork<T>
         var normalized = _engine.TensorSubtractScalar(_engine.TensorMultiplyScalar(
             _engine.TensorDivideScalar(_engine.TensorAddScalar(coordinates, NumOps.FromDouble(0.5)),
                 NumOps.FromDouble(Configuration.ImageSize)), NumOps.FromDouble(2)), NumOps.One);
-        var angles = _engine.TensorMultiplyScalar(
-            _engine.TensorMatMul(_engine.Reshape(normalized, new[] { n * count, 2 }), _gaussianTensor),
-            NumOps.FromDouble(2 * Math.PI));
+        // The projection always has exactly two terms. A matrix product can round those terms
+        // differently in eager and compiled execution. Even one sign change downstream can change
+        // which error pixel is sampled for the next prompt. Use the same two products and sum in both.
+        var xy = _engine.Reshape(normalized, new[] { n * count, 2 });
+        var shape = new[] { n * count, half };
+        Tensor<T> Term(int axis) => _engine.TensorMultiply(
+            _engine.TensorBroadcastTo(_engine.TensorSlice(xy, new[] { 0, axis }, new[] { n * count, 1 }), shape),
+            _engine.TensorBroadcastTo(_engine.TensorSlice(_gaussianTensor, new[] { axis, 0 }, new[] { 1, half }), shape));
+        var angles = _engine.TensorMultiplyScalar(_engine.TensorAdd(Term(0), Term(1)), NumOps.FromDouble(2 * Math.PI));
         return _engine.Reshape(_engine.TensorConcatenate(new[] { _engine.TensorSin(angles), _engine.TensorCos(angles) }, 1),
             new[] { n, count, 2 * half });
     }
