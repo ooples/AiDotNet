@@ -314,12 +314,13 @@ internal sealed class Lfm2Network<T>
         var c = Configuration;
         int b = ids.GetLength(0), l = ids.GetLength(1);
         var index = new Tensor<int>(new[] { b * l });
+        var indexSpan = index.AsWritableSpan();
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
             {
                 int id = ids[i, j];
                 if (id < 0 || id >= c.VocabSize) throw new ArgumentOutOfRangeException(nameof(ids), $"Id {id} is outside [0, {c.VocabSize}).");
-                index[i * l + j] = id;
+                indexSpan[i * l + j] = id;
             }
         var table = _engine.Reshape(Value(Embeddings), new[] { c.VocabSize, c.Hidden });
         return _engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { b, l, c.Hidden });
@@ -372,19 +373,36 @@ internal sealed class Lfm2Network<T>
         var sin = new Tensor<T>(new[] { 1, 1, l, hd });
         // Position times inverse frequency [L, half], for the learnable scale.
         var angles = new Tensor<T>(new[] { l, half });
+        var anglesRaw = new double[l * half];
+        var cosRaw = new double[l * hd];
+        var sinRaw = new double[l * hd];
         for (int j = 0; j < l; j++)
+        {
+            double pos = Position(j);
+            int halfOffset = j * half;
+            int fullOffset = j * hd;
             for (int k = 0; k < half; k++)
             {
-                double angle = Position(j) * (1.0 / Math.Pow(c.RopeTheta, 2.0 * k / hd));
-                angles[j, k] = NumOps.FromDouble(angle);
-                cos[0, 0, j, k] = cos[0, 0, j, k + half] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, 0, j, k] = sin[0, 0, j, k + half] = NumOps.FromDouble(Math.Sin(angle));
+                double angle = pos * (1.0 / Math.Pow(c.RopeTheta, 2.0 * k / hd));
+                anglesRaw[halfOffset + k] = angle;
+                double cosVal = Math.Cos(angle);
+                double sinVal = Math.Sin(angle);
+                cosRaw[fullOffset + k] = cosRaw[fullOffset + k + half] = cosVal;
+                sinRaw[fullOffset + k] = sinRaw[fullOffset + k + half] = sinVal;
             }
+        }
+        Array.ConvertAll(anglesRaw, NumOps.FromDouble).AsSpan().CopyTo(angles.AsWritableSpan());
+        Array.ConvertAll(cosRaw, NumOps.FromDouble).AsSpan().CopyTo(cos.AsWritableSpan());
+        Array.ConvertAll(sinRaw, NumOps.FromDouble).AsSpan().CopyTo(sin.AsWritableSpan());
         // The causal mask as torch.finfo(dtype).min added to the scores.
         var bias = new Tensor<T>(new[] { 1, 1, l, total });
         var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
+        var biasSpan = bias.AsWritableSpan();
         for (int q = 0; q < l; q++)
-            for (int k = Math.Max(0, past + q + 1 - maskLag); k < total; k++) bias[0, 0, q, k] = blocked;
+        {
+            int rowOffset = q * total;
+            for (int k = Math.Max(0, past + q + 1 - maskLag); k < total; k++) biasSpan[rowOffset + k] = blocked;
+        }
 
         if (cache is not null)
         {

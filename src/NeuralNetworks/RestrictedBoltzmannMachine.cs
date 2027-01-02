@@ -612,11 +612,13 @@ public partial class RestrictedBoltzmannMachine<T> : VectorModelLayoutBase<T>, I
         // non-deterministic and the invariant tests flaky.
         var random = _samplingRandom;
 
-        for (int i = 0; i < activations.Length; i++)
+        var probs = Array.ConvertAll(activations.ToArray(), NumOps.ToDouble);
+        var resultSpan = result.AsWritableSpan();
+        var one = NumOps.One;
+        var zero = NumOps.Zero;
+        for (int i = 0; i < probs.Length; i++)
         {
-            double probability = Convert.ToDouble(activations.GetFlatIndexValue(i));
-            T state = NumOps.FromDouble(random.NextDouble() < probability ? 1.0 : 0.0);
-            result.SetFlatIndex(i, state);
+            resultSpan[i] = random.NextDouble() < probs[i] ? one : zero;
         }
 
         return result;
@@ -895,13 +897,16 @@ public partial class RestrictedBoltzmannMachine<T> : VectorModelLayoutBase<T>, I
         // architecture seed (was a fresh non-seeded CreateSecureRandom()).
         var random = _samplingRandom;
 
+        var one = NumOps.One;
+        var zero = NumOps.Zero;
         for (int s = 0; s < numSamples; s++)
         {
             // Start with random visible state
             var visibleState = new Tensor<T>(new[] { 1, VisibleSize });
+            var visSpan = visibleState.AsWritableSpan();
             for (int i = 0; i < VisibleSize; i++)
             {
-                visibleState[0, i] = NumOps.FromDouble(random.NextDouble() > 0.5 ? 1.0 : 0.0);
+                visSpan[i] = random.NextDouble() > 0.5 ? one : zero;
             }
 
             // Run Gibbs sampling

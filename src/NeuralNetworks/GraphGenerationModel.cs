@@ -357,12 +357,13 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     /// </summary>
     private void FillCenteredUniform(Tensor<T> target, T scale)
     {
-        T half = NumOps.FromDouble(0.5);
-        for (int i = 0; i < target.Length; i++)
+        double scaleD = NumOps.ToDouble(scale);
+        var raw = new double[target.Length];
+        for (int i = 0; i < raw.Length; i++)
         {
-            T centered = NumOps.Subtract(NumOps.FromDouble(_random.NextDouble()), half);
-            target.SetFlat(i, NumOps.Multiply(centered, scale));
+            raw[i] = (_random.NextDouble() - 0.5) * scaleD;
         }
+        Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(target.AsWritableSpan());
     }
 
     /// <summary>
@@ -492,8 +493,10 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     private Tensor<T> DrawEpsilon(int[] shape)
     {
         var epsilon = new Tensor<T>(shape);
-        for (int i = 0; i < epsilon.Length; i++)
-            epsilon.SetFlat(i, NumOps.FromDouble(_random.NextGaussian()));
+        var raw = new double[epsilon.Length];
+        for (int i = 0; i < raw.Length; i++)
+            raw[i] = _random.NextGaussian();
+        Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(epsilon.AsWritableSpan());
         return epsilon;
     }
 
@@ -767,11 +770,7 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     {
         // For simplicity, generate a single graph and return it
         // Sample from standard normal for latent space
-        var latent = new Tensor<T>([numNodes, LatentDim]);
-        for (int i = 0; i < latent.Length; i++)
-        {
-            latent.SetFlat(i, NumOps.FromDouble(_random.NextGaussian()));
-        }
+        var latent = DrawEpsilon([numNodes, LatentDim]);
 
         // Decode to get edge probabilities
         var edgeProbs = Decode(latent);

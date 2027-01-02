@@ -261,12 +261,14 @@ internal static class CreditAssignmentGradientComputer<T>
         if (predShape.Length == 2 && isIndexShape && outFeatures > 1)
         {
             var t = new Tensor<T>(predShape); // zeros
+            var tSpan = t.AsWritableSpan();
+            var targetDoubles = Array.ConvertAll(target.ToArray(), Ops.ToDouble);
+            var one = Ops.One;
             for (int b = 0; b < batch; b++)
             {
-                T raw = target.Shape.Length == 1 ? target[b] : target[b, 0];
-                int cls = (int)Math.Round(Ops.ToDouble(raw));
+                int cls = (int)Math.Round(targetDoubles[b]);
                 if (cls >= 0 && cls < outFeatures)
-                    t[b, cls] = Ops.One;
+                    tSpan[b * outFeatures + cls] = one;
             }
             return t;
         }

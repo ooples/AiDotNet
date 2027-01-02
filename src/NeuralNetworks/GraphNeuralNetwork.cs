@@ -792,16 +792,8 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
     private bool IsIdentity(Tensor<T> graph)
     {
         if (graph.Rank != 2 || graph.Shape[0] != graph.Shape[1]) return false;
-        int nodes = graph.Shape[0];
-        for (int i = 0; i < nodes; i++)
-        {
-            for (int j = 0; j < nodes; j++)
-            {
-                if (!NumOps.Equals(graph[i, j], i == j ? NumOps.One : NumOps.Zero)) return false;
-            }
-        }
-
-        return true;
+        var eye = Engine.TensorEye<T>(graph.Shape[0]);
+        return Engine.TensorCountNonzero(Engine.TensorEquals(graph, eye)) == graph.Length;
     }
 
     private void InstallGraph(Tensor<T> graph)
@@ -850,9 +842,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
         // A has no off-diagonal edges, A + I is identity, and symmetric
         // normalization leaves identity unchanged. Real graph structure should
         // be provided through SetAdjacencyMatrix (Predict and Train) or PredictGraph.
-        var adj = new Tensor<T>([numNodes, numNodes]);
-        for (int i = 0; i < numNodes; i++)
-            adj[i, i] = NumOps.One;
+        var adj = Engine.TensorEye<T>(numNodes);
 
         _autoAdjacencyMatrix = adj;
         return adj;

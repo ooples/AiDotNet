@@ -655,13 +655,12 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     private void InitializeOutputWeights()
     {
         // Initialize with small random values
-        for (int i = 0; i < _outputWeights.Shape[0]; i++)
-        {
-            for (int j = 0; j < _outputWeights.Shape[1]; j++)
-            {
-                _outputWeights[i, j] = NumOps.FromDouble((Random.NextDouble() * 0.2) - 0.1);
-            }
-        }
+        var init = Engine.TensorRandomUniformRange<T>(
+            _outputWeights.Shape.ToArray(),
+            NumOps.FromDouble(-0.1),
+            NumOps.FromDouble(0.1),
+            Random.Next());
+        init.AsSpan().CopyTo(_outputWeights.AsWritableSpan());
     }
 
     /// <summary>

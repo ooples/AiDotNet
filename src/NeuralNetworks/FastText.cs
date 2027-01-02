@@ -268,8 +268,7 @@ namespace AiDotNet.NeuralNetworks
             if (tokenIds.Count == 0)
                 return new Vector<T>(_embeddingDimension);
 
-            var inputVec = new Vector<T>(tokenIds.Select(id => NumOps.FromDouble(id)).ToArray());
-            var inputTensor = Tensor<T>.FromVector(inputVec, [tokenIds.Count]);
+            var inputTensor = new Tensor<int>(tokenIds.ToArray(), [tokenIds.Count]).Cast<T>();
 
             // Words and subwords are both looked up from the SAME table -- Layers[0], the chain's
             // (vocabSize + bucketSize) x dim input matrix -- and averaged into one hidden vector.

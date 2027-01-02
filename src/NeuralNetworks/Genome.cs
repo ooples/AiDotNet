@@ -307,18 +307,17 @@ public class Genome<T>
         if (input.Length != InputSize)
             throw new ArgumentException($"Input size mismatch. Expected {InputSize}, got {input.Length}.");
 
-        var nodeValues = new Dictionary<int, T>();
-        var nodeActivations = new Dictionary<int, IActivationFunction<T>>();
+        var nodeValues = new Dictionary<int, double>();
+        var nodesWithActivation = new HashSet<int>();
         var activatedNodes = new HashSet<int>();
         var processedNodes = new HashSet<int>();
 
         // Every non-input node that receives weighted input (hidden or output) is squashed with the
         // logistic sigmoid, the activation NEAT uses for those nodes. Input nodes pass their values
         // through unchanged, as do source-only nodes the genome gives no incoming connection.
-        IActivationFunction<T> sigmoid = new AiDotNet.ActivationFunctions.SigmoidActivation<T>();
         foreach (var conn in Connections.Where(c => c.IsEnabled && c.ToNode >= InputSize))
         {
-            nodeActivations[conn.ToNode] = sigmoid;
+            nodesWithActivation.Add(conn.ToNode);
         }
 
         // Applies a node's activation exactly once. In topological order a node's weighted input
@@ -326,43 +325,45 @@ public class Genome<T>
         // their value propagates downstream (otherwise the non-linearity never reaches the outputs).
         void ApplyActivation(int node)
         {
-            if (nodeActivations.TryGetValue(node, out var activation) && activatedNodes.Add(node))
+            if (nodesWithActivation.Contains(node) && activatedNodes.Add(node))
             {
-                nodeValues[node] = activation.Activate(nodeValues[node]);
+                nodeValues[node] = 1.0 / (1.0 + Math.Exp(-nodeValues[node]));
             }
         }
 
         // Initialize input nodes
+        var inputDoubles = Array.ConvertAll(input.ToArray(), NumOps.ToDouble);
         for (int i = 0; i < InputSize; i++)
         {
-            nodeValues[i] = input[i];
+            nodeValues[i] = inputDoubles[i];
             processedNodes.Add(i);
         }
 
         // Initialize output nodes
         for (int i = 0; i < OutputSize; i++)
         {
-            nodeValues[InputSize + i] = NumOps.Zero;
+            nodeValues[InputSize + i] = 0.0;
         }
 
         // Topological sort of connections
         var sortedConnections = TopologicalSort(Connections);
+        var weights = Array.ConvertAll(sortedConnections.ToArray(), c => NumOps.ToDouble(c.Weight));
 
         // Process connections in topological order
-        foreach (var conn in sortedConnections)
+        for (int idx = 0; idx < sortedConnections.Count; idx++)
         {
+            var conn = sortedConnections[idx];
             if (!conn.IsEnabled) continue;
 
             if (!nodeValues.ContainsKey(conn.FromNode))
-                nodeValues[conn.FromNode] = NumOps.Zero;
+                nodeValues[conn.FromNode] = 0.0;
 
             if (!nodeValues.ContainsKey(conn.ToNode))
-                nodeValues[conn.ToNode] = NumOps.Zero;
+                nodeValues[conn.ToNode] = 0.0;
 
             ApplyActivation(conn.FromNode);
 
-            var value = NumOps.Multiply(nodeValues[conn.FromNode], conn.Weight);
-            nodeValues[conn.ToNode] = NumOps.Add(nodeValues[conn.ToNode], value);
+            nodeValues[conn.ToNode] += nodeValues[conn.FromNode] * weights[idx];
 
             processedNodes.Add(conn.ToNode);
         }
@@ -374,13 +375,13 @@ public class Genome<T>
         }
 
         // Collect output values
-        var output = new T[OutputSize];
+        var outputDoubles = new double[OutputSize];
         for (int i = 0; i < OutputSize; i++)
         {
-            output[i] = nodeValues.TryGetValue(InputSize + i, out var value) ? value : NumOps.Zero;
+            outputDoubles[i] = nodeValues.TryGetValue(InputSize + i, out var value) ? value : 0.0;
         }
 
-        return new Vector<T>(output);
+        return new Vector<T>(Array.ConvertAll(outputDoubles, NumOps.FromDouble));
     }
 
     /// <summary>

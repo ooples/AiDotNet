@@ -656,9 +656,9 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
             var graphRep = SumReadout(nodeOutput);
 
             // Predicted class: the first strictly largest score. True class: the first positive label (0 if none).
-            int predClass = Engine.TensorArgMax(Engine.TensorSlice(graphRep, [0, 0], [1, numClasses]), 1)[0];
+            int predClass = Engine.TensorArgMax(Engine.TensorSlice(graphRep, [0, 0], [1, numClasses]), 1).AsSpan()[0];
             int trueClass = Engine.TensorArgMax(
-                Engine.TensorGreaterThan(Engine.TensorSlice(graphLabels, [g, 0], [1, numClasses]), NumOps.Zero), 1)[0];
+                Engine.TensorGreaterThan(Engine.TensorSlice(graphLabels, [g, 0], [1, numClasses]), NumOps.Zero), 1).AsSpan()[0];
 
             if (predClass == trueClass) correct++;
         }
