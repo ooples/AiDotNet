@@ -1190,7 +1190,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::ContextDropoutRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::FrequencyInitScale", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::LiteNumericEmbedding", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::MixerNormalization", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::NumFrequencies", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.Tabular.TabRNetwork`1::NumNeighbors", OptionSensitivityOutcome.Insensitive },

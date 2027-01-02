@@ -872,6 +872,10 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         return Engine.TensorPermute(Engine.Reshape(season, new[] { all, rows, width }), new[] { 1, 0, 2 });
     }
 
+    // The smoothing forward and the residual block forward are not a chain of Layers, so activations are recorded from a
+    // real forecast; only an architecture's own other layers run one after another.
+    private protected override bool ForwardIsLayerChain => _smoothingLayers.Count == 0 && !IsDefaultBlockLayout();
+
     // Layers per attention block of LayerHelper's public ETSformer layers, which an architecture can still bring: attention, norm, dense, dense, dropout, norm.
     private const int LayersPerBlock = 6;
 

@@ -150,7 +150,7 @@ public partial class ActiveTransFSLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
             // top (1 - threshIdx / n) fraction of parameters is updated.
             var uncertainty = Engine.TensorAbs(Tensor<T>.FromVector(queryGrad));
             var sorted = Engine.TensorSort(uncertainty, 0, false).Values;
-            T threshold = sorted[threshIdx];
+            T threshold = sorted.Data.Span[threshIdx];
 
             // Selectively update only uncertain parameters: mask = 1 where uncertainty >= threshold
             var selected = Engine.TensorSubtract(

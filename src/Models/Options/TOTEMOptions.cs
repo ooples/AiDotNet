@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using System;
 
 namespace AiDotNet.Models.Options;
@@ -27,6 +28,8 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Talukder et al., "TOTEM: TOkenized Time Series EMbeddings for General Time Series Analysis", 2024.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(DropoutRate), 0.0, Source = "Talukder et al. 2024, authors' TOTEM code, "
+    + "forecasting/train_forecaster.py: XcodeYtimeDecoder(..., dropout=0.0), the forecaster over the tokens")]
 public class TOTEMOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>

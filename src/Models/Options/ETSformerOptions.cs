@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -158,6 +159,8 @@ public class ETSformerOptions<T> : ModelOptions
     /// helping prevent overfitting.
     /// </para>
     /// </remarks>
+    [PaperDefault(0.2, Source = "Woo et al. 2022, authors' ETSformer code (salesforce/ETSformer) run.py: "
+        + "--dropout default=0.2")]
     public double Dropout { get; set; } = 0.2;
 
     #endregion

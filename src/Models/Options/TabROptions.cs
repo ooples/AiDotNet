@@ -121,6 +121,7 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// unnormalized. The reference asserts that an encoder without blocks has no mixer normalization, so true with
     /// <see cref="EncoderNumBlocks"/> = 0 is rejected.
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("With the default EncoderNumBlocks = 0 the reference's 'auto' is already off and true is rejected, as the reference asserts, so no change of this option alone can act; with encoder blocks its layer is checked by TabRRetrievalTests.")]
     public bool? MixerNormalization { get; set; } = null;
 
     /// <summary>

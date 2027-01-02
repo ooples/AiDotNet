@@ -225,6 +225,10 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
     // activation layer in front of the head.
     private bool Retrieves => Architecture.Layers is not { Count: > 0 } && Layers.Any(layer => layer is ActivationLayer<T>);
 
+    // The neighbours are chosen by the distances of keys computed for each input, in ordinary code: a compiled plan
+    // would repeat the first input's neighbours for every other one.
+    internal override bool ChoosesNextStepWhilePredicting => Retrieves;
+
     /// <inheritdoc/>
     private protected override bool PreparesWholeBatch => true;
 

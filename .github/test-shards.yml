@@ -1512,7 +1512,7 @@ shard:
   - name: Unassigned - 01
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    # 135 classes, about 344 s of test time measured locally (before ModelInputMeetsFirstLayerTests moved to the survey shard;
+    # 135 classes, about 344 s of test time measured locally, plus 7 network classes from #3424 and #3422 (before ModelInputMeetsFirstLayerTests moved to the survey shard;
     # SafetensorsFloatDecodeTests and MoEPackedExpertsTests, 10 tests from #2732, added since).
     filter: >-
       Category!=GPU&Category!=Stress&Category!=Sweep&(
@@ -1520,6 +1520,13 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.HybridSequenceModelCorrectnessIssue3003Tests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DncOutputGradientTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.HopeNetworkBatchTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LiquidStateMachineStateTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryWriteAddressingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabRNetworkRetrievalTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DINOv3PaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WeightEmaTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedBf16StreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BuilderDefaultCheckpointingTests.|
