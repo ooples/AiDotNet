@@ -908,9 +908,26 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         // Idempotent — gated by _isInitialized.
         EnsureInitializedFromInput(input);
 
+        int rank = input.Shape.Length;
+        if (rank < 1)
+        {
+            throw new ArgumentException(
+                $"GRULayer requires rank >= 1 input; got rank {rank}.",
+                nameof(input));
+        }
+
+        int actualInputSize = input.Shape[rank - 1];
+        int expectedInputSize = _Wz.Shape[1];
+        if (actualInputSize != expectedInputSize)
+        {
+            throw new ArgumentException(
+                $"GRULayer input size mismatch: expected feature width {expectedInputSize} (shape [..., {expectedInputSize}]), "
+                + $"but got {actualInputSize} (shape [{string.Join(", ", input._shape)}]).",
+                nameof(input));
+        }
+
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
-        int rank = input.Shape.Length;
 
         // Handle any-rank tensor: collapse leading dims into batch for rank > 3
         Tensor<T> input3D;
@@ -919,131 +936,24 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
         if (rank == 1)
         {
-            // 1D input [total] -> treat as single batch, single sequence step.
-            // Keep the reshape/slice/pad on the engine so compiled plans read
-            // each step's live input rather than baking the first traced values.
+            // 1D input [inputSize] -> single batch, single sequence step
             batchSize = 1;
             sequenceLength = 1;
-            int totalSize = input.Shape[0];
-            if (totalSize == _inputSize)
-            {
-                input3D = Engine.Reshape(input, [1, 1, _inputSize]);
-            }
-            else if (totalSize > _inputSize)
-            {
-                input3D = Engine.Reshape(Engine.TensorSlice(input, [0], [_inputSize]), [1, 1, _inputSize]);
-            }
-            else
-            {
-                var pad = new Tensor<T>([_inputSize - totalSize]);
-                input3D = Engine.Reshape(Engine.TensorConcatenate(new[] { input, pad }, axis: 0), [1, 1, _inputSize]);
-            }
+            input3D = Engine.Reshape(input, [1, 1, expectedInputSize]);
         }
         else if (rank == 2)
         {
             // 2D input [sequenceLength, inputSize] -> add batch dim
             batchSize = 1;
             sequenceLength = input.Shape[0];
-            int actualInputSize = input.Shape[1];
-
-            if (actualInputSize != _inputSize)
-            {
-                // Adapt the input by truncating or padding to match expected input size
-                int targetElements = sequenceLength * _inputSize;
-
-                if (actualInputSize >= _inputSize)
-                {
-                    // Truncate: take only the first _inputSize features from each timestep
-                    var data = new T[targetElements];
-                    for (int s = 0; s < sequenceLength; s++)
-                    {
-                        for (int f = 0; f < _inputSize; f++)
-                        {
-                            data[s * _inputSize + f] = input.Data.Span[s * actualInputSize + f];
-                        }
-                    }
-                    input3D = new Tensor<T>(new[] { 1, sequenceLength, _inputSize }, new Vector<T>(data));
-                }
-                else
-                {
-                    // Pad: add zeros for missing features
-                    var data = new T[targetElements];
-                    for (int s = 0; s < sequenceLength; s++)
-                    {
-                        for (int f = 0; f < actualInputSize; f++)
-                        {
-                            data[s * _inputSize + f] = input.Data.Span[s * actualInputSize + f];
-                        }
-                        // Remaining features are initialized to default (zero)
-                    }
-                    input3D = new Tensor<T>(new[] { 1, sequenceLength, _inputSize }, new Vector<T>(data));
-                }
-            }
-            else
-            {
-                input3D = Engine.Reshape(input, [1, sequenceLength, _inputSize]);
-            }
+            input3D = Engine.Reshape(input, [1, sequenceLength, expectedInputSize]);
         }
         else if (rank == 3)
         {
             // Standard 3D input [batchSize, sequenceLength, inputSize]
             batchSize = input.Shape[0];
             sequenceLength = input.Shape[1];
-            int actualInputSize = input.Shape[2];
-
-            // Handle input size mismatch: if the actual input size doesn't match _inputSize,
-            // we need to adapt the input. This can happen when the GRU is used in a pipeline
-            // where upstream layers output different dimensions than expected.
-            if (actualInputSize != _inputSize)
-            {
-                // Reshape input to match expected input size by distributing elements
-                int totalElements = batchSize * sequenceLength * actualInputSize;
-                int targetElements = batchSize * sequenceLength * _inputSize;
-
-                if (totalElements >= targetElements)
-                {
-                    // Truncate: take only the first _inputSize features from each timestep
-                    var data = new T[targetElements];
-                    int srcIdx = 0;
-                    int dstIdx = 0;
-                    for (int b = 0; b < batchSize; b++)
-                    {
-                        for (int s = 0; s < sequenceLength; s++)
-                        {
-                            for (int f = 0; f < _inputSize; f++)
-                            {
-                                data[dstIdx++] = input.Data.Span[srcIdx + f];
-                            }
-                            srcIdx += actualInputSize;
-                        }
-                    }
-                    input3D = new Tensor<T>(new[] { batchSize, sequenceLength, _inputSize }, new Vector<T>(data));
-                }
-                else
-                {
-                    // Pad: add zeros for missing features
-                    var data = new T[targetElements];
-                    int srcIdx = 0;
-                    int dstIdx = 0;
-                    for (int b = 0; b < batchSize; b++)
-                    {
-                        for (int s = 0; s < sequenceLength; s++)
-                        {
-                            for (int f = 0; f < actualInputSize; f++)
-                            {
-                                data[dstIdx + f] = input.Data.Span[srcIdx + f];
-                            }
-                            srcIdx += actualInputSize;
-                            dstIdx += _inputSize;
-                        }
-                    }
-                    input3D = new Tensor<T>(new[] { batchSize, sequenceLength, _inputSize }, new Vector<T>(data));
-                }
-            }
-            else
-            {
-                input3D = input;
-            }
+            input3D = input;
         }
         else
         {
@@ -1053,58 +963,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             for (int d = 0; d < rank - 2; d++)
                 flatBatch *= input.Shape[d];
             batchSize = flatBatch;
-
-            int actualInputSize = input.Shape[rank - 1];
-            if (actualInputSize != _inputSize)
-            {
-                // Adapt the input by truncating or padding
-                int totalElements = flatBatch * sequenceLength * actualInputSize;
-                int targetElements = flatBatch * sequenceLength * _inputSize;
-
-                if (totalElements >= targetElements)
-                {
-                    // Truncate
-                    var data = new T[targetElements];
-                    int srcIdx = 0;
-                    int dstIdx = 0;
-                    for (int b = 0; b < flatBatch; b++)
-                    {
-                        for (int s = 0; s < sequenceLength; s++)
-                        {
-                            for (int f = 0; f < _inputSize; f++)
-                            {
-                                data[dstIdx++] = input.Data.Span[srcIdx + f];
-                            }
-                            srcIdx += actualInputSize;
-                        }
-                    }
-                    input3D = new Tensor<T>(new[] { flatBatch, sequenceLength, _inputSize }, new Vector<T>(data));
-                }
-                else
-                {
-                    // Pad
-                    var data = new T[targetElements];
-                    int srcIdx = 0;
-                    int dstIdx = 0;
-                    for (int b = 0; b < flatBatch; b++)
-                    {
-                        for (int s = 0; s < sequenceLength; s++)
-                        {
-                            for (int f = 0; f < actualInputSize; f++)
-                            {
-                                data[dstIdx + f] = input.Data.Span[srcIdx + f];
-                            }
-                            srcIdx += actualInputSize;
-                            dstIdx += _inputSize;
-                        }
-                    }
-                    input3D = new Tensor<T>(new[] { flatBatch, sequenceLength, _inputSize }, new Vector<T>(data));
-                }
-            }
-            else
-            {
-                input3D = Engine.Reshape(input, [flatBatch, sequenceLength, _inputSize]);
-            }
+            input3D = Engine.Reshape(input, [flatBatch, sequenceLength, expectedInputSize]);
         }
 
         // Cache input only when needed for manual backward
