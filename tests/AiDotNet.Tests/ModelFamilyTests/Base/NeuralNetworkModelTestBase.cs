@@ -3367,15 +3367,25 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
 
         // Moves every weight up or down by its precision's machine epsilon times the weight: one or two representable values.
+        // In place where the network allows it, so that a network whose copy would not fit the memory needs none.
         static void MoveWeightsByAboutOneRoundingStep(INeuralNetworkModel<T> network)
         {
             double step = typeof(T) == typeof(double) ? 2.220446049250313e-16 : 1.1920928955078125e-7;
             var random = new Random(7);
             var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-            var weights = network.GetParameters().ToArray();
-            for (int i = 0; i < weights.Length; i++)
-                weights[i] = numOps.FromDouble(ConvertToDouble(weights[i]) * (random.Next(2) == 0 ? 1 + step : 1 - step));
-            network.SetParameters(new Vector<T>(weights));
+            T Moved(T weight) => numOps.FromDouble(ConvertToDouble(weight) * (random.Next(2) == 0 ? 1 + step : 1 - step));
+            if (network is NeuralNetworkBase<T> layered)
+            {
+                // A part that only hands out a copy of its weights keeps them, which makes the allowance smaller.
+                foreach (var chunk in layered.GetParameterStateChunks().Where(chunk => chunk.IsWritableInPlace))
+                {
+                    for (int i = 0; i < chunk.Tensor.Length; i++) chunk.Tensor[i] = Moved(chunk.Tensor[i]);
+                }
+
+                return;
+            }
+
+            network.SetParameters(new Vector<T>(network.GetParameters().ToArray().Select(Moved).ToArray()));
         }
 
         static System.IO.FileStream TemporaryWeights() => new(
