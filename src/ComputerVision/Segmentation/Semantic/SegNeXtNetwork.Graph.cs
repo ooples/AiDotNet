@@ -208,18 +208,13 @@ internal sealed class SegNeXtNetwork<T>
     public Tensor<T> RandomBases(int batch, Random random)
     {
         int d = Configuration.HamChannels, r = Configuration.MatrixRank;
-        var bases = new Tensor<T>(new[] { batch, d, r });
-        var values = new double[batch * d * r];
-        for (int i = 0; i < values.Length; i++) values[i] = random.NextDouble();
-        for (int b = 0; b < batch; b++)
-            for (int k = 0; k < r; k++)
-            {
-                double norm = 0;
-                for (int c = 0; c < d; c++) norm += values[(b * d + c) * r + k] * values[(b * d + c) * r + k];
-                norm = Math.Max(Math.Sqrt(norm), 1e-12);
-                for (int c = 0; c < d; c++) bases[(b * d + c) * r + k] = NumOps.FromDouble(values[(b * d + c) * r + k] / norm);
-            }
-        return bases;
+        var raw = new Tensor<double>(new[] { batch, d, r });
+        var span = raw.AsWritableSpan();
+        for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble();
+        var norms = _engine.TensorSqrt(_engine.ReduceSum(_engine.TensorMultiply(raw, raw), new[] { 1 }, keepDims: true));
+        var safeNorms = _engine.TensorClip(norms, 1e-12, double.MaxValue);
+        var normalized = _engine.TensorDivide(raw, _engine.TensorBroadcastTo(safeNorms, new[] { batch, d, r }));
+        return normalized.Cast<T>();
     }
 
     // NMF2D: X [B, C, N] ≈ B Cᵀ by multiplicative updates (inv_t = 1, ε = 1e-6).
@@ -350,13 +345,13 @@ internal sealed class SegNeXtNetwork<T>
             var w = TorchParameters.Gaussian<T>(random, outputs * inputs * k * k, Math.Sqrt(2.0 / ((double)k * k * outputs)));
             int count = conv.GetParameters().Length;
             var full = new Vector<T>(count);
-            for (int i = 0; i < w.Length; i++) full[i] = w[i];
+            w.AsSpan().CopyTo(full.AsWritableSpan());
             conv.SetParameters(full);
         }
         void Dw(StripDepthwiseConvolution<T> conv, int channels)
         {
-            var w = TorchParameters.Gaussian<T>(random, channels * conv.KernelArea, Math.Sqrt(2.0 / conv.KernelArea));
-            conv.Load(w.ToArray().Select(v => NumOps.ToDouble(v)).ToArray(), new double[channels]);
+            var w = TorchParameters.Gaussian<double>(random, channels * conv.KernelArea, Math.Sqrt(2.0 / conv.KernelArea));
+            conv.Load(w.ToArray(), new double[channels]);
         }
         void Bn(BatchNormalizationLayer<T> norm, int c)
             => TorchParameters.BatchNorm(norm, Enumerable.Repeat(1.0, c).ToArray(), new double[c], new double[c], Enumerable.Repeat(1.0, c).ToArray());

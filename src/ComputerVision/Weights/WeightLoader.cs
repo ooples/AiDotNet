@@ -536,7 +536,6 @@ public class WeightLoader
             elementCount *= dim;
         }
 
-        var tensor = new Tensor<float>(shape);
         int elementSize = GetDTypeSize(dtype);
 
         if (data.Length < elementCount * elementSize)
@@ -544,9 +543,10 @@ public class WeightLoader
             return null;
         }
 
+        var values = new float[elementCount];
         for (int i = 0; i < elementCount; i++)
         {
-            float value = dtype switch
+            values[i] = dtype switch
             {
                 "float32" or "f4" or "<f4" => BitConverter.ToSingle(data, i * 4),
                 "float64" or "f8" or "<f8" => (float)BitConverter.ToDouble(data, i * 8),
@@ -556,11 +556,9 @@ public class WeightLoader
                 "bfloat16" or "bf16" => BFloat16ToFloat(data, i * 2),
                 _ => BitConverter.ToSingle(data, i * 4)
             };
-
-            tensor[i] = value;
         }
 
-        return tensor;
+        return new Tensor<float>(shape, new Vector<float>(values));
     }
 
     /// <summary>

@@ -23,14 +23,15 @@ internal sealed partial class Sam2Network<T>
     public Tensor<T> DensePositional()
     {
         int g = Configuration.Grid, p = Configuration.Dim;
-        var pe = new Tensor<T>(new[] { 1, p, g, g });
+        var peDouble = new Tensor<double>(new[] { 1, p, g, g });
+        var span = peDouble.AsWritableSpan();
         for (int i = 0; i < g; i++)
             for (int j = 0; j < g; j++)
             {
                 var f = Fourier((j + 0.5) / g, (i + 0.5) / g);
-                for (int k = 0; k < p; k++) pe[(k * g + i) * g + j] = NumOps.FromDouble(f[k]);
+                for (int k = 0; k < p; k++) span[(k * g + i) * g + j] = f[k];
             }
-        return pe;
+        return peDouble.Cast<T>();
     }
 
     /// <summary>
@@ -58,13 +59,13 @@ internal sealed partial class Sam2Network<T>
             int count = k + (pad ? 1 : 0);
             if (labels.LazySource is null)
             {
-                for (int b = 0; b < n; b++)
-                    for (int i = 0; i < k; i++)
-                    {
-                        int label = (int)Math.Round(NumOps.ToDouble(labels[b, i]));
-                        if (label != -1 && label is < 0 or > 3)
-                            throw new ArgumentException($"Point label {label} is not -1, 0, 1, 2 or 3.", nameof(labels));
-                    }
+                var labelValues = labels.Cast<double>().ToArray();
+                for (int idx = 0; idx < labelValues.Length; idx++)
+                {
+                    int label = (int)Math.Round(labelValues[idx]);
+                    if (label != -1 && label is < 0 or > 3)
+                        throw new ArgumentException($"Point label {label} is not -1, 0, 1, 2 or 3.", nameof(labels));
+                }
             }
             // Use the same engine-op path for both eager and traced inputs so eager and compiled
             // runs compute identical Fourier features with zero rounding drift.

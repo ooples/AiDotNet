@@ -94,8 +94,14 @@ internal sealed partial class StripDepthwiseConvolution<T> : LayerBase<T>
 
     public void Load(double[] weight, double[] bias)
     {
-        for (int i = 0; i < weight.Length; i++) _weight[i] = NumOps.FromDouble(weight[i]);
-        for (int i = 0; i < bias.Length; i++) _bias[i] = NumOps.FromDouble(bias[i]);
+        var wDouble = new Tensor<double>(_weight.Shape.ToArray());
+        weight.AsSpan().CopyTo(wDouble.AsWritableSpan());
+        wDouble.Cast<T>().AsSpan().CopyTo(_weight.AsWritableSpan());
+
+        var bDouble = new Tensor<double>(_bias.Shape.ToArray());
+        bias.AsSpan().CopyTo(bDouble.AsWritableSpan());
+        bDouble.Cast<T>().AsSpan().CopyTo(_bias.AsWritableSpan());
+
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
     }
@@ -105,8 +111,12 @@ internal sealed partial class StripDepthwiseConvolution<T> : LayerBase<T>
         var gradient = GetParameterGradients();
         int w = _weight.Length;
         if (gradient.Length != w + _bias.Length) return;
-        for (int i = 0; i < w; i++) _weight[i] = NumOps.Subtract(_weight[i], NumOps.Multiply(learningRate, gradient[i]));
-        for (int i = 0; i < _bias.Length; i++) _bias[i] = NumOps.Subtract(_bias[i], NumOps.Multiply(learningRate, gradient[w + i]));
+        var wGrad = new Tensor<T>(_weight.Shape.ToArray());
+        gradient.AsSpan().Slice(0, w).CopyTo(wGrad.AsWritableSpan());
+        var bGrad = new Tensor<T>(_bias.Shape.ToArray());
+        gradient.AsSpan().Slice(w, _bias.Length).CopyTo(bGrad.AsWritableSpan());
+        Engine.TensorSubtract(_weight, Engine.TensorMultiplyScalar(wGrad, learningRate)).AsSpan().CopyTo(_weight.AsWritableSpan());
+        Engine.TensorSubtract(_bias, Engine.TensorMultiplyScalar(bGrad, learningRate)).AsSpan().CopyTo(_bias.AsWritableSpan());
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
     }
@@ -150,7 +160,9 @@ internal sealed partial class ChannelScale<T> : LayerBase<T>
 
     public void Load(double[] values)
     {
-        for (int i = 0; i < values.Length; i++) _scale[i] = NumOps.FromDouble(values[i]);
+        var vDouble = new Tensor<double>(_scale.Shape.ToArray());
+        values.AsSpan().CopyTo(vDouble.AsWritableSpan());
+        vDouble.Cast<T>().AsSpan().CopyTo(_scale.AsWritableSpan());
         Engine.InvalidatePersistentTensor(_scale);
     }
 
@@ -158,7 +170,9 @@ internal sealed partial class ChannelScale<T> : LayerBase<T>
     {
         var gradient = GetParameterGradients();
         if (gradient.Length != _channels) return;
-        for (int i = 0; i < _channels; i++) _scale[i] = NumOps.Subtract(_scale[i], NumOps.Multiply(learningRate, gradient[i]));
+        var gradTensor = new Tensor<T>(_scale.Shape.ToArray());
+        gradient.AsSpan().CopyTo(gradTensor.AsWritableSpan());
+        Engine.TensorSubtract(_scale, Engine.TensorMultiplyScalar(gradTensor, learningRate)).AsSpan().CopyTo(_scale.AsWritableSpan());
         Engine.InvalidatePersistentTensor(_scale);
     }
 

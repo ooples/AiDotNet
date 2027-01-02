@@ -161,7 +161,7 @@ internal sealed class Sam2VideoTracker<T>
         var low = SpatialResampling.ResizeAntialias(_engine, high, size / 4, size / 4);
         var iou = new Tensor<T>(new[] { 1, 1 });
         iou[0, 0] = NumOps.One;
-        bool present = mask.ToArray().Any(v => NumOps.ToDouble(v) > 0);
+        bool present = _engine.TensorCountNonzero(_engine.TensorGreaterThan(mask, NumOps.Zero)) > 0;
         var pointer = present
             ? Heads(features, highRes0, highRes1, null, null, _net.DownsampleMaskPrompt(mask), multimask: false).Pointer
             : _net.NoObjectPointerValue();
@@ -299,9 +299,7 @@ internal sealed class Sam2VideoTracker<T>
         Tensor<T> probability;
         if (fromPoints && !_net.Training)
         {
-            probability = new Tensor<T>(highRes.Shape.ToArray());
-            var values = highRes.ToArray();
-            for (int i = 0; i < values.Length; i++) probability[i] = NumOps.ToDouble(values[i]) > 0 ? NumOps.One : NumOps.Zero;
+            probability = _engine.TensorGreaterThan(highRes, NumOps.Zero);
         }
         else
         {

@@ -315,17 +315,14 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
             throw new InvalidOperationException("ONNX session is not initialized.");
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var inputData = new float[input.Length];
-        var values = input.ToArray();
-        for (int i = 0; i < input.Length; i++) inputData[i] = Convert.ToSingle(values[i]);
+        var inputData = input.Cast<float>().ToArray();
         var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
         string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "pixel_values";
         var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
         using var results = _onnxSession.Run(inputs);
         var outputTensor = results.First().AsTensor<float>();
-        var outputData = new T[outputTensor.Length];
-        for (int i = 0; i < outputTensor.Length; i++) outputData[i] = NumOps.FromDouble(outputTensor.GetValue(i));
-        var result = new Tensor<T>(outputTensor.Dimensions.ToArray(), new Vector<T>(outputData));
+        var floatTensor = new Tensor<float>(outputTensor.Dimensions.ToArray(), new Vector<float>(outputTensor.ToArray()));
+        var result = floatTensor.Cast<T>();
         if (!hasBatch) result = RemoveBatchDimension(result);
         return result;
     }

@@ -500,7 +500,8 @@ internal sealed partial class Sam2Network<T>
         const double a = -0.75;
         double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
         double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
-        var matrix = new Tensor<T>(new[] { output, input });
+        var matrixDouble = new Tensor<double>(new[] { output, input });
+        var span = matrixDouble.AsWritableSpan();
         double scale = (double)input / output;
         for (int o = 0; o < output; o++)
         {
@@ -511,9 +512,10 @@ internal sealed partial class Sam2Network<T>
             for (int k = 0; k < 4; k++)
             {
                 int index = Math.Min(Math.Max(floor - 1 + k, 0), input - 1);
-                matrix[o, index] = NumOps.Add(matrix[o, index], NumOps.FromDouble(weights[k]));
+                span[o * input + index] += weights[k];
             }
         }
+        var matrix = matrixDouble.Cast<T>();
         _bicubicRows[(output, input)] = matrix;
         return matrix;
     }

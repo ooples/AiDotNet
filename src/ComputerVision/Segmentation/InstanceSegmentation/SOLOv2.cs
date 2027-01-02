@@ -125,6 +125,9 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
 
             int featH = categoryPreds.Shape[2];
             int featW = categoryPreds.Shape[3];
+            var categoryProbs = Engine.Sigmoid(categoryPreds).Cast<double>().ToArray();
+            int hw = featH * featW;
+            double confThreshold = NumOps.ToDouble(Options.ConfidenceThreshold);
 
             // Process each grid cell
             for (int y = 0; y < featH; y++)
@@ -134,10 +137,11 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
                     // Find best category
                     int bestClass = 0;
                     double bestScore = 0;
+                    int spatialIdx = y * featW + x;
 
                     for (int c = 0; c < Options.NumClasses; c++)
                     {
-                        double score = Sigmoid(NumOps.ToDouble(categoryPreds[0, c, y, x]));
+                        double score = categoryProbs[c * hw + spatialIdx];
                         if (score > bestScore)
                         {
                             bestScore = score;
@@ -145,15 +149,11 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
                         }
                     }
 
-                    if (bestScore < NumOps.ToDouble(Options.ConfidenceThreshold))
+                    if (bestScore < confThreshold)
                         continue;
 
                     // Extract kernel weights for this instance
-                    var kernel = new Tensor<T>(new[] { 1, _kernelDim, 1, 1 });
-                    for (int k = 0; k < _kernelDim; k++)
-                    {
-                        kernel[0, k, 0, 0] = kernelPreds[0, k, y, x];
-                    }
+                    var kernel = Engine.TensorSlice(kernelPreds, new[] { 0, 0, y, x }, new[] { 1, _kernelDim, 1, 1 });
 
                     // Generate mask using dynamic convolution
                     var mask = GenerateMask(maskFeatures, kernel, maskH, maskW);
@@ -203,26 +203,11 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
     {
         // Dynamic convolution: convolve mask features with instance-specific kernel
         int channels = maskFeatures.Shape[1];
-        var mask = new Tensor<T>(new[] { height, width });
-
-        for (int h = 0; h < height; h++)
-        {
-            for (int w = 0; w < width; w++)
-            {
-                double sum = 0;
-                for (int c = 0; c < channels; c++)
-                {
-                    double feat = NumOps.ToDouble(maskFeatures[0, c, h, w]);
-                    double weight = NumOps.ToDouble(kernel[0, c, 0, 0]);
-                    sum += feat * weight;
-                }
-
-                // Apply sigmoid
-                mask[h, w] = NumOps.FromDouble(Sigmoid(sum));
-            }
-        }
-
-        return mask;
+        var flatFeat = Engine.Reshape(maskFeatures, new[] { channels, height * width });
+        var flatKernel = Engine.Reshape(kernel, new[] { 1, channels });
+        var linear = Engine.TensorMatMul(flatKernel, flatFeat);
+        var activated = Engine.Sigmoid(linear);
+        return Engine.Reshape(activated, new[] { height, width });
     }
 
     private BoundingBox<T>? ComputeBoundingBox(Tensor<T> mask)
@@ -230,25 +215,31 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
         int height = mask.Shape[0];
         int width = mask.Shape[1];
 
-        int minX = width, minY = height, maxX = 0, maxY = 0;
-        bool found = false;
+        var fg = Engine.TensorGreaterThan(mask, NumOps.FromDouble(0.5));
+        var rowHasFg = Engine.ReduceSum(fg, new[] { 1 }, keepDims: false).Cast<double>().ToArray();
+        var colHasFg = Engine.ReduceSum(fg, new[] { 0 }, keepDims: false).Cast<double>().ToArray();
 
+        int minY = -1, maxY = -1;
         for (int y = 0; y < height; y++)
         {
-            for (int x = 0; x < width; x++)
+            if (rowHasFg[y] > 0.0)
             {
-                if (NumOps.GreaterThan(mask[y, x], NumOps.FromDouble(0.5)))
-                {
-                    minX = Math.Min(minX, x);
-                    minY = Math.Min(minY, y);
-                    maxX = Math.Max(maxX, x);
-                    maxY = Math.Max(maxY, y);
-                    found = true;
-                }
+                if (minY < 0) minY = y;
+                maxY = y;
             }
         }
 
-        if (!found || maxX <= minX || maxY <= minY)
+        int minX = -1, maxX = -1;
+        for (int x = 0; x < width; x++)
+        {
+            if (colHasFg[x] > 0.0)
+            {
+                if (minX < 0) minX = x;
+                maxX = x;
+            }
+        }
+
+        if (minX < 0 || minY < 0 || maxX <= minX || maxY <= minY)
             return null;
 
         return new BoundingBox<T>(

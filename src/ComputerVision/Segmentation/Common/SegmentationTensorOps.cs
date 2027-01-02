@@ -503,81 +503,24 @@ public static class SegmentationTensorOps
         if (features.Rank < 3 || features.Rank > 4)
             throw new ArgumentException("features must be rank 3 [C, H, W] or rank 4 [B, C, H, W].", nameof(features));
 
-        // An empty tensor (a zero batch, say) has no element to read: it takes the engine path.
-        if (IsDirectCpu<T>() && IsDirectTensor(features) && features.Length > 0
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
-        {
-            int cc = features.Rank == 4 ? features.Shape[1] : features.Shape[0];
-            int hh = features.Rank == 4 ? features.Shape[2] : features.Shape[1];
-            int ww = features.Rank == 4 ? features.Shape[3] : features.Shape[2];
-            int hw = hh * ww;
-            int numW = Math.Min(cc, weights.Length);
-            var outTensor = new Tensor<T>([hh, ww]);
-            if (hw == 0 || numW == 0) return outTensor;
+        int c = features.Rank == 4 ? features.Shape[1] : features.Shape[0];
+        int h = features.Rank == 4 ? features.Shape[2] : features.Shape[1];
+        int w = features.Rank == 4 ? features.Shape[3] : features.Shape[2];
+        int hw = h * w;
+        int numW = Math.Min(c, weights.Length);
+        if (hw == 0 || numW == 0)
+            return new Tensor<T>([h, w]);
 
-            if (typeof(T) == typeof(double))
-            {
-                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(features.AsSpan()));
-                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outTensor.AsWritableSpan()));
-                for (int ch = 0; ch < numW; ch++)
-                {
-                    double wt = weights[ch];
-                    int cOff = ch * hw;
-                    for (int p = 0; p < hw; p++)
-                    {
-                        Unsafe.Add(ref dst, p) += Unsafe.Add(ref src, cOff + p) * wt;
-                    }
-                }
-            }
-            else
-            {
-                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(features.AsSpan()));
-                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outTensor.AsWritableSpan()));
-                for (int ch = 0; ch < numW; ch++)
-                {
-                    double wt = weights[ch];
-                    int cOff = ch * hw;
-                    for (int p = 0; p < hw; p++)
-                    {
-                        Unsafe.Add(ref dst, p) += (float)(Unsafe.Add(ref src, cOff + p) * wt);
-                    }
-                }
-            }
-            return outTensor;
-        }
-
-        var numOps = MathHelper.GetNumericOperations<T>();
-
-        if (features.Rank == 4)
-        {
-            int c = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
-            int numWeights = Math.Min(c, weights.Length);
-            var result = new Tensor<T>([h, w]);
-            for (int ch = 0; ch < numWeights; ch++)
-            {
-                double wt = weights[ch];
-                for (int row = 0; row < h; row++)
-                    for (int col = 0; col < w; col++)
-                        result[row, col] = numOps.Add(result[row, col],
-                            numOps.FromDouble(numOps.ToDouble(features[0, ch, row, col]) * wt));
-            }
-            return result;
-        }
-        else
-        {
-            int c = features.Shape[0], h = features.Shape[1], w = features.Shape[2];
-            int numWeights = Math.Min(c, weights.Length);
-            var result = new Tensor<T>([h, w]);
-            for (int ch = 0; ch < numWeights; ch++)
-            {
-                double wt = weights[ch];
-                for (int row = 0; row < h; row++)
-                    for (int col = 0; col < w; col++)
-                        result[row, col] = numOps.Add(result[row, col],
-                            numOps.FromDouble(numOps.ToDouble(features[ch, row, col]) * wt));
-            }
-            return result;
-        }
+        var engine = AiDotNetEngine.Current;
+        Tensor<T> sliced = features.Rank == 4
+            ? engine.TensorSlice(features, new[] { 0, 0, 0, 0 }, new[] { 1, numW, h, w })
+            : engine.TensorSlice(features, new[] { 0, 0, 0 }, new[] { numW, h, w });
+        var flatFeat = engine.Reshape(sliced, new[] { numW, hw });
+        var wDouble = new Tensor<double>(new[] { 1, numW });
+        weights.AsSpan(0, numW).CopyTo(wDouble.AsWritableSpan());
+        var wRow = wDouble.Cast<T>();
+        var sum = engine.TensorMatMul(wRow, flatFeat);
+        return engine.Reshape(sum, new[] { h, w });
     }
 
     /// <summary>

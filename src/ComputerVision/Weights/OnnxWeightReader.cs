@@ -269,11 +269,7 @@ internal sealed class OnnxWeightReader
             if (!Initializers.TryGetValue(weightName, out var weight) || weight.Rank != 2) continue;
             string torchName = bias.Substring(0, bias.Length - "bias".Length) + "weight";
             if (result.ContainsKey(torchName)) continue;
-            int rows = weight.Shape[0], columns = weight.Shape[1];
-            var transposed = new float[rows * columns];
-            for (int r = 0; r < rows; r++)
-                for (int c = 0; c < columns; c++) transposed[c * rows + r] = weight[r, c];
-            result[torchName] = new Tensor<float>(new[] { columns, rows }, new Vector<float>(transposed));
+            result[torchName] = AiDotNetEngine.Current.TensorTranspose(weight);
         }
         return result;
     }
