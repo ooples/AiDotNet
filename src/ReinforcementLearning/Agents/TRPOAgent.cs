@@ -163,44 +163,22 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     /// <inheritdoc />
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
-        var output = _policyNetwork.Predict(Tensor<T>.FromVector(state)).ToVector();
+        var output = RLTensorOps.Head(_policyNetwork.Predict(Tensor<T>.FromVector(state)).ToVector(), _options.ActionSize);
 
         if (_options.IsContinuous)
         {
-            var action = new Vector<T>(_options.ActionSize);
-            for (int i = 0; i < _options.ActionSize; i++)
+            if (training == false)
             {
-                if (!training)
-                {
-                    action[i] = output[i];
-                    continue;
-                }
-                var std = NumOps.Exp(_logStd[i]);
-                var noise = NumOps.FromDouble(SeededNoiseTensors.NextStandardNormal(Random, BoxMullerGuard.Floored, floor: double.Epsilon));
-                action[i] = NumOps.Add(output[i], NumOps.Multiply(std, noise));
+                return output;
             }
-            return action;
+            return RLTensorOps.SampleGaussian(output, _logStd, Random);
         }
 
-        var probabilities = Softmax(Enumerable.Range(0, _options.ActionSize).Select(i => NumOps.ToDouble(output[i])).ToArray());
-        int selected = 0;
-        if (!training)
-        {
-            for (int i = 1; i < probabilities.Length; i++) if (probabilities[i] > probabilities[selected]) selected = i;
-        }
-        else
-        {
-            double r = Random.NextDouble(), cumulative = 0;
-            selected = probabilities.Length - 1;
-            for (int i = 0; i < probabilities.Length; i++)
-            {
-                cumulative += probabilities[i];
-                if (r <= cumulative) { selected = i; break; }
-            }
-        }
-        var oneHot = new Vector<T>(_options.ActionSize);
-        oneHot[selected] = NumOps.One;
-        return oneHot;
+        var probabilities = RLTensorOps.StableSoftmax(output);
+        int selected = training
+            ? RLTensorOps.SampleFromCdf(probabilities, Random.NextDouble(), _options.ActionSize - 1)
+            : RLTensorOps.ArgMax(probabilities);
+        return RLTensorOps.OneHot<T>(_options.ActionSize, selected);
     }
 
     /// <inheritdoc />
@@ -250,18 +228,11 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     private (Tensor<T> States, double[] Advantages, double[] Returns) ComputeAdvantages()
     {
         int n = _trajectoryBuffer.Count;
-        var states = new Tensor<T>(new[] { n, _options.StateSize });
-        var nextStates = new Tensor<T>(new[] { n, _options.StateSize });
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < _options.StateSize; j++)
-            {
-                states[i, j] = _trajectoryBuffer[i].state[j];
-                nextStates[i, j] = _trajectoryBuffer[i].nextState[j];
-            }
-        }
-        var values = _valueNetwork.Predict(states);
-        var nextValues = _valueNetwork.Predict(nextStates);
+        var states = RLTensorOps.StackRows(_trajectoryBuffer.Select(t => t.state).ToList());
+        var nextStates = RLTensorOps.StackRows(_trajectoryBuffer.Select(t => t.nextState).ToList());
+        var valuesArr = Array.ConvertAll(_valueNetwork.Predict(states).ToArray(), NumOps.ToDouble);
+        var nextValuesArr = Array.ConvertAll(_valueNetwork.Predict(nextStates).ToArray(), NumOps.ToDouble);
+        var rewardsArr = Array.ConvertAll(_trajectoryBuffer.Select(t => t.reward).ToArray(), NumOps.ToDouble);
         double gamma = NumOps.ToDouble(DiscountFactor), lambda = NumOps.ToDouble(_options.GaeLambda);
 
         // Generalized advantage estimation; lambda = 1 is the paper's discounted return minus the baseline. A
@@ -274,10 +245,10 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         for (int i = n - 1; i >= 0; i--)
         {
             bool done = _trajectoryBuffer[i].done;
-            double value = NumOps.ToDouble(values[i]);
-            double next = done ? 0 : NumOps.ToDouble(nextValues[i]);
+            double value = valuesArr[i];
+            double next = done ? 0 : nextValuesArr[i];
             if (done || truncatedSteps[i] || i == n - 1) running = 0;
-            double delta = NumOps.ToDouble(_trajectoryBuffer[i].reward) + gamma * next - value;
+            double delta = rewardsArr[i] + gamma * next - value;
             running = delta + gamma * lambda * running;
             advantages[i] = running;
             returns[i] = running + value;
@@ -292,8 +263,7 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
 
     private void FitBaseline(Tensor<T> states, double[] returns)
     {
-        var targets = new Tensor<T>(new[] { returns.Length, 1 });
-        for (int i = 0; i < returns.Length; i++) targets[i, 0] = NumOps.FromDouble(returns[i]);
+        var targets = new Tensor<T>(Array.ConvertAll(returns, NumOps.FromDouble), new[] { returns.Length, 1 });
         for (int it = 0; it < _options.ValueIterations; it++)
         {
             AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
@@ -305,12 +275,13 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     private double[][] Distribution(Tensor<T> states)
     {
         var output = _policyNetwork.Predict(states);
+        var flat = Array.ConvertAll(output.ToArray(), NumOps.ToDouble);
         int n = states.Shape[0], a = _options.ActionSize;
         var result = new double[n][];
         for (int i = 0; i < n; i++)
         {
             result[i] = new double[a];
-            for (int k = 0; k < a; k++) result[i][k] = NumOps.ToDouble(output[i * a + k]);
+            Array.Copy(flat, i * a, result[i], 0, a);
         }
         return result;
     }
@@ -327,10 +298,11 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     {
         if (_options.IsContinuous)
         {
+            var actionVals = Array.ConvertAll(action.ToArray(), NumOps.ToDouble);
             double logp = 0;
             for (int k = 0; k < parameters.Length; k++)
             {
-                double z = (NumOps.ToDouble(action[k]) - parameters[k]) / Math.Exp(logStd[k]);
+                double z = (actionVals[k] - parameters[k]) / Math.Exp(logStd[k]);
                 logp += -0.5 * z * z - logStd[k] - 0.5 * Math.Log(2 * Math.PI);
             }
             return logp;
@@ -358,35 +330,37 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         return kl;
     }
 
-    private double[] LogStdArray() => Enumerable.Range(0, _logStd.Length).Select(k => NumOps.ToDouble(_logStd[k])).ToArray();
+    private double[] LogStdArray() => Array.ConvertAll(_logStd.ToArray(), NumOps.ToDouble);
 
     private double[] PolicyParameters()
     {
-        var network = _policyNetwork.GetParameters();
-        var all = new double[network.Length + _logStd.Length];
-        for (int i = 0; i < network.Length; i++) all[i] = NumOps.ToDouble(network[i]);
-        for (int k = 0; k < _logStd.Length; k++) all[network.Length + k] = NumOps.ToDouble(_logStd[k]);
-        return all;
+        var combined = RLTensorOps.Concat(_policyNetwork.GetParameters(), _logStd);
+        return Array.ConvertAll(combined.ToArray(), NumOps.ToDouble);
     }
 
     private void SetPolicyParameters(double[] all)
     {
         int count = all.Length - _logStd.Length;
-        var network = new Vector<T>(count);
-        for (int i = 0; i < count; i++) network[i] = NumOps.FromDouble(all[i]);
-        _policyNetwork.UpdateParameters(network);
-        for (int k = 0; k < _logStd.Length; k++) _logStd[k] = NumOps.FromDouble(all[count + k]);
+        var allT = Array.ConvertAll(all, NumOps.FromDouble);
+        var netArr = new T[count];
+        Array.Copy(allT, 0, netArr, 0, count);
+        _policyNetwork.UpdateParameters(new Vector<T>(netArr));
+        if (_logStd.Length > 0)
+        {
+            allT.AsSpan(count, _logStd.Length).CopyTo(_logStd.AsWritableSpan());
+        }
     }
 
     // Jᵀu: the policy network's parameter gradient of sum_i <output_i, u_i>, a vector-Jacobian product on the tape.
     private double[] VectorJacobianProduct(Tensor<T> states, double[][] u)
     {
         int n = u.Length, a = _options.ActionSize;
-        var weights = new Tensor<T>(new[] { n, a });
-        for (int i = 0; i < n; i++) for (int k = 0; k < a; k++) weights[i, k] = NumOps.FromDouble(u[i][k]);
+        var flat = new double[n * a];
+        for (int i = 0; i < n; i++) Array.Copy(u[i], 0, flat, i * a, a);
+        var weights = new Tensor<T>(Array.ConvertAll(flat, NumOps.FromDouble), new[] { n, a });
         var network = (IGradientComputable<T, Tensor<T>, Tensor<T>>)_policyNetwork;
         var gradient = network.ComputeGradients(states, weights, new OutputDotLoss());
-        return Enumerable.Range(0, gradient.Length).Select(i => NumOps.ToDouble(gradient[i])).ToArray();
+        return Array.ConvertAll(gradient.ToArray(), NumOps.ToDouble);
     }
 
     // Jv by a central difference of the network's outputs along v.
@@ -472,10 +446,11 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
             outputGradient[i] = new double[a];
             if (_options.IsContinuous)
             {
+                var actionVals = Array.ConvertAll(actions[i].ToArray(), NumOps.ToDouble);
                 for (int k = 0; k < a; k++)
                 {
                     double variance = Math.Exp(2 * oldLogStd[k]);
-                    double diff = NumOps.ToDouble(actions[i][k]) - oldDistribution[i][k];
+                    double diff = actionVals[k] - oldDistribution[i][k];
                     outputGradient[i][k] = advantages[i] * diff / variance / n;
                     g[count + k] += advantages[i] * (diff * diff / variance - 1) / n;
                 }
@@ -549,13 +524,9 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     internal Vector<T> PolicyDistribution(Vector<T> state)
     {
         var output = _policyNetwork.Predict(Tensor<T>.FromVector(state)).ToVector();
-        if (!_options.IsContinuous)
-            return new Vector<T>(Softmax(Enumerable.Range(0, output.Length)
-                .Select(i => NumOps.ToDouble(output[i])).ToArray()).Select(NumOps.FromDouble).ToArray());
-        var result = new Vector<T>(output.Length + _logStd.Length);
-        for (int i = 0; i < output.Length; i++) result[i] = output[i];
-        for (int i = 0; i < _logStd.Length; i++) result[output.Length + i] = _logStd[i];
-        return result;
+        if (_options.IsContinuous == false)
+            return RLTensorOps.StableSoftmax(output);
+        return RLTensorOps.Concat(output, _logStd);
     }
 
     /// <summary>The value network parameters, materialized by the constructor.</summary>
@@ -595,32 +566,13 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         return sum;
     }
 
-    private int ArgMax(Vector<T> values)
-    {
-        int maxIndex = 0;
-        T maxValue = values[0];
-
-        for (int i = 1; i < values.Length; i++)
-        {
-            if (NumOps.GreaterThan(values[i], maxValue))
-            {
-                maxValue = values[i];
-                maxIndex = i;
-            }
-        }
-
-        return maxIndex;
-    }
+    private int ArgMax(Vector<T> values) => RLTensorOps.ArgMax(values);
 
     // sum(predicted ⊙ target): its parameter gradient is the vector-Jacobian product Jᵀ target.
     private sealed class OutputDotLoss : LossFunctionBase<T>
     {
         public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
-        {
-            T sum = NumOps.Zero;
-            for (int i = 0; i < predicted.Length; i++) sum = NumOps.Add(sum, NumOps.Multiply(predicted[i], actual[i]));
-            return sum;
-        }
+            => Engine.DotProduct(predicted, actual);
 
         public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
         {
