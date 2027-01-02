@@ -46,32 +46,35 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             return true;
         }
 
+        var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         T lrT = ops.FromDouble(lr), epsT = ops.FromDouble(eps), wdT = ops.FromDouble(weightDecay);
         bool hasWd = weightDecay > 0.0;
+        var paramSpan = param.Data.Span;
+        var accSpan = accum.Data.Span;
 
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
-            var values = sparse.Values;
-            var indices = sparse.Indices;
+            var valuesSpan = sparse.Values.AsSpan();
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
-                for (int c = 0; c < embeddingDim; c++)
-                {
-                    T g = values[valBase + c];
-                    T theta = param[paramBase + c];
-                    if (hasWd) g = ops.Add(g, ops.Multiply(wdT, theta));
-                    T aNew = ops.Add(accum[paramBase + c], ops.Multiply(g, g));
-                    accum[paramBase + c] = aNew;
-                    T denom = ops.Add(ops.Sqrt(aNew), epsT);
-                    param[paramBase + c] = ops.Subtract(theta, ops.Divide(ops.Multiply(lrT, g), denom));
-                }
+
+                var g = ReadRow(valuesSpan, valBase, embeddingDim);
+                var theta = ReadRow<T>(paramSpan, paramBase, embeddingDim);
+                if (hasWd) g = engine.TensorAdd(g, engine.TensorMultiplyScalar(theta, wdT));
+                var accOld = ReadRow<T>(accSpan, paramBase, embeddingDim);
+                var aNew = engine.TensorAdd(accOld, engine.TensorMultiply(g, g));
+                WriteRow(aNew, accSpan, paramBase);
+
+                var denom = engine.TensorAddScalar(engine.TensorSqrt(aNew), epsT);
+                WriteRow(engine.TensorSubtract(theta, engine.TensorDivide(engine.TensorMultiplyScalar(g, lrT), denom)), paramSpan, paramBase);
             }
         }
         return true;
@@ -93,9 +96,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
@@ -128,9 +132,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;

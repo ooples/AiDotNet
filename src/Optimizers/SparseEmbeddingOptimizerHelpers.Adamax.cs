@@ -50,40 +50,40 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             return true;
         }
 
+        var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         T b1T = ops.FromDouble(b1), omB1 = ops.FromDouble(oneMinusB1);
         T b2T = ops.FromDouble(b2);
         T lrAdjT = ops.FromDouble(lrAdj);
         T epsT = ops.FromDouble(eps), wdT = ops.FromDouble(weightDecay);
         bool hasWd = weightDecay > 0.0;
+        var paramSpan = param.Data.Span;
+        var mSpan = m.Data.Span;
+        var uSpan = u.Data.Span;
 
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
-            var values = sparse.Values;
-            var indices = sparse.Indices;
+            var valuesSpan = sparse.Values.AsSpan();
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
-                for (int c = 0; c < embeddingDim; c++)
-                {
-                    T g = values[valBase + c];
-                    T theta = param[paramBase + c];
-                    if (hasWd) g = ops.Add(g, ops.Multiply(wdT, theta));
-                    T mNew = ops.Add(ops.Multiply(b1T, m[paramBase + c]), ops.Multiply(omB1, g));
-                    T uOld = u[paramBase + c];
-                    T absG = ops.Abs(g);
-                    T b2u = ops.Multiply(b2T, uOld);
-                    T uNew = ops.GreaterThan(b2u, absG) ? b2u : absG;
-                    m[paramBase + c] = mNew;
-                    u[paramBase + c] = uNew;
-                    param[paramBase + c] = ops.Subtract(theta,
-                        ops.Divide(ops.Multiply(lrAdjT, mNew), ops.Add(uNew, epsT)));
-                }
+
+                var g = ReadRow(valuesSpan, valBase, embeddingDim);
+                var theta = ReadRow<T>(paramSpan, paramBase, embeddingDim);
+                if (hasWd) g = engine.TensorAdd(g, engine.TensorMultiplyScalar(theta, wdT));
+                var mOld = ReadRow<T>(mSpan, paramBase, embeddingDim);
+                var uOld = ReadRow<T>(uSpan, paramBase, embeddingDim);
+                var mNew = engine.TensorAdd(engine.TensorMultiplyScalar(mOld, b1T), engine.TensorMultiplyScalar(g, omB1));
+                var uNew = engine.TensorMax(engine.TensorMultiplyScalar(uOld, b2T), engine.TensorAbs(g));
+                WriteRow(mNew, mSpan, paramBase);
+                WriteRow(uNew, uSpan, paramBase);
+                WriteRow(engine.TensorSubtract(theta, engine.TensorDivide(engine.TensorMultiplyScalar(mNew, lrAdjT), engine.TensorAddScalar(uNew, epsT))), paramSpan, paramBase);
             }
         }
         return true;
@@ -106,9 +106,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
@@ -144,9 +145,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;

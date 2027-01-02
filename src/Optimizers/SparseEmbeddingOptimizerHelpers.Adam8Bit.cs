@@ -90,8 +90,13 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         }
 
         // Generic-T fallback.
-        var ops = MathHelper.GetNumericOperations<T>();
-        int paramLen = param.Length;
+        var engine = AiDotNetEngine.Current;
+        var paramSpan = param.Data.Span;
+        var mQuantSpan = mQuantized.AsWritableSpan();
+        var vQuantSpan = vQuantized.AsWritableSpan();
+        var mScalesSpan = mScales.AsWritableSpan();
+        var vScalesSpan = vScales.AsWritableSpan();
+        int paramLen = paramSpan.Length;
 
         // Identify touched blocks. Use a bit-set for fast lookup; numBlocks is
         // bounded by paramLen/blockSize so this is cheap.
@@ -99,9 +104,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int rowStart = (int)row * embeddingDim;
                 int rowEnd = rowStart + embeddingDim;
@@ -121,12 +127,12 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int blockLen = blockEnd - blockStart;
             var mDeq = new double[blockLen];
             var vDeq = new double[blockLen];
-            double mScale = mScales[b];
-            double vScale = vScales[b];
+            double mScale = mScalesSpan[b];
+            double vScale = vScalesSpan[b];
             for (int i = 0; i < blockLen; i++)
             {
-                mDeq[i] = DynamicQuantizationMap.Decode(mQuantized[blockStart + i], mScale, DynamicQuantizationMap.Signed);
-                vDeq[i] = DynamicQuantizationMap.Decode(vQuantized[blockStart + i], vScale, DynamicQuantizationMap.Unsigned);
+                mDeq[i] = DynamicQuantizationMap.Decode(mQuantSpan[blockStart + i], mScale, DynamicQuantizationMap.Signed);
+                vDeq[i] = DynamicQuantizationMap.Decode(vQuantSpan[blockStart + i], vScale, DynamicQuantizationMap.Unsigned);
             }
 
             // Apply Adam at touched indices within this block. We need to walk the
@@ -134,28 +140,35 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             foreach (var sparse in sparseList)
             {
                 int numIndices = sparse.NumIndices;
+                var valuesSpan = sparse.Values.AsSpan();
+                var indicesSpan = sparse.Indices.AsSpan();
                 for (int k = 0; k < numIndices; k++)
                 {
-                    long row = sparse.Indices[k];
+                    long row = indicesSpan[k];
                     if (row < 0 || row >= vocabSize) continue;
                     int rowStart = (int)row * embeddingDim;
                     int valBase = k * embeddingDim;
-                    for (int c = 0; c < embeddingDim; c++)
+                    int cStart = Math.Max(0, blockStart - rowStart);
+                    int cEnd = Math.Min(embeddingDim, blockEnd - rowStart);
+                    int sliceLen = cEnd - cStart;
+                    if (sliceLen <= 0) continue;
+
+                    var gDoubles = engine.TensorCast<T, double>(ReadRow(valuesSpan, valBase + cStart, sliceLen)).AsSpan();
+                    var pDoubles = engine.TensorCast<T, double>(ReadRow<T>(paramSpan, rowStart + cStart, sliceLen)).ToArray();
+                    int localBase = rowStart + cStart - blockStart;
+                    for (int i = 0; i < sliceLen; i++)
                     {
-                        int flat = rowStart + c;
-                        if (flat < blockStart || flat >= blockEnd) continue;
-                        int local = flat - blockStart;
-                        double g = ops.ToDouble(sparse.Values[valBase + c]);
+                        int local = localBase + i;
+                        double g = gDoubles[i];
                         double mNew = b1 * mDeq[local] + (1.0 - b1) * g;
                         double vNew = b2 * vDeq[local] + (1.0 - b2) * g * g;
                         mDeq[local] = mNew;
                         vDeq[local] = vNew;
                         double mHat = mNew / bc1;
                         double vHat = vNew / bc2;
-                        double theta = ops.ToDouble(param[flat]);
-                        theta -= lr * mHat / (Math.Sqrt(vHat) + eps);
-                        param[flat] = ops.FromDouble(theta);
+                        pDoubles[i] -= lr * mHat / (Math.Sqrt(vHat) + eps);
                     }
+                    WriteRow(engine.TensorCast<double, T>(new Tensor<double>(pDoubles, new[] { sliceLen })), paramSpan, rowStart + cStart);
                 }
             }
 
@@ -170,14 +183,14 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             // stored as its nearest codebook entry, so small second moments keep their relative precision.
             double mScaleNew = DynamicQuantizationMap.Scale(mMax);
             double vScaleNew = DynamicQuantizationMap.Scale(vMax);
-            mScales[b] = mScaleNew;
-            vScales[b] = vScaleNew;
+            mScalesSpan[b] = mScaleNew;
+            vScalesSpan[b] = vScaleNew;
 
             // Re-quantize the whole block with new scales.
             for (int i = 0; i < blockLen; i++)
             {
-                mQuantized[blockStart + i] = DynamicQuantizationMap.Encode(mDeq[i], mScaleNew, DynamicQuantizationMap.Signed);
-                vQuantized[blockStart + i] = DynamicQuantizationMap.Encode(vDeq[i], vScaleNew, DynamicQuantizationMap.Unsigned);
+                mQuantSpan[blockStart + i] = DynamicQuantizationMap.Encode(mDeq[i], mScaleNew, DynamicQuantizationMap.Signed);
+                vQuantSpan[blockStart + i] = DynamicQuantizationMap.Encode(vDeq[i], vScaleNew, DynamicQuantizationMap.Unsigned);
             }
         }
         return true;
@@ -192,6 +205,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         double lr, double b1, double b2, double bc1, double bc2, double eps)
     {
         var paramSpan = ((Tensor<double>)(object)param).Data.Span;
+        var mQuantSpan = mQuantized.AsWritableSpan();
+        var vQuantSpan = vQuantized.AsWritableSpan();
+        var mScalesSpan = mScales.AsWritableSpan();
+        var vScalesSpan = vScales.AsWritableSpan();
         int paramLen = paramSpan.Length;
         double oneMinusB1 = 1.0 - b1;
         double oneMinusB2 = 1.0 - b2;
@@ -201,9 +218,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         {
             var sparse = (SparseEmbeddingGradient<double>)(object)sparseObj;
             int numIndices = sparse.NumIndices;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int rowStart = (int)row * embeddingDim;
                 int firstBlock = rowStart / blockSize;
@@ -220,12 +238,12 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int blockLen = blockEnd - blockStart;
             var mDeq = new double[blockLen];
             var vDeq = new double[blockLen];
-            double mScale = mScales[b];
-            double vScale = vScales[b];
+            double mScale = mScalesSpan[b];
+            double vScale = vScalesSpan[b];
             for (int i = 0; i < blockLen; i++)
             {
-                mDeq[i] = DynamicQuantizationMap.Decode(mQuantized[blockStart + i], mScale, DynamicQuantizationMap.Signed);
-                vDeq[i] = DynamicQuantizationMap.Decode(vQuantized[blockStart + i], vScale, DynamicQuantizationMap.Unsigned);
+                mDeq[i] = DynamicQuantizationMap.Decode(mQuantSpan[blockStart + i], mScale, DynamicQuantizationMap.Signed);
+                vDeq[i] = DynamicQuantizationMap.Decode(vQuantSpan[blockStart + i], vScale, DynamicQuantizationMap.Unsigned);
             }
 
             foreach (var sparseObj in sparseList)
@@ -233,9 +251,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
                 var sparse = (SparseEmbeddingGradient<double>)(object)sparseObj;
                 int numIndices = sparse.NumIndices;
                 var valuesSpan = sparse.Values.Data.Span;
+                var indicesSpan = sparse.Indices.AsSpan();
                 for (int k = 0; k < numIndices; k++)
                 {
-                    long row = sparse.Indices[k];
+                    long row = indicesSpan[k];
                     if (row < 0 || row >= vocabSize) continue;
                     int rowStart = (int)row * embeddingDim;
                     int valBase = k * embeddingDim;
@@ -266,13 +285,13 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             // stored as its nearest codebook entry, so small second moments keep their relative precision.
             double mScaleNew = DynamicQuantizationMap.Scale(mMax);
             double vScaleNew = DynamicQuantizationMap.Scale(vMax);
-            mScales[b] = mScaleNew;
-            vScales[b] = vScaleNew;
+            mScalesSpan[b] = mScaleNew;
+            vScalesSpan[b] = vScaleNew;
 
             for (int i = 0; i < blockLen; i++)
             {
-                mQuantized[blockStart + i] = DynamicQuantizationMap.Encode(mDeq[i], mScaleNew, DynamicQuantizationMap.Signed);
-                vQuantized[blockStart + i] = DynamicQuantizationMap.Encode(vDeq[i], vScaleNew, DynamicQuantizationMap.Unsigned);
+                mQuantSpan[blockStart + i] = DynamicQuantizationMap.Encode(mDeq[i], mScaleNew, DynamicQuantizationMap.Signed);
+                vQuantSpan[blockStart + i] = DynamicQuantizationMap.Encode(vDeq[i], vScaleNew, DynamicQuantizationMap.Unsigned);
             }
         }
     }
@@ -286,6 +305,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         double lr, double b1, double b2, double bc1, double bc2, double eps)
     {
         var paramSpan = ((Tensor<float>)(object)param).Data.Span;
+        var mQuantSpan = mQuantized.AsWritableSpan();
+        var vQuantSpan = vQuantized.AsWritableSpan();
+        var mScalesSpan = mScales.AsWritableSpan();
+        var vScalesSpan = vScales.AsWritableSpan();
         int paramLen = paramSpan.Length;
         double oneMinusB1 = 1.0 - b1;
         double oneMinusB2 = 1.0 - b2;
@@ -295,9 +318,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         {
             var sparse = (SparseEmbeddingGradient<float>)(object)sparseObj;
             int numIndices = sparse.NumIndices;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int rowStart = (int)row * embeddingDim;
                 int firstBlock = rowStart / blockSize;
@@ -314,12 +338,12 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int blockLen = blockEnd - blockStart;
             var mDeq = new double[blockLen];
             var vDeq = new double[blockLen];
-            double mScale = mScales[b];
-            double vScale = vScales[b];
+            double mScale = mScalesSpan[b];
+            double vScale = vScalesSpan[b];
             for (int i = 0; i < blockLen; i++)
             {
-                mDeq[i] = DynamicQuantizationMap.Decode(mQuantized[blockStart + i], mScale, DynamicQuantizationMap.Signed);
-                vDeq[i] = DynamicQuantizationMap.Decode(vQuantized[blockStart + i], vScale, DynamicQuantizationMap.Unsigned);
+                mDeq[i] = DynamicQuantizationMap.Decode(mQuantSpan[blockStart + i], mScale, DynamicQuantizationMap.Signed);
+                vDeq[i] = DynamicQuantizationMap.Decode(vQuantSpan[blockStart + i], vScale, DynamicQuantizationMap.Unsigned);
             }
 
             foreach (var sparseObj in sparseList)
@@ -327,9 +351,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
                 var sparse = (SparseEmbeddingGradient<float>)(object)sparseObj;
                 int numIndices = sparse.NumIndices;
                 var valuesSpan = sparse.Values.Data.Span;
+                var indicesSpan = sparse.Indices.AsSpan();
                 for (int k = 0; k < numIndices; k++)
                 {
-                    long row = sparse.Indices[k];
+                    long row = indicesSpan[k];
                     if (row < 0 || row >= vocabSize) continue;
                     int rowStart = (int)row * embeddingDim;
                     int valBase = k * embeddingDim;
@@ -360,13 +385,13 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             // stored as its nearest codebook entry, so small second moments keep their relative precision.
             double mScaleNew = DynamicQuantizationMap.Scale(mMax);
             double vScaleNew = DynamicQuantizationMap.Scale(vMax);
-            mScales[b] = mScaleNew;
-            vScales[b] = vScaleNew;
+            mScalesSpan[b] = mScaleNew;
+            vScalesSpan[b] = vScaleNew;
 
             for (int i = 0; i < blockLen; i++)
             {
-                mQuantized[blockStart + i] = DynamicQuantizationMap.Encode(mDeq[i], mScaleNew, DynamicQuantizationMap.Signed);
-                vQuantized[blockStart + i] = DynamicQuantizationMap.Encode(vDeq[i], vScaleNew, DynamicQuantizationMap.Unsigned);
+                mQuantSpan[blockStart + i] = DynamicQuantizationMap.Encode(mDeq[i], mScaleNew, DynamicQuantizationMap.Signed);
+                vQuantSpan[blockStart + i] = DynamicQuantizationMap.Encode(vDeq[i], vScaleNew, DynamicQuantizationMap.Unsigned);
             }
         }
     }

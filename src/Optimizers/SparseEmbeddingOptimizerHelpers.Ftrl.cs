@@ -46,35 +46,45 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         }
 
         // Generic-T fallback: the FTRL math has Pow(n, -lrPower) which doesn't
-        // map cleanly through INumericOperations, so go through double internally.
-        var ops = MathHelper.GetNumericOperations<T>();
-        T zeroT = ops.Zero;
+        // map cleanly through INumericOperations, so go through double per row via TensorCast.
+        var engine = AiDotNetEngine.Current;
+        var paramSpan = param.Data.Span;
+        var zSpan = z.Data.Span;
+        var nSpan = n.Data.Span;
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
-            var values = sparse.Values;
-            var indices = sparse.Indices;
+            var valuesSpan = sparse.Values.AsSpan();
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
+
+                var gArr = engine.TensorCast<T, double>(ReadRow(valuesSpan, valBase, embeddingDim)).AsSpan();
+                var nArr = engine.TensorCast<T, double>(ReadRow<T>(nSpan, paramBase, embeddingDim)).ToArray();
+                var zArr = engine.TensorCast<T, double>(ReadRow<T>(zSpan, paramBase, embeddingDim)).ToArray();
+                var pArr = engine.TensorCast<T, double>(ReadRow<T>(paramSpan, paramBase, embeddingDim)).ToArray();
                 for (int c = 0; c < embeddingDim; c++)
                 {
-                    double g = ops.ToDouble(values[valBase + c]);
-                    double nOld = ops.ToDouble(n[paramBase + c]);
+                    double g = gArr[c];
+                    double nOld = nArr[c];
                     double nNew = nOld + g * g;
                     double sigma = (Math.Pow(nNew, -lrPower) - Math.Pow(nOld, -lrPower)) / lr;
                     if (double.IsNaN(sigma) || double.IsInfinity(sigma)) sigma = 0.0;
-                    double zNew = ops.ToDouble(z[paramBase + c]) + g - sigma * ops.ToDouble(param[paramBase + c]);
-                    n[paramBase + c] = ops.FromDouble(nNew);
-                    z[paramBase + c] = ops.FromDouble(zNew);
-                    if (Math.Abs(zNew) <= l1Reg) { param[paramBase + c] = zeroT; continue; }
+                    double zNew = zArr[c] + g - sigma * pArr[c];
+                    nArr[c] = nNew;
+                    zArr[c] = zNew;
+                    if (Math.Abs(zNew) <= l1Reg) { pArr[c] = 0.0; continue; }
                     double pre = (Math.Pow(nNew, -lrPower) + beta) / lr + l2Reg;
-                    param[paramBase + c] = ops.FromDouble((Math.Sign(zNew) * l1Reg - zNew) / pre);
+                    pArr[c] = (Math.Sign(zNew) * l1Reg - zNew) / pre;
                 }
+                WriteRow(engine.TensorCast<double, T>(new Tensor<double>(nArr, new[] { embeddingDim })), nSpan, paramBase);
+                WriteRow(engine.TensorCast<double, T>(new Tensor<double>(zArr, new[] { embeddingDim })), zSpan, paramBase);
+                WriteRow(engine.TensorCast<double, T>(new Tensor<double>(pArr, new[] { embeddingDim })), paramSpan, paramBase);
             }
         }
         return true;
@@ -96,9 +106,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
@@ -136,9 +147,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;

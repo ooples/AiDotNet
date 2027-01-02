@@ -41,34 +41,33 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             return true;
         }
 
+        var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         T lrT = ops.FromDouble(lr);
         T threshT = ops.FromDouble(threshold);
-        T negThreshT = ops.Negate(threshT);
         T zero = ops.Zero;
+        var paramSpan = param.Data.Span;
 
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
-            var values = sparse.Values;
-            var indices = sparse.Indices;
+            var valuesSpan = sparse.Values.AsSpan();
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
-                for (int c = 0; c < embeddingDim; c++)
-                {
-                    T g = values[valBase + c];
-                    T pAfter = ops.Subtract(param[paramBase + c], ops.Multiply(lrT, g));
-                    T result;
-                    if (ops.GreaterThan(pAfter, threshT)) result = ops.Subtract(pAfter, threshT);
-                    else if (ops.LessThan(pAfter, negThreshT)) result = ops.Add(pAfter, threshT);
-                    else result = zero;
-                    param[paramBase + c] = result;
-                }
+
+                var g = ReadRow(valuesSpan, valBase, embeddingDim);
+                var theta = ReadRow<T>(paramSpan, paramBase, embeddingDim);
+                var pAfter = engine.TensorSubtract(theta, engine.TensorMultiplyScalar(g, lrT));
+                var shrunk = engine.TensorMultiply(
+                    engine.TensorSign(pAfter),
+                    engine.TensorMax(engine.TensorSubtractScalar(engine.TensorAbs(pAfter), threshT), zero));
+                WriteRow(shrunk, paramSpan, paramBase);
             }
         }
         return true;
@@ -88,9 +87,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
@@ -120,9 +120,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;

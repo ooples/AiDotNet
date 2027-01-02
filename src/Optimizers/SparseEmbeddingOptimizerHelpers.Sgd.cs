@@ -91,42 +91,45 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         }
 
         // Generic-T fallback.
+        var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         T lrT = ops.FromDouble(lr);
         T momT = ops.FromDouble(momentum);
         T wdT = ops.FromDouble(weightDecay);
         bool hasWd = weightDecay > 0.0;
+        var paramSpan = param.Data.Span;
+        var velSpan = hasMomentum
+            ? (velocity ?? throw new InvalidOperationException("velocity is null where it is required.")).Data.Span
+            : default;
 
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
-            var values = sparse.Values;
-            var indices = sparse.Indices;
+            var valuesSpan = sparse.Values.AsSpan();
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
-                for (int c = 0; c < embeddingDim; c++)
+
+                var g = ReadRow(valuesSpan, valBase, embeddingDim);
+                var theta = ReadRow<T>(paramSpan, paramBase, embeddingDim);
+                if (hasWd) g = engine.TensorAdd(g, engine.TensorMultiplyScalar(theta, wdT));
+                if (hasMomentum)
                 {
-                    T g = values[valBase + c];
-                    T theta = param[paramBase + c];
-                    if (hasWd) g = ops.Add(g, ops.Multiply(wdT, theta));
-                    if (hasMomentum)
-                    {
-                        // v ← momentum · v + g; θ ← θ − lr · v.
-                        T vOld = (velocity ?? throw new InvalidOperationException("velocity is null where it is required."))[paramBase + c];
-                        T vNew = ops.Add(ops.Multiply(momT, vOld), g);
-                        velocity[paramBase + c] = vNew;
-                        param[paramBase + c] = ops.Subtract(theta, ops.Multiply(lrT, vNew));
-                    }
-                    else
-                    {
-                        // Plain SGD: θ ← θ − lr · g.
-                        param[paramBase + c] = ops.Subtract(theta, ops.Multiply(lrT, g));
-                    }
+                    // v ← momentum · v + g; θ ← θ − lr · v.
+                    var vOld = ReadRow<T>(velSpan, paramBase, embeddingDim);
+                    var vNew = engine.TensorAdd(engine.TensorMultiplyScalar(vOld, momT), g);
+                    WriteRow(vNew, velSpan, paramBase);
+                    WriteRow(engine.TensorSubtract(theta, engine.TensorMultiplyScalar(vNew, lrT)), paramSpan, paramBase);
+                }
+                else
+                {
+                    // Plain SGD: θ ← θ − lr · g.
+                    WriteRow(engine.TensorSubtract(theta, engine.TensorMultiplyScalar(g, lrT)), paramSpan, paramBase);
                 }
             }
         }
@@ -153,9 +156,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
@@ -198,9 +202,10 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;

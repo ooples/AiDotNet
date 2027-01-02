@@ -339,8 +339,9 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             return true;
         }
 
-        // Generic-T fallback. Same per-row scatter, just through NumOps so
+        // Generic-T fallback. Same per-row scatter via IEngine so
         // half / bfloat16 / decimal cores still get the sparse savings.
+        var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         T lrT = ops.FromDouble(lr);
         T b1T = ops.FromDouble(b1);
@@ -350,50 +351,53 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         T bc1T = ops.FromDouble(bc1);
         T bc2T = ops.FromDouble(bc2);
         T epsT = ops.FromDouble(eps);
-        T wdT = ops.FromDouble(weightDecay);
-        T oneT = ops.One;
         bool hasWd = weightDecay > 0.0;
+        T wdDecayFactorT = hasWd ? ops.Subtract(ops.One, ops.Multiply(lrT, ops.FromDouble(weightDecay))) : ops.One;
+        var paramSpan = param.Data.Span;
+        var mSpan = m.Data.Span;
+        var vSpan = v.Data.Span;
 
         foreach (var sparse in sparseList)
         {
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
-            var values = sparse.Values;        // [numIndices, embeddingDim]
-            var indices = sparse.Indices;      // [numIndices], dtype long
+            var valuesSpan = sparse.Values.AsSpan();
+            var indicesSpan = sparse.Indices.AsSpan();
             for (int k = 0; k < numIndices; k++)
             {
-                long row = indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
-                for (int c = 0; c < embeddingDim; c++)
+
+                var g = ReadRow(valuesSpan, valBase, embeddingDim);
+                var mCur = ReadRow<T>(mSpan, paramBase, embeddingDim);
+                var vCur = ReadRow<T>(vSpan, paramBase, embeddingDim);
+                var mNew = engine.TensorAdd(engine.TensorMultiplyScalar(mCur, b1T), engine.TensorMultiplyScalar(g, oneMinusB1T));
+                var vNew = engine.TensorAdd(engine.TensorMultiplyScalar(vCur, b2T), engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusB2T));
+                WriteRow(mNew, mSpan, paramBase);
+                WriteRow(vNew, vSpan, paramBase);
+
+                var mHat = engine.TensorDivideScalar(mNew, bc1T);
+                var vHat = engine.TensorDivideScalar(vNew, bc2T);
+                var denom = engine.TensorAddScalar(engine.TensorSqrt(vHat), epsT);
+                var step = engine.TensorMultiplyScalar(engine.TensorDivide(mHat, denom), lrT);
+                var theta = ReadRow<T>(paramSpan, paramBase, embeddingDim);
+                if (hasWd)
                 {
-                    T g = values[valBase + c];
-                    T mCur = m[paramBase + c];
-                    T vCur = v[paramBase + c];
-                    // m = β1·m + (1−β1)·g
-                    T mNew = ops.Add(ops.Multiply(b1T, mCur), ops.Multiply(oneMinusB1T, g));
-                    // v = β2·v + (1−β2)·g²
-                    T gSq = ops.Multiply(g, g);
-                    T vNew = ops.Add(ops.Multiply(b2T, vCur), ops.Multiply(oneMinusB2T, gSq));
-                    m[paramBase + c] = mNew;
-                    v[paramBase + c] = vNew;
-                    T mHat = ops.Divide(mNew, bc1T);
-                    T vHat = ops.Divide(vNew, bc2T);
-                    T denom = ops.Add(ops.Sqrt(vHat), epsT);
-                    T step = ops.Multiply(lrT, ops.Divide(mHat, denom));
-                    T theta = param[paramBase + c];
-                    if (hasWd)
-                    {
-                        // AdamW: decoupled weight decay θ ← θ(1 − lr·wd) − step
-                        theta = ops.Multiply(theta, ops.Subtract(oneT, ops.Multiply(lrT, wdT)));
-                    }
-                    param[paramBase + c] = ops.Subtract(theta, step);
+                    theta = engine.TensorMultiplyScalar(theta, wdDecayFactorT);
                 }
+                WriteRow(engine.TensorSubtract(theta, step), paramSpan, paramBase);
             }
         }
         return true;
     }
+
+    private static Tensor<T> ReadRow<T>(ReadOnlySpan<T> span, int offset, int length)
+        => Vector<T>.FromSpan(span.Slice(offset, length)).AsTensor();
+
+    private static void WriteRow<T>(Tensor<T> row, Span<T> dest, int offset)
+        => row.AsSpan().CopyTo(dest.Slice(offset, row.Length));
 
     private static void ApplyAdamSparseDouble<T>(
         Tensor<T> param,
@@ -421,10 +425,11 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             int vocabSize = paramSpan.Length / embeddingDim;
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
@@ -470,10 +475,11 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int numIndices = sparse.NumIndices;
             if (numIndices == 0) continue;
             var valuesSpan = sparse.Values.Data.Span;
+            var indicesSpan = sparse.Indices.AsSpan();
             int vocabSize = paramSpan.Length / embeddingDim;
             for (int k = 0; k < numIndices; k++)
             {
-                long row = sparse.Indices[k];
+                long row = indicesSpan[k];
                 if (row < 0 || row >= vocabSize) continue;
                 int paramBase = (int)row * embeddingDim;
                 int valBase = k * embeddingDim;
