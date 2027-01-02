@@ -133,15 +133,18 @@ public class RotatedDigitsMetaDataset<T, TInput, TOutput> : MetaDatasetBase<T, T
         // Add per-example angle jitter (simulating within-class variation)
         double angle = baseAngle + NormalSample() * 0.2;
 
+        var values = new double[_featureDim];
         for (int d = 0; d < _featureDim; d++)
         {
             int harmonic = d / 2 + 1;
             double value = d % 2 == 0
                 ? Math.Cos(harmonic * angle)
                 : Math.Sin(harmonic * angle);
-            value += NormalSample() * _noiseStdDev;
-            matrix[row, d] = NumOps.FromDouble(value);
+            values[d] = value + NormalSample() * _noiseStdDev;
         }
+
+        new Tensor<double>(values, new[] { _featureDim }).Cast<T>().AsSpan()
+            .CopyTo(matrix.AsWritableSpan().Slice(row * _featureDim, _featureDim));
     }
 
     private double NormalSample()

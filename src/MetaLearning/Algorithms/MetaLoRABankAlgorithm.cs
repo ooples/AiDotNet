@@ -144,7 +144,11 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
+        if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
+
+        var queryLosses = new List<T>(taskBatch.Tasks.Length);
+        var loadBalanceLosses = new List<T>(taskBatch.Tasks.Length);
         var metaGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
         var moduleUsageCounts = new int[_bankSize];
@@ -182,8 +186,8 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
 
             // Add load balancing regularization
             T loadBalanceLoss = ComputeLoadBalanceLoss(moduleUsageCounts, taskBatch.Tasks.Length);
-            var totalLoss = NumOps.Add(queryLoss, NumOps.Multiply(loadBalanceWeight, loadBalanceLoss));
-            losses.Add(totalLoss);
+            queryLosses.Add(queryLoss);
+            loadBalanceLosses.Add(loadBalanceLoss);
 
             // First-order meta-gradients at the adapted weights: d/dtheta = g and, since the delta is
             // sum_k w_k * mean_r B[idx_k, r], d/dB[idx_k, r] = (w_k / rank) * g for the selected modules.
@@ -208,7 +212,7 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             _gatingParams = updated[2];
         }
 
-        return ComputeMean(losses);
+        return NumOps.Add(ComputeMean(queryLosses), NumOps.Multiply(loadBalanceWeight, ComputeMean(loadBalanceLosses)));
     }
 
     /// <inheritdoc/>

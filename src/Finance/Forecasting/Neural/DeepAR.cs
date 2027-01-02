@@ -390,6 +390,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     private (double[,] Rows, int[]? Items) Series(Tensor<T> x)
     {
         int batch = x.Shape[0], length = x.Shape[1], series = x.Shape[2];
+        var flat = Array.ConvertAll(x.ToArray(), NumOps.ToDouble);
         var rows = new double[batch * series, length + 1];
         var items = series > 1 ? new int[batch * series] : null;
         for (int b = 0; b < batch; b++)
@@ -397,18 +398,19 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
             {
                 int r = b * series + s;
                 if (items is not null) items[r] = s;
-                for (int t = 0; t < length; t++) rows[r, t + 1] = NumOps.ToDouble(x[b, t, s]);
+                for (int t = 0; t < length; t++) rows[r, t + 1] = flat[(b * length + t) * series + s];
             }
         return (rows, items);
     }
 
     private Tensor<T> Unrows(Func<int, int, double> value, int batch, int horizon, int series)
     {
-        var y = new Tensor<T>(new[] { batch, horizon, series });
+        var flat = new double[batch * horizon * series];
         for (int b = 0; b < batch; b++)
             for (int h = 0; h < horizon; h++)
-                for (int s = 0; s < series; s++) y[b, h, s] = NumOps.FromDouble(value(b * series + s, h));
-        return y;
+                for (int s = 0; s < series; s++)
+                    flat[(b * horizon + h) * series + s] = value(b * series + s, h);
+        return new Tensor<T>(new[] { batch, horizon, series }, new Vector<T>(Array.ConvertAll(flat, NumOps.FromDouble)));
     }
 
     private static Random InferenceRandom() => DeepARNetwork<T>.ForecastRandom();
@@ -450,13 +452,14 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         }
         if (quantiles is null || quantiles.Length == 0)
             return Unrows((row, h) => Q(row, h, 0.5), batch, horizon, series);
-        var result = new Tensor<T>(new[] { batch, horizon, series * quantiles.Length });
+        int qCount = quantiles.Length;
+        var flat = new double[batch * horizon * series * qCount];
         for (int b = 0; b < batch; b++)
             for (int h = 0; h < horizon; h++)
                 for (int s = 0; s < series; s++)
-                    for (int k = 0; k < quantiles.Length; k++)
-                        result[b, h, s * quantiles.Length + k] = NumOps.FromDouble(Q(b * series + s, h, quantiles[k]));
-        return result;
+                    for (int k = 0; k < qCount; k++)
+                        flat[(b * horizon + h) * (series * qCount) + s * qCount + k] = Q(b * series + s, h, quantiles[k]);
+        return new Tensor<T>(new[] { batch, horizon, series * qCount }, new Vector<T>(Array.ConvertAll(flat, NumOps.FromDouble)));
     }
 
     /// <inheritdoc />
@@ -538,19 +541,12 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     {
         if (predictions is null) throw new ArgumentNullException(nameof(predictions));
         if (actuals is null) throw new ArgumentNullException(nameof(actuals));
-        double mae = 0, mse = 0;
-        int count = Math.Min(predictions.Length, actuals.Length);
-        for (int i = 0; i < count; i++)
-        {
-            double d = NumOps.ToDouble(predictions.Data.Span[i]) - NumOps.ToDouble(actuals.Data.Span[i]);
-            mae += Math.Abs(d);
-            mse += d * d;
-        }
+        var (mse, mae, _) = MeanSquaredAndAbsoluteError(predictions, actuals);
         return new Dictionary<string, T>
         {
-            ["MAE"] = NumOps.FromDouble(mae / Math.Max(count, 1)),
-            ["MSE"] = NumOps.FromDouble(mse / Math.Max(count, 1)),
-            ["RMSE"] = NumOps.FromDouble(Math.Sqrt(mse / Math.Max(count, 1))),
+            ["MAE"] = mae,
+            ["MSE"] = mse,
+            ["RMSE"] = NumOps.Sqrt(mse),
         };
     }
 
@@ -566,11 +562,12 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         for (int r = 0; r < values.GetLength(0); r++)
             for (int t = 0; t < length; t++) values[r, t] = rows[r, t + 1];
         var scale = Network.Scale(values);
-        var y = new Tensor<T>(new[] { batch, length, series });
+        var flat = new double[batch * length * series];
         for (int b = 0; b < batch; b++)
             for (int t = 0; t < length; t++)
-                for (int s = 0; s < series; s++) y[b, t, s] = NumOps.FromDouble(values[b * series + s, t] / scale[b * series + s]);
-        return y;
+                for (int s = 0; s < series; s++)
+                    flat[(b * length + t) * series + s] = values[b * series + s, t] / scale[b * series + s];
+        return new Tensor<T>(new[] { batch, length, series }, new Vector<T>(Array.ConvertAll(flat, NumOps.FromDouble)));
     }
 
     /// <inheritdoc/>
@@ -597,7 +594,12 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
             input.ToArray().Select(v => Convert.ToSingle(v)).ToArray(), input._shape.ToArray());
         using var results = OnnxSession.Run(new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) });
         var output = results.First().AsTensor<float>();
-        return new Tensor<T>(output.ToArray().Select(v => NumOps.FromDouble(v)).ToArray(), output.Dimensions.ToArray());
+        var outputShape = output.Dimensions.ToArray();
+        var result = new Tensor<T>(outputShape);
+        var srcSpan = output.ToDenseTensor().Buffer.Span;
+        int copyLen = Math.Min(srcSpan.Length, result.Length);
+        NumOps.FromFloatSpan(srcSpan.Slice(0, copyLen), result.Data.Span.Slice(0, copyLen));
+        return result;
     }
 
     /// <inheritdoc/>

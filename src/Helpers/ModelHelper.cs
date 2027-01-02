@@ -376,19 +376,20 @@ public static class ModelHelper<T, TInput, TOutput>
         int[] activeFeatures,
         int totalFeatures)
     {
-        // Create a vector with the total number of features
-        Vector<T> coefficients = new Vector<T>(totalFeatures);
         // Initialize all features with very small values (effectively disabling them)
+        var raw = new double[totalFeatures];
         for (int i = 0; i < totalFeatures; i++)
         {
-            coefficients[i] = _numOps.FromDouble(_random.NextDouble() * 0.0001); // Near-zero initialization
+            raw[i] = _random.NextDouble() * 0.0001; // Near-zero initialization
         }
         // Set meaningful values for active features
         foreach (int index in activeFeatures)
         {
             // Initialize active features with substantial random values
-            coefficients[index] = _numOps.FromDouble((_random.NextDouble() * 2 - 1) * 0.5); // Values between -0.5 and 0.5
+            raw[index] = (_random.NextDouble() * 2 - 1) * 0.5; // Values between -0.5 and 0.5
         }
+
+        Vector<T> coefficients = new Tensor<double>(raw, new[] { totalFeatures }).Cast<T>().ToVector();
 
         // Create the vector model
         return (IFullModel<T, TInput, TOutput>)(object)new VectorModel<T>(coefficients);

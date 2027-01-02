@@ -211,7 +211,7 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
         }
     }
 
-    private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+    private string GetStateKey(Vector<T> state) => RLTensorOps.StateToKey(state, "F4");
     /// <summary>Priority |r + gamma * max Q(s') - Q(s,a)| of one predecessor entry.</summary>
     private double PredecessorPriority(string predState, int predAction, string predNextState, T predReward, bool predDone)
     {

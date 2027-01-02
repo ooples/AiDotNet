@@ -39,20 +39,21 @@ public partial class DecisionTransformerAgent<T>
 
     private void RecomputeStateStatistics()
     {
-        _stateMean = new Vector<T>(_options.StateSize);
-        _stateStd = new Vector<T>(_options.StateSize);
-        for (int j = 0; j < _options.StateSize; j++)
+        if (_trajectoryBuffer.Count == 0)
         {
-            if (_trajectoryBuffer.Count == 0) { _stateStd[j] = NumOps.One; continue; }
-            double mean = _trajectoryBuffer.Average(step => NumOps.ToDouble(step.state[j]));
-            double variance = _trajectoryBuffer.Average(step =>
-            {
-                double gap = NumOps.ToDouble(step.state[j]) - mean;
-                return gap * gap;
-            });
-            _stateMean[j] = NumOps.FromDouble(mean);
-            _stateStd[j] = NumOps.FromDouble(Math.Sqrt(variance) + 1e-6);
+            _stateMean = new Vector<T>(_options.StateSize);
+            var ones = new T[_options.StateSize];
+            ArrayPolyfill.Fill(ones, NumOps.One);
+            _stateStd = new Vector<T>(ones);
+            return;
         }
+
+        var states = RLTensorOps.StackRows(_trajectoryBuffer.Select(step => step.state).ToList());
+        var meanTensor = Engine.ReduceMean(states, new[] { 0 }, keepDims: false);
+        var centered = Engine.TensorSubtract(states, meanTensor.Reshape(new[] { 1, _options.StateSize }));
+        var varTensor = Engine.ReduceMean(Engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: false);
+        _stateMean = meanTensor.ToVector();
+        _stateStd = Engine.TensorAddScalar(Engine.TensorSqrt(varTensor), NumOps.FromDouble(1e-6)).ToVector();
     }
 
     private void TrimCompletedTrajectories()
@@ -90,11 +91,11 @@ public partial class DecisionTransformerAgent<T>
         for (int i = 0; i < length; i++) Pack(input, 0, i, returnsToGo[i], states[i], actions[i], firstTimestep + i);
         _transformerNetwork.SetTrainingMode(false);
         var output = _transformerNetwork.Predict(input);
+        var outputSpan = output.AsSpan();
         var result = new Vector<T>[length];
         for (int i = 0; i < length; i++)
         {
-            result[i] = new Vector<T>(_options.ActionSize);
-            for (int j = 0; j < _options.ActionSize; j++) result[i][j] = output[i * _options.ActionSize + j];
+            result[i] = new Vector<T>(outputSpan.Slice(i * _options.ActionSize, _options.ActionSize).ToArray());
         }
         return result;
     }

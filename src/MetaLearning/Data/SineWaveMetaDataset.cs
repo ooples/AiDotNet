@@ -109,11 +109,12 @@ public class SineWaveMetaDataset<T, TInput, TOutput> : MetaDatasetBase<T, TInput
 
             // Generate random x values for this wave (uniform in [xMin, xMax]), drawn in the
             // dataset's seeded stream order.
-            using var xValues = new Tensor<T>(new[] { totalPerWay });
+            var rawX = new double[totalPerWay];
             for (int i = 0; i < totalPerWay; i++)
             {
-                xValues[i] = NumOps.FromDouble(_xMin + Rng.NextDouble() * (_xMax - _xMin));
+                rawX[i] = _xMin + Rng.NextDouble() * (_xMax - _xMin);
             }
+            using var xValues = new Tensor<double>(rawX, new[] { totalPerWay }).Cast<T>();
 
             // y = A sin(x + phase) for the whole wave at once.
             using var yValues = engine.TensorMultiplyScalar(

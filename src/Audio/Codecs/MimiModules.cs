@@ -199,26 +199,31 @@ internal sealed class MimiTransformer<T>
     public Tensor<T> Forward(Tensor<T> x)
     {
         int l = x.Shape[2], hd = _c.Dimension / _c.Heads, half = hd / 2;
-        var cos = new Tensor<T>(new[] { 1, l, hd });
-        var sin = new Tensor<T>(new[] { 1, l, hd });
+        var cosValues = new double[l * hd];
+        var sinValues = new double[l * hd];
         for (int k = 0; k < half; k++)
         {
             double frequency = Math.Exp(k * (-Math.Log(_c.MaxPeriod) * 2 / hd));
             for (int j = 0; j < l; j++)
             {
                 double angle = j * frequency;
-                cos[0, j, 2 * k] = cos[0, j, 2 * k + 1] = NumOps.FromDouble(Math.Cos(angle));
-                sin[0, j, 2 * k] = sin[0, j, 2 * k + 1] = NumOps.FromDouble(Math.Sin(angle));
+                double cVal = Math.Cos(angle);
+                double sVal = Math.Sin(angle);
+                int idx = j * hd + 2 * k;
+                cosValues[idx] = cosValues[idx + 1] = cVal;
+                sinValues[idx] = sinValues[idx + 1] = sVal;
             }
         }
-        var bias = new Tensor<T>(new[] { 1, l, l });
-        var blocked = NumOps.FromDouble(double.NegativeInfinity);
+        var cos = new Tensor<T>(ConversionsHelper.FromDoubles<T>(cosValues), new[] { 1, l, hd });
+        var sin = new Tensor<T>(ConversionsHelper.FromDoubles<T>(sinValues), new[] { 1, l, hd });
+        var biasValues = new double[l * l];
         for (int q = 0; q < l; q++)
             for (int k = 0; k < l; k++)
             {
                 int delta = q - k;
-                if (delta < 0 || delta >= _c.Context) bias[0, q, k] = blocked;
+                if (delta < 0 || delta >= _c.Context) biasValues[q * l + k] = double.NegativeInfinity;
             }
+        var bias = new Tensor<T>(ConversionsHelper.FromDoubles<T>(biasValues), new[] { 1, l, l });
         var h = _engine.TensorPermute(_engine.Reshape(x, new[] { x.Shape[1], l }), new[] { 1, 0 });
         foreach (var layer in Layers) h = layer.Forward(h, cos, sin, bias);
         return _engine.Reshape(_engine.TensorPermute(h, new[] { 1, 0 }), new[] { 1, _c.Dimension, l });
@@ -279,11 +284,13 @@ internal sealed class MimiCodebook<T>
     // embedding = embedding_sum / max(cluster_usage, ε).
     private void Refresh()
     {
+        var values = new double[_size * _dim];
         for (int i = 0; i < _size; i++)
         {
             double count = Math.Max(Usage[i], _epsilon);
-            for (int d = 0; d < _dim; d++) Entries[i, d] = NumOps.FromDouble(Sum[i * _dim + d] / count);
+            for (int d = 0; d < _dim; d++) values[i * _dim + d] = Sum[i * _dim + d] / count;
         }
+        ConversionsHelper.FromDoubles<T>(values, Entries.AsWritableSpan());
         _engine.InvalidatePersistentTensor(Entries);
     }
 
@@ -319,11 +326,12 @@ internal sealed class MimiCodebook<T>
     public int[] Train(Tensor<T> x, bool initialize, Random random, double decay = 0.99, double thresholdUsageRatio = 0.1, double replacedUsageRatio = 1.0)
     {
         int n = x.Shape[0];
+        double[] xDoubles = ConversionsHelper.ToDoubles<T>(x.ToArray());
         var rows = new double[n][];
         for (int t = 0; t < n; t++)
         {
             rows[t] = new double[_dim];
-            for (int d = 0; d < _dim; d++) rows[t][d] = NumOps.ToDouble(x[t, d]);
+            Array.Copy(xDoubles, t * _dim, rows[t], 0, _dim);
         }
         if (initialize && !Initialized)
         {
@@ -394,55 +402,24 @@ internal sealed class MimiCodebook<T>
     /// <summary>The nearest entry's index for each row of <paramref name="x"/> <c>[frames, dim]</c>.</summary>
     public int[] Encode(Tensor<T> x)
     {
-        int frames = x.Shape[0];
-        var codes = new int[frames];
-        var entryNorms = new double[_size];
-        for (int i = 0; i < _size; i++)
-        {
-            double s = 0;
-            for (int d = 0; d < _dim; d++)
-            {
-                double e = NumOps.ToDouble(Entries[i, d]);
-                s += e * e;
-            }
-            entryNorms[i] = s;
-        }
+        using var _ = new NoGradScope<T>();
+        var entryNorms = _engine.ReduceSum(_engine.TensorMultiply(Entries, Entries), new[] { 1 }, keepDims: false);
         var dots = _engine.TensorMatMul(x, _engine.TensorPermute(Entries, new[] { 1, 0 }));
-        for (int t = 0; t < frames; t++)
-        {
-            double xs = 0;
-            for (int d = 0; d < _dim; d++)
-            {
-                double v = NumOps.ToDouble(x[t, d]);
-                xs += v * v;
-            }
-            double best = double.PositiveInfinity;
-            int arg = 0;
-            for (int i = 0; i < _size; i++)
-            {
-                double distance = xs - 2 * NumOps.ToDouble(dots[t, i]) + entryNorms[i];
-                if (distance < best)
-                {
-                    best = distance;
-                    arg = i;
-                }
-            }
-            codes[t] = arg;
-        }
-        return codes;
+        var score = _engine.TensorSubtract(
+            _engine.TensorMultiplyScalar(dots, NumOps.FromDouble(2.0)),
+            _engine.TensorBroadcastTo(_engine.Reshape(entryNorms, new[] { 1, _size }), dots._shape));
+        return _engine.TensorArgMax(score, axis: 1).ToArray();
     }
 
     /// <summary>The entries of <paramref name="codes"/> as <c>[frames, dim]</c>.</summary>
     public Tensor<T> Decode(int[] codes)
     {
-        var result = new Tensor<T>(new[] { codes.Length, _dim });
         for (int t = 0; t < codes.Length; t++)
         {
             int code = codes[t];
             if (code < 0 || code >= _size) throw new ArgumentOutOfRangeException(nameof(codes), code, $"Codes lie in [0, {_size}).");
-            for (int d = 0; d < _dim; d++) result[t, d] = Entries[code, d];
         }
-        return result;
+        return _engine.TensorGather(Entries, new Tensor<int>(codes, new[] { codes.Length }), axis: 0);
     }
 }
 
@@ -613,8 +590,7 @@ internal sealed class Mimi<T>
             throw new ArgumentOutOfRangeException(nameof(codebooks), count, $"Mimi uses between {Configuration.SemanticCodebooks} and {Configuration.Codebooks} codebooks.");
         using var _ = new NoGradScope<T>();
         foreach (var layer in _layers) layer.SetTrainingMode(false);
-        var input = new Tensor<T>(new[] { 1, 1, audio.Length });
-        for (int i = 0; i < audio.Length; i++) input[0, 0, i] = NumOps.FromDouble(audio[i]);
+        var input = new Tensor<T>(ConversionsHelper.FromDoubles<T>(audio), new[] { 1, 1, audio.Length });
         var latent = Latent(input);
         var semantic = _semantic.Encode(latent, Configuration.SemanticCodebooks);
         var acoustic = count > Configuration.SemanticCodebooks ? _acoustic.Encode(latent, count - Configuration.SemanticCodebooks) : Array.Empty<int[]>();
@@ -649,9 +625,7 @@ internal sealed class Mimi<T>
         using var _ = new NoGradScope<T>();
         foreach (var layer in _layers) layer.SetTrainingMode(false);
         var audio = _decoder.Forward(_decoderTransformer.Forward(Upsample(QuantizedLatent(codes))));
-        var result = new double[audio.Shape[2]];
-        for (int i = 0; i < result.Length; i++) result[i] = NumOps.ToDouble(audio[0, 0, i]);
-        return result;
+        return ConversionsHelper.ToDoubles<T>(audio.ToArray());
     }
 
     /// <summary>

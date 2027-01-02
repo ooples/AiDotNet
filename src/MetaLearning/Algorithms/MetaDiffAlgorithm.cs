@@ -154,7 +154,8 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
 
-        var losses = new List<T>();
+        var queryLosses = new List<T>(taskBatch.Tasks.Length);
+        var noiseLosses = new List<T>(taskBatch.Tasks.Length);
         var metaGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
 
@@ -187,8 +188,8 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             ParamModel.SetParameters(adaptedParams);
 
             var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            var totalLoss = NumOps.Add(queryLoss, noiseLoss);
-            losses.Add(totalLoss);
+            queryLosses.Add(queryLoss);
+            noiseLosses.Add(noiseLoss);
 
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
@@ -205,7 +206,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _denoiserParams, _algoOptions.OuterLearningRate, ComputeDiffusionLoss);
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _taskEncoderParams, _algoOptions.OuterLearningRate, ComputeDiffusionLoss);
 
-        return ComputeMean(losses);
+        return NumOps.Add(ComputeMean(queryLosses), ComputeMean(noiseLosses));
     }
 
     /// <inheritdoc/>
@@ -438,7 +439,9 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
     private void InitGaussian(Vector<T> v, double stdDev)
     {
-        for (int i = 0; i < v.Length; i++)
-            v[i] = NumOps.FromDouble(SampleNormal() * stdDev);
+        if (v.Length == 0) return;
+        var noise = new Tensor<T>(new[] { v.Length });
+        Engine.TensorNormalInPlace(noise, 0.0, stdDev, RandomGenerator.Next());
+        noise.AsSpan().CopyTo(v.AsWritableSpan());
     }
 }

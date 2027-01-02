@@ -167,7 +167,11 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
+        if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
+
+        var queryLosses = new List<T>(taskBatch.Tasks.Length);
+        var noiseLosses = new List<T>(taskBatch.Tasks.Length);
         var metaGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
 
@@ -200,7 +204,8 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             ParamModel.SetParameters(adaptedParams);
 
             var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-            losses.Add(NumOps.Add(queryLoss, noiseLoss));
+            queryLosses.Add(queryLoss);
+            noiseLosses.Add(noiseLoss);
 
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
@@ -224,7 +229,7 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             Engine.Multiply(_denoiserParams.GetSubVector(0, _denoiserEma.Length), NumOps.FromDouble(1.0 - decay)));
         ema.CopyTo(_denoiserEma.AsWritableSpan());
 
-        return ComputeMean(losses);
+        return NumOps.Add(ComputeMean(queryLosses), ComputeMean(noiseLosses));
     }
 
     /// <inheritdoc/>
@@ -425,7 +430,9 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
     private void InitGaussian(Vector<T> v, double stdDev)
     {
-        for (int i = 0; i < v.Length; i++)
-            v[i] = NumOps.FromDouble(SampleNormal() * stdDev);
+        if (v.Length == 0) return;
+        var noise = new Tensor<T>(new[] { v.Length });
+        Engine.TensorNormalInPlace(noise, 0.0, stdDev, RandomGenerator.Next());
+        noise.AsSpan().CopyTo(v.AsWritableSpan());
     }
 }

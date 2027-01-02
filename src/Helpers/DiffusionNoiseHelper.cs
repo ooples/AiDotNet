@@ -70,19 +70,22 @@ public static class DiffusionNoiseHelper<T>
         if (rng == null)
             throw new ArgumentNullException(nameof(rng));
 
-        var tensor = new Tensor<T>(shape);
-        var span = tensor.AsWritableSpan();
+        int totalLength = 1;
+        for (int d = 0; d < shape.Length; d++)
+            totalLength = checked(totalLength * shape[d]);
+
+        var raw = new double[totalLength];
 
         // Box-Muller transform for normal distribution
-        for (int i = 0; i < span.Length; i += 2)
+        for (int i = 0; i < raw.Length; i += 2)
         {
             var (z0, z1) = BoxMullerTransform(rng);
-            span[i] = NumOps.FromDouble(z0);
-            if (i + 1 < span.Length)
-                span[i + 1] = NumOps.FromDouble(z1);
+            raw[i] = z0;
+            if (i + 1 < raw.Length)
+                raw[i + 1] = z1;
         }
 
-        return tensor;
+        return new Tensor<double>(raw, shape).Cast<T>();
     }
 
     /// <summary>
@@ -113,17 +116,17 @@ public static class DiffusionNoiseHelper<T>
         if (rng == null)
             throw new ArgumentNullException(nameof(rng));
 
-        var vector = new Vector<T>(length);
+        var raw = new double[length];
 
         for (int i = 0; i < length; i += 2)
         {
             var (z0, z1) = BoxMullerTransform(rng);
-            vector[i] = NumOps.FromDouble(z0);
+            raw[i] = z0;
             if (i + 1 < length)
-                vector[i + 1] = NumOps.FromDouble(z1);
+                raw[i + 1] = z1;
         }
 
-        return vector;
+        return new Tensor<double>(raw, new[] { length }).Cast<T>().ToVector();
     }
 
     /// <summary>

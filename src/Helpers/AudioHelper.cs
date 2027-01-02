@@ -332,8 +332,7 @@ public static class AudioHelper<T>
         int bytesPerSample = bitsPerSample / 8;
         int numSamples = data.Length / (channels * bytesPerSample);
 
-        var tensor = new Tensor<T>(new[] { 1, channels, numSamples });
-        var span = tensor.AsWritableSpan();
+        var raw = new double[channels * numSamples];
 
         double maxVal = Math.Pow(2, bitsPerSample - 1);
 
@@ -374,9 +373,11 @@ public static class AudioHelper<T>
                     sample *= maxVal;
                 }
 
-                span[c * numSamples + s] = NumOps.FromDouble(sample);
+                raw[c * numSamples + s] = sample;
             }
         }
+
+        var tensor = new Tensor<double>(raw, new[] { 1, channels, numSamples }).Cast<T>();
 
         return new AudioLoadResult
         {
@@ -416,7 +417,8 @@ public static class AudioHelper<T>
             throw new ArgumentException("Audio tensor must have 2 or 3 dimensions.");
         }
 
-        var span = audio.AsSpan();
+        var doubleAudio = (audio.IsContiguous ? audio : audio.Contiguous()).Cast<double>();
+        var span = doubleAudio.AsSpan();
         int bytesPerSample = bitsPerSample / 8;
         int dataSize = numSamples * channels * bytesPerSample;
 
@@ -448,7 +450,7 @@ public static class AudioHelper<T>
         {
             for (int c = 0; c < channels; c++)
             {
-                double sample = NumOps.ToDouble(span[c * numSamples + s]);
+                double sample = span[c * numSamples + s];
 
                 if (denormalize)
                 {
@@ -491,24 +493,24 @@ public static class AudioHelper<T>
         int channels = shape.Length == 3 ? shape[1] : shape.Length == 2 ? shape[0] : 1;
         int srcSamples = shape[^1];
         var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
-        var source = audio.AsSpan();
+        var source = (audio.IsContiguous ? audio : audio.Contiguous()).AsSpan();
         Tensor<T>? result = null;
         int dstSamples = 0;
         for (int c = 0; c < channels; c++)
         {
             var channel = new Tensor<T>(new[] { srcSamples });
-            for (int i = 0; i < srcSamples; i++) channel[i] = source[c * srcSamples + i];
+            source.Slice(c * srcSamples, srcSamples).CopyTo(channel.AsWritableSpan());
             var resampled = ResampleBandLimited(engine, channel, sourceSampleRate, targetSampleRate);
             if (result is null)
             {
                 dstSamples = resampled.Length;
                 result = new Tensor<T>(new[] { 1, channels, dstSamples });
             }
-            var destination = result.AsWritableSpan();
-            for (int i = 0; i < dstSamples; i++) destination[c * dstSamples + i] = resampled[i];
+            var resampledSpan = (resampled.IsContiguous ? resampled : resampled.Contiguous()).AsSpan();
+            resampledSpan.Slice(0, dstSamples).CopyTo(result.AsWritableSpan().Slice(c * dstSamples, dstSamples));
         }
 
-        return result!;
+        return result ?? new Tensor<T>(new[] { 1, channels, 0 });
     }
 
     /// <summary>
@@ -612,7 +614,7 @@ public static class AudioHelper<T>
         double baseFrequency = Math.Min(orig, target) * rolloff;
         int width = (int)Math.Ceiling((double)zeroCrossings * orig / baseFrequency);
         int taps = 2 * width + orig;
-        var kernel = new Tensor<T>(new[] { target, 1, 1, taps });
+        var kernelRaw = new double[target * taps];
         for (int phase = 0; phase < target; phase++)
             for (int j = 0; j < taps; j++)
             {
@@ -623,8 +625,9 @@ public static class AudioHelper<T>
                     : Math.Pow(Math.Cos(t * Math.PI / zeroCrossings / 2), 2);
                 double x = t * Math.PI;
                 double sinc = x == 0 ? 1.0 : Math.Sin(x) / x;
-                kernel[phase, 0, 0, j] = NumOps.FromDouble(sinc * window * baseFrequency / orig);
+                kernelRaw[phase * taps + j] = sinc * window * baseFrequency / orig;
             }
+        var kernel = new Tensor<double>(kernelRaw, new[] { target, 1, 1, taps }).Cast<T>();
         int length = audio.Length;
         var flat = engine.Reshape(audio, new[] { 1, 1, 1, length });
         var padded = engine.TensorConcatenate(new[] { new Tensor<T>(new[] { 1, 1, 1, width }), flat, new Tensor<T>(new[] { 1, 1, 1, width + orig }) }, 3);

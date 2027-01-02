@@ -919,24 +919,39 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
     private T NStepValueTarget(System.Collections.Generic.List<Experience<T, Vector<T>, Vector<T>>> seq, int k, int nStep, T gamma,
         System.Collections.Generic.Dictionary<int, T> bootValueCache)
     {
-        T ret = NumOps.Zero;
-        T disc = NumOps.One;
-        int j = 0;
-        for (; j < nStep && k + j < seq.Count; j++)
+        int maxSteps = Math.Min(nStep, seq.Count - k);
+        int len = 0;
+        bool hitTerminal = false;
+        for (int i = 0; i < maxSteps; i++)
         {
-            ret = NumOps.Add(ret, NumOps.Multiply(disc, seq[k + j].Reward));
-            disc = NumOps.Multiply(disc, gamma);
-            if (seq[k + j].Done) return ret; // terminal: no bootstrap beyond the episode end
+            len = i + 1;
+            if (seq[k + i].Done)
+            {
+                hitTerminal = true;
+                break;
+            }
+        }
+
+        var rewards = new T[len];
+        for (int i = 0; i < len; i++)
+        {
+            rewards[i] = seq[k + i].Reward;
+        }
+
+        T ret = RLTensorOps.DiscountedSum(new Vector<T>(rewards), gamma, out T disc);
+        if (hitTerminal)
+        {
+            return ret; // terminal: no bootstrap beyond the episode end
         }
 
         // Resolve the bootstrap index; index seq.Count is the sentinel for the tail NextState (window ran
         // off the end without a terminal). Memoize V(s) per resolved index so repeated bootstrap targets
         // within this sequence reuse a single detached representation+prediction pass.
-        bool withinSeq = k + j < seq.Count;
-        int bootIndex = withinSeq ? k + j : seq.Count;
-        if (!bootValueCache.TryGetValue(bootIndex, out var bootValue))
+        bool withinSeq = k + len < seq.Count;
+        int bootIndex = withinSeq ? k + len : seq.Count;
+        if (bootValueCache.TryGetValue(bootIndex, out var bootValue) == false)
         {
-            var bootstrapState = withinSeq ? seq[k + j].State : seq[seq.Count - 1].NextState;
+            var bootstrapState = withinSeq ? seq[k + len].State : seq[seq.Count - 1].NextState;
             var hB = _representationNetwork.Predict(Tensor<T>.FromVector(bootstrapState)).ToVector();
             var predB = _predictionNetwork.Predict(Tensor<T>.FromVector(hB)).ToVector();
             bootValue = ExtractValue(predB);

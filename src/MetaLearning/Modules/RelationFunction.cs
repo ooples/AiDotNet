@@ -103,9 +103,19 @@ internal sealed class RelationFunction<T>
         {
             int size = 1;
             foreach (int extent in shape) size *= extent;
-            for (int i = 0; i < size; i++) packed[position + i] = Ops.FromDouble((2.0 * random.NextDouble() - 1.0) * bound);
+            if (size > 0)
+            {
+                FillUniformBlock(packed, position, size, bound, random);
+            }
             position += size;
         }
+    }
+
+    private static void FillUniformBlock(Vector<T> packed, int position, int size, double bound, Random random)
+    {
+        var drawn = AiDotNetEngine.Current.TensorRandomUniformRange<T>(
+            new[] { size }, Ops.FromDouble(-bound), Ops.FromDouble(bound), random.Next()).ToVector();
+        drawn.AsSpan().CopyTo(packed.AsWritableSpan().Slice(position, size));
     }
 
     /// <summary>Writes the leaves' gradients into <paramref name="into"/> at <paramref name="offset"/>.</summary>

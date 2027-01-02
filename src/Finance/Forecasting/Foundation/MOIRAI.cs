@@ -860,18 +860,18 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> ExtractMedianFromQuantiles(Tensor<T> quantileOutput, int horizon)
     {
-        var result = new Tensor<T>(new[] { 1, horizon, 1 });
+        var src = quantileOutput.ToArray();
+        var dst = new T[horizon];
+        T zero = NumOps.Zero;
         int medianIdx = _numQuantiles / 2; // Middle quantile ≈ median
 
         for (int t = 0; t < horizon; t++)
         {
             int idx = t * _numQuantiles + medianIdx;
-            result.Data.Span[t] = idx < quantileOutput.Length
-                ? quantileOutput[idx]
-                : NumOps.Zero;
+            dst[t] = idx < src.Length ? src[idx] : zero;
         }
 
-        return result;
+        return new Tensor<T>(new[] { 1, horizon, 1 }, new Vector<T>(dst));
     }
 
     /// <summary>
@@ -879,36 +879,40 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> ExtractRequestedQuantiles(Tensor<T> quantileOutput, int horizon, double[] requestedQuantiles)
     {
-        var result = new Tensor<T>(new[] { 1, horizon, requestedQuantiles.Length });
+        var bestIndices = new int[requestedQuantiles.Length];
+        for (int rq = 0; rq < requestedQuantiles.Length; rq++)
+        {
+            double qLevel = requestedQuantiles[rq];
+            int bestIdx = 0;
+            double bestDist = double.MaxValue;
+            for (int q = 0; q < _numQuantiles; q++)
+            {
+                double availableLevel = (q + 1.0) / (_numQuantiles + 1.0);
+                double dist = Math.Abs(availableLevel - qLevel);
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    bestIdx = q;
+                }
+            }
+            bestIndices[rq] = bestIdx;
+        }
 
+        var src = quantileOutput.ToArray();
+        var dst = new T[horizon * requestedQuantiles.Length];
+        T zero = NumOps.Zero;
         for (int t = 0; t < horizon; t++)
         {
+            int rowBase = t * requestedQuantiles.Length;
+            int srcBase = t * _numQuantiles;
             for (int rq = 0; rq < requestedQuantiles.Length; rq++)
             {
-                // Map requested quantile to nearest available quantile index
-                double qLevel = requestedQuantiles[rq];
-                int bestIdx = 0;
-                double bestDist = double.MaxValue;
-
-                for (int q = 0; q < _numQuantiles; q++)
-                {
-                    double availableLevel = (q + 1.0) / (_numQuantiles + 1.0);
-                    double dist = Math.Abs(availableLevel - qLevel);
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        bestIdx = q;
-                    }
-                }
-
-                int srcIdx = t * _numQuantiles + bestIdx;
-                result.Data.Span[t * requestedQuantiles.Length + rq] = srcIdx < quantileOutput.Length
-                    ? quantileOutput[srcIdx]
-                    : NumOps.Zero;
+                int srcIdx = srcBase + bestIndices[rq];
+                dst[rowBase + rq] = srcIdx < src.Length ? src[srcIdx] : zero;
             }
         }
 
-        return result;
+        return new Tensor<T>(new[] { 1, horizon, requestedQuantiles.Length }, new Vector<T>(dst));
     }
 
     /// <inheritdoc/>
@@ -1077,28 +1081,24 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // For each forecast position, produce _numQuantiles quantile values
         // Quantile levels are evenly spaced: 1/(Q+1), 2/(Q+1), ..., Q/(Q+1)
         int forecastLen = Math.Min(pointOutput.Length, _forecastHorizon);
-        var result = new Tensor<T>(new[] { forecastLen * _numQuantiles });
+        if (forecastLen == 0 || _numQuantiles == 0)
+            return new Tensor<T>(new[] { forecastLen * _numQuantiles });
 
-        for (int t = 0; t < forecastLen; t++)
+        var pts = Engine.Reshape(
+            Engine.TensorNarrow(pointOutput.Reshape(new[] { pointOutput.Length }), 0, 0, forecastLen),
+            new[] { forecastLen, 1 });
+        var spread = Engine.TensorMax(
+            Engine.TensorMultiplyScalar(Engine.TensorAbs(pts), NumOps.FromDouble(0.1)),
+            NumOps.FromDouble(0.01));
+        var offsetsData = new double[_numQuantiles];
+        for (int q = 0; q < _numQuantiles; q++)
         {
-            double pointVal = NumOps.ToDouble(pointOutput[t]);
-
-            for (int q = 0; q < _numQuantiles; q++)
-            {
-                // Quantile level (e.g., 0.1, 0.2, ..., 0.9 for 9 quantiles)
-                double qLevel = (q + 1.0) / (_numQuantiles + 1.0);
-                // Symmetric spread: lower quantiles below, upper quantiles above
-                // Use a learned-style offset based on distance from median
-                double offset = (qLevel - 0.5) * 2.0;
-                // Scale offset by point magnitude to get reasonable spread
-                double spread = Math.Max(Math.Abs(pointVal) * 0.1, 0.01);
-                double quantileVal = pointVal + offset * spread;
-
-                result.Data.Span[t * _numQuantiles + q] = NumOps.FromDouble(quantileVal);
-            }
+            double qLevel = (q + 1.0) / (_numQuantiles + 1.0);
+            offsetsData[q] = (qLevel - 0.5) * 2.0;
         }
-
-        return result;
+        var offsets = new Tensor<T>(new[] { 1, _numQuantiles }, new Vector<T>(Array.ConvertAll(offsetsData, NumOps.FromDouble)));
+        return Engine.TensorAdd(pts, Engine.TensorMultiply(spread, offsets))
+            .Reshape(new[] { forecastLen * _numQuantiles });
     }
 
     /// <summary>
@@ -1235,37 +1235,33 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         }
 
         // Some steps lack mixture parameters: accumulate only the ones present, as before.
+        var flat = Array.ConvertAll(mixtureOutput.ToArray(), NumOps.ToDouble);
+        var outVals = new double[horizon];
         for (int t = 0; t < horizon; t++)
         {
-            T weightedMean = NumOps.Zero;
-            T totalWeight = NumOps.Zero;
+            double weightedMean = 0.0;
+            double totalWeight = 0.0;
 
-            // Apply softmax to weights and compute weighted mean
             for (int m = 0; m < _numMixtures; m++)
             {
                 int baseIdx = t * paramsPerStep + m * 3;
-                if (baseIdx + 1 < mixtureOutput.Length)
+                if (baseIdx + 1 < flat.Length)
                 {
-                    T weight = mixtureOutput.Data.Span[baseIdx];
-                    T mean = mixtureOutput.Data.Span[baseIdx + 1];
-
-                    // Softmax approximation: exp(weight)
-                    T expWeight = NumOps.Exp(weight);
-                    weightedMean = NumOps.Add(weightedMean, NumOps.Multiply(expWeight, mean));
-                    totalWeight = NumOps.Add(totalWeight, expWeight);
+                    double expWeight = Math.Exp(flat[baseIdx]);
+                    weightedMean += expWeight * flat[baseIdx + 1];
+                    totalWeight += expWeight;
                 }
             }
 
-            // Normalize
-            if (NumOps.GreaterThan(totalWeight, NumOps.Zero))
+            if (totalWeight > 0.0)
             {
-                weightedMean = NumOps.Divide(weightedMean, totalWeight);
+                weightedMean /= totalWeight;
             }
 
-            result.Data.Span[t] = weightedMean;
+            outVals[t] = weightedMean;
         }
 
-        return result;
+        return new Tensor<T>(new[] { 1, horizon, 1 }, new Vector<T>(Array.ConvertAll(outVals, NumOps.FromDouble)));
     }
 
     /// <summary>
@@ -1287,10 +1283,10 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     private Tensor<T> GenerateMixtureQuantiles(Tensor<T> mixtureOutput, int horizon, double[] quantiles)
     {
-        var result = new Tensor<T>(new[] { 1, horizon, quantiles.Length });
+        var outVals = new double[horizon * quantiles.Length];
         int paramsPerStep = _numMixtures * 3;
         int offset = LatestMixtureStepsOffset(mixtureOutput.Length, horizon);
-        var head = mixtureOutput.Contiguous();
+        var headFlat = Array.ConvertAll(mixtureOutput.Contiguous().ToArray(), NumOps.ToDouble);
         var weights = new double[_numMixtures];
         var means = new double[_numMixtures];
         var scales = new double[_numMixtures];
@@ -1301,11 +1297,11 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
             for (int m = 0; m < _numMixtures; m++)
             {
                 int baseIdx = offset + t * paramsPerStep + m * 3;
-                if (baseIdx + 2 < head.Length)
+                if (baseIdx + 2 < headFlat.Length)
                 {
-                    weights[m] = NumOps.ToDouble(head.Data.Span[baseIdx]);
-                    means[m] = NumOps.ToDouble(head.Data.Span[baseIdx + 1]);
-                    scales[m] = Math.Sqrt(Math.Max(0.01, Math.Exp(NumOps.ToDouble(head.Data.Span[baseIdx + 2]))));
+                    weights[m] = headFlat[baseIdx];
+                    means[m] = headFlat[baseIdx + 1];
+                    scales[m] = Math.Sqrt(Math.Max(0.01, Math.Exp(headFlat[baseIdx + 2])));
                     present++;
                 }
                 else
@@ -1318,12 +1314,11 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
 
             for (int q = 0; q < quantiles.Length; q++)
             {
-                double value = present == 0 ? 0.0 : MixtureQuantile(weights, means, scales, quantiles[q]);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(value);
+                outVals[t * quantiles.Length + q] = present == 0 ? 0.0 : MixtureQuantile(weights, means, scales, quantiles[q]);
             }
         }
 
-        return result;
+        return new Tensor<T>(new[] { 1, horizon, quantiles.Length }, new Vector<T>(Array.ConvertAll(outVals, NumOps.FromDouble)));
     }
 
     /// <summary>The q-quantile of the Gaussian mixture with softmax(<paramref name="logits"/>) weights.</summary>
@@ -1478,13 +1473,9 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     {
         var shape = onnxTensor.Dimensions.ToArray();
         var result = new Tensor<T>(shape);
-
-        int i = 0;
-        foreach (var val in onnxTensor)
-        {
-            result.Data.Span[i++] = NumOps.FromDouble(val);
-        }
-
+        var srcSpan = onnxTensor.ToDenseTensor().Buffer.Span;
+        int copyLen = Math.Min(srcSpan.Length, result.Length);
+        NumOps.FromFloatSpan(srcSpan.Slice(0, copyLen), result.Data.Span.Slice(0, copyLen));
         return result;
     }
 

@@ -154,10 +154,7 @@ public partial class PEARLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             var sampleGrads = new List<Vector<T>>();
             for (int s = 0; s < _algoOptions.NumPosteriorSamples; s++)
             {
-                // epsilon ~ N(0, I): one SampleNormal per latent dimension, in order; the loop only stores draws.
-                var eps = new Vector<T>(_latentDim);
-                for (int i = 0; i < _latentDim; i++)
-                    eps[i] = NumOps.FromDouble(SampleNormal());
+                var eps = DrawEpsilon();
                 var modulatedParams = Infer(initParams, task, Reparameterize(mu, logVar, eps));
                 ParamModel.SetParameters(modulatedParams);
                 sampleLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));

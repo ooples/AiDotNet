@@ -222,16 +222,23 @@ public partial class MetaCollaborativeAlgorithm<T, TInput, TOutput> : MetaLearne
         }
 
         // buffer_k = beta * buffer_k + (1 - beta) * mean of the slot's task gradients, written in place
+        T betaT = NumOps.FromDouble(beta);
+        double oneMinusBeta = 1.0 - beta;
         for (int k = 0; k < _algoOptions.NumDomainSlots; k++)
         {
             if (counts[k] > 0)
             {
-                var updated = Engine.Add(
-                    Engine.Multiply(_domainBuffers[k], NumOps.FromDouble(beta)),
-                    Engine.Multiply(sums[k], NumOps.FromDouble((1 - beta) / counts[k])));
-                updated.CopyTo(_domainBuffers[k].AsWritableSpan());
+                UpdateSingleDomainBuffer(k, sums[k], counts[k], betaT, oneMinusBeta);
             }
         }
+    }
+
+    private void UpdateSingleDomainBuffer(int slot, Vector<T> sum, int count, T betaT, double oneMinusBeta)
+    {
+        var updated = Engine.Add(
+            Engine.Multiply(_domainBuffers[slot], betaT),
+            Engine.Multiply(sum, NumOps.FromDouble(oneMinusBeta / count)));
+        updated.CopyTo(_domainBuffers[slot].AsWritableSpan());
     }
 
     /// <summary>The first paramDim entries of a vector.</summary>
