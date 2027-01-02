@@ -561,17 +561,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private static (Vector<T> x, Vector<T> y) FitIsotonicCalibrationBinary(Tensor<T> probabilities, Vector<int> labels, int batch)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
+        var engine = AiDotNetEngine.Current;
         var eps = 1e-12;
         var flat = probabilities.ToVector();
+        var flatDoubles = flat.Length > 0
+            ? engine.TensorCast<T, double>(flat.AsTensor()).AsSpan()
+            : ReadOnlySpan<double>.Empty;
+        var labelSpan = labels.AsSpan();
 
         var pairs = new (double p, double y)[batch];
         for (int i = 0; i < batch; i++)
         {
-            var p1 = numOps.ToDouble(flat[i * 2 + 1]);
+            var p1 = flatDoubles[i * 2 + 1];
             if (p1 < eps) p1 = eps;
             if (p1 > 1.0 - eps) p1 = 1.0 - eps;
-            pairs[i] = (p1, labels[i] == 1 ? 1.0 : 0.0);
+            pairs[i] = (p1, labelSpan[i] == 1 ? 1.0 : 0.0);
         }
 
         Array.Sort(pairs, (a, b) => a.p.CompareTo(b.p));
@@ -608,13 +612,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        var x = new Vector<T>(sums.Count);
-        var y = new Vector<T>(sums.Count);
+        if (sums.Count == 0)
+        {
+            return (new Vector<T>(0), new Vector<T>(0));
+        }
+
+        var yValues = new double[sums.Count];
         for (int i = 0; i < sums.Count; i++)
         {
-            x[i] = numOps.FromDouble(maxX[i]);
-            y[i] = numOps.FromDouble(sums[i] / counts[i]);
+            yValues[i] = sums[i] / counts[i];
         }
+
+        var x = engine.TensorCast<double, T>(new Tensor<double>(maxX.ToArray(), new[] { sums.Count })).ToVector();
+        var y = engine.TensorCast<double, T>(new Tensor<double>(yValues, new[] { sums.Count })).ToVector();
 
         return (x, y);
     }

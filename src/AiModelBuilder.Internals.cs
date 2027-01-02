@@ -324,6 +324,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private static string ComputeDataVersionHash(Matrix<T> features, Vector<T> targets, INumericOperations<T> numOps)
     {
         var hashBuilder = new StringBuilder();
+        var engine = AiDotNetEngine.Current;
 
         // Include dimensions for basic structure identification
         hashBuilder.Append($"X:{features.Rows}x{features.Columns};");
@@ -333,56 +334,77 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // This catches changes anywhere in the dataset, not just at boundaries
         int maxCols = Math.Min(features.Columns, 10);
         int[] sampleRows = GetSampleRowIndices(features.Rows);
-
+        var validRows = new List<int>(sampleRows.Length);
         foreach (int row in sampleRows)
         {
-            if (row >= 0 && row < features.Rows)
+            if (row >= 0 && row < features.Rows) validRows.Add(row);
+        }
+
+        double featureSum = 0.0;
+        if (validRows.Count > 0 && maxCols > 0)
+        {
+            var featureSpan = features.AsSpan();
+            int cols = features.Columns;
+            var sampledFeatureVals = new T[validRows.Count * maxCols];
+            for (int r = 0; r < validRows.Count; r++)
             {
-                hashBuilder.Append($"r{row}:");
+                featureSpan.Slice(validRows[r] * cols, maxCols).CopyTo(sampledFeatureVals.AsSpan(r * maxCols, maxCols));
+            }
+
+            var sampledFeatureDoubles = engine.TensorCast<T, double>(
+                new Tensor<T>(sampledFeatureVals, new[] { sampledFeatureVals.Length })).AsSpan();
+
+            for (int r = 0; r < validRows.Count; r++)
+            {
+                hashBuilder.Append($"r{validRows[r]}:");
+                int rowOff = r * maxCols;
                 for (int col = 0; col < maxCols; col++)
                 {
-                    hashBuilder.Append($"{numOps.ToDouble(features[row, col]):G6},");
+                    double v = sampledFeatureDoubles[rowOff + col];
+                    hashBuilder.Append($"{v:G6},");
+                    featureSum += v;
                 }
                 hashBuilder.Append(';');
+            }
+        }
+        else
+        {
+            foreach (int row in validRows)
+            {
+                hashBuilder.Append($"r{row}:;");
             }
         }
 
         // Include target values from sampled positions
         // This ensures the hash changes if targets are modified
         int[] sampleTargetIndices = GetSampleRowIndices(targets.Length);
-        hashBuilder.Append("y:");
+        var validTargets = new List<int>(sampleTargetIndices.Length);
         foreach (int idx in sampleTargetIndices)
         {
-            if (idx >= 0 && idx < targets.Length)
+            if (idx >= 0 && idx < targets.Length) validTargets.Add(idx);
+        }
+
+        double targetSum = 0.0;
+        hashBuilder.Append("y:");
+        if (validTargets.Count > 0)
+        {
+            var targetSpan = targets.AsSpan();
+            var sampledTargetVals = new T[validTargets.Count];
+            for (int i = 0; i < validTargets.Count; i++)
             {
-                hashBuilder.Append($"{numOps.ToDouble(targets[idx]):G6},");
+                sampledTargetVals[i] = targetSpan[validTargets[i]];
+            }
+
+            var sampledTargetDoubles = engine.TensorCast<T, double>(
+                new Tensor<T>(sampledTargetVals, new[] { sampledTargetVals.Length })).AsSpan();
+            for (int i = 0; i < sampledTargetDoubles.Length; i++)
+            {
+                double v = sampledTargetDoubles[i];
+                hashBuilder.Append($"{v:G6},");
+                targetSum += v;
             }
         }
         hashBuilder.Append(';');
-
-        // Add a statistical fingerprint for additional collision resistance
-        // Sum of sampled values helps detect subtle changes
-        double featureSum = 0.0;
-        double targetSum = 0.0;
-
-        foreach (int row in sampleRows)
-        {
-            if (row >= 0 && row < features.Rows)
-            {
-                for (int col = 0; col < maxCols; col++)
-                {
-                    featureSum += numOps.ToDouble(features[row, col]);
-                }
-            }
-        }
-
-        foreach (int idx in sampleTargetIndices)
-        {
-            if (idx >= 0 && idx < targets.Length)
-            {
-                targetSum += numOps.ToDouble(targets[idx]);
-            }
-        }
 
         hashBuilder.Append($"fsum:{featureSum:G6};tsum:{targetSum:G6};");
 
@@ -1349,7 +1371,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int memberIndex,
         double noiseStdDev)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         if (model is not IParameterizable<T, TInput, TOutput> parameterizable)
         {
             return;
@@ -1367,12 +1388,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var rng = RandomHelper.CreateSeededRandom(unchecked(baseSeed + (memberIndex + 1) * 10007));
-        var perturbed = new Vector<T>(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++)
+        var noise = new double[parameters.Length];
+        for (int i = 0; i < noise.Length; i++)
         {
-            var noise = NextGaussian(rng, mean: 0.0, stdDev: noiseStdDev);
-            perturbed[i] = numOps.Add(parameters[i], numOps.FromDouble(noise));
+            noise[i] = NextGaussian(rng, mean: 0.0, stdDev: noiseStdDev);
         }
+
+        var engine = AiDotNetEngine.Current;
+        var noiseTensor = engine.TensorCast<double, T>(new Tensor<double>(noise, new[] { noise.Length }));
+        var perturbed = engine.TensorAdd(parameters.AsTensor(), noiseTensor).ToVector();
 
         parameterizable.SetParameters(perturbed);
     }
