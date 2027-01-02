@@ -1037,6 +1037,20 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     }
 
     /// <summary>
+    /// Ensures the target tensor is contiguous and returns its writable span.
+    /// Callers must invoke <see cref="Tensor{T}.MarkModified"/> once span mutations complete.
+    /// </summary>
+    private protected static Span<T> GetContiguousWritableSpan(Tensor<T> output)
+    {
+        if (!output.IsContiguous)
+        {
+            throw new InvalidOperationException("Output tensor must be contiguous for in-place span writes.");
+        }
+
+        return output.AsWritableSpan();
+    }
+
+    /// <summary>
     /// Applies forward fill to output tensor for edge values.
     /// </summary>
     /// <param name="output">The output tensor to modify.</param>
@@ -1047,7 +1061,7 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
             return;
 
         int features = output.Shape[1];
-        var span = output.AsWritableSpan();
+        var span = GetContiguousWritableSpan(output);
         var sourceRow = span.Slice(firstValidIndex * features, features);
 
         // Copy the first valid row to all preceding rows
@@ -1055,6 +1069,8 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         {
             sourceRow.CopyTo(span.Slice(t * features, features));
         }
+
+        output.MarkModified();
     }
 
     /// <summary>
@@ -1068,7 +1084,8 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         }
 
         int features = output.Shape[1];
-        output.AsWritableSpan().Slice(row * features + startCol, count).Fill(GetNaN());
+        GetContiguousWritableSpan(output).Slice(row * features + startCol, count).Fill(GetNaN());
+        output.MarkModified();
     }
 
     /// <summary>
@@ -1097,7 +1114,7 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     /// </summary>
     private protected double[] ExtractWindowDouble(Tensor<T> data, int endTime, int feature, int windowSize)
     {
-        int actualSize = Math.Min(windowSize, endTime + 1);
+        int actualSize = Math.Max(1, Math.Min(windowSize, endTime + 1));
         int startTime = endTime - actualSize + 1;
         int leadingNaNs = startTime < 0 ? Math.Min(actualSize, -startTime) : 0;
         int validCount = actualSize - leadingNaNs;
@@ -1196,12 +1213,14 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     private protected void CopyColumnFromDoubles(Tensor<T> output, double[] series, int column)
     {
         T[] converted = ConversionsHelper.FromDoubles<T>(series);
-        var dst = output.AsWritableSpan();
+        var dst = GetContiguousWritableSpan(output);
         int outputFeatures = output.Shape[1];
         for (int t = 0; t < converted.Length; t++)
         {
             dst[t * outputFeatures + column] = converted[t];
         }
+
+        output.MarkModified();
     }
 
     /// <summary>

@@ -1171,25 +1171,66 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         if (samples.Count == 0)
             return new Tensor<T>(new[] { _numNodes, _forecastHorizon });
 
-        int dataLength = samples[0].Data.Length;
+        int dataLength = samples[0].Length;
         if (dataLength == 0 || quantiles.Length == 0)
             return new Tensor<T>(new[] { quantiles.Length, _numNodes, _forecastHorizon });
 
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var rows = new Tensor<T>[samples.Count];
-        for (int s = 0; s < samples.Count; s++)
-            rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, dataLength);
-        var grid = Engine.TensorStack(rows, 0);
-        var sorted = Engine.TensorSort(grid, 0, false).Values;
-        var pickedRows = new Tensor<T>[quantiles.Length];
-        for (int q = 0; q < quantiles.Length; q++)
+        if (samples.TrueForAll(s => s.Length >= dataLength))
         {
-            int idx = (int)(quantiles[q] * (samples.Count - 1));
-            idx = Math.Max(0, Math.Min(samples.Count - 1, idx));
-            pickedRows[q] = Engine.TensorNarrow(sorted, 0, idx, 1);
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var rows = new Tensor<T>[samples.Count];
+            for (int s = 0; s < samples.Count; s++)
+                rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, dataLength);
+            var grid = Engine.TensorStack(rows, 0);
+            if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) == 0)
+            {
+                var sorted = Engine.TensorSort(grid, 0, false).Values;
+                var pickedRows = new Tensor<T>[quantiles.Length];
+                for (int q = 0; q < quantiles.Length; q++)
+                {
+                    int idx = (int)(quantiles[q] * (samples.Count - 1));
+                    idx = Math.Max(0, Math.Min(samples.Count - 1, idx));
+                    pickedRows[q] = Engine.TensorNarrow(sorted, 0, idx, 1);
+                }
+                var chosen = Engine.TensorConcatenate(pickedRows, 0);
+                return Engine.Reshape(chosen.Contiguous(), new[] { quantiles.Length, _numNodes, _forecastHorizon });
+            }
         }
-        var chosen = Engine.TensorConcatenate(pickedRows, 0);
-        return Engine.Reshape(chosen.Contiguous(), new[] { quantiles.Length, _numNodes, _forecastHorizon });
+
+        // NaN-first double ordering or short-sample fallback via bulk conversion.
+        var sampleArrays = new double[samples.Count][];
+        for (int s = 0; s < samples.Count; s++)
+        {
+            var contiguous = samples[s].IsContiguous ? samples[s] : samples[s].Contiguous();
+            sampleArrays[s] = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(contiguous.AsSpan());
+        }
+
+        var resultDoubles = new double[dataLength * quantiles.Length];
+        var col = new double[samples.Count];
+        for (int i = 0; i < dataLength; i++)
+        {
+            int count = 0;
+            for (int s = 0; s < sampleArrays.Length; s++)
+            {
+                if (i < sampleArrays[s].Length)
+                    col[count++] = sampleArrays[s][i];
+            }
+
+            if (count == 0)
+                continue;
+
+            Array.Sort(col, 0, count);
+            for (int q = 0; q < quantiles.Length; q++)
+            {
+                int idx = (int)(quantiles[q] * (count - 1));
+                idx = Math.Max(0, Math.Min(count - 1, idx));
+                resultDoubles[q * dataLength + i] = col[idx];
+            }
+        }
+
+        return new Tensor<T>(
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(resultDoubles),
+            new[] { quantiles.Length, _numNodes, _forecastHorizon });
     }
 
     /// <summary>

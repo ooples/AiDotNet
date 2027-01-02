@@ -1141,7 +1141,7 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
 
             var keep = Engine.TensorGreaterThan(maskFull, NumOps.FromDouble(0.5));
             var inputFlat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
-            maskedInput = Engine.Reshape(Engine.TensorMultiply(inputFlat, keep), input._shape);
+            maskedInput = Engine.Reshape(Engine.TensorWhere(keep, inputFlat, Engine.TensorZerosLike(inputFlat)), input._shape);
         }
 
         // Forward pass through the network

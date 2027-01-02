@@ -109,7 +109,6 @@ internal static class VisionLoaderHelper
     /// </summary>
     private static T[] LoadRawFallback<T>(string filePath, int targetHeight, int targetWidth, int channels, bool normalize)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         byte[] fileBytes = File.ReadAllBytes(filePath);
 
         int totalPixels = targetHeight * targetWidth * channels;

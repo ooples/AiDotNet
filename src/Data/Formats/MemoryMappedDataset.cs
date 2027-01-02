@@ -253,8 +253,9 @@ public class MemoryMappedDataset<T> : IDisposable
         writer.Write(numSamples);
         writer.Write(elementsPerSample);
 
-        // Write data as doubles
-        var doubles = data.Cast<double>().AsSpan();
+        // Write data as doubles (materialize contiguous host view first so strided/GPU tensors never corrupt)
+        var contiguous = data.IsContiguous ? data : data.Contiguous();
+        var doubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(contiguous.AsSpan());
         for (int i = 0; i < doubles.Length; i++)
         {
             writer.Write(doubles[i]);

@@ -136,6 +136,38 @@ public class QuantileForecastResult<T>
                 qForecasts[q] = new Tensor<T>(new[] { 0 });
             }
         }
+        else if (engine.TensorCountNonzero(engine.TensorIsNan(grid)) > 0)
+        {
+            // NaN sorts first under the default double ordering; preserve that exact placement
+            // via bulk double conversion without per-element tensor/NumOps access.
+            double[] gridDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(grid.Contiguous().AsSpan());
+            var qBuffers = new Dictionary<double, double[]>(quantileLevels.Length);
+            foreach (double q in quantileLevels)
+            {
+                qBuffers[q] = new double[horizon];
+            }
+
+            var values = new double[numSamples];
+            for (int t = 0; t < horizon; t++)
+            {
+                for (int s = 0; s < numSamples; s++)
+                    values[s] = gridDoubles[s * horizon + t];
+                Array.Sort(values);
+
+                foreach (double q in quantileLevels)
+                {
+                    int idx = (int)Math.Floor(q * (numSamples - 1));
+                    idx = Math.Max(0, Math.Min(idx, numSamples - 1));
+                    qBuffers[q][t] = values[idx];
+                }
+            }
+
+            var qShape = new[] { horizon };
+            foreach (double q in quantileLevels)
+            {
+                qForecasts[q] = new Tensor<T>(AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(qBuffers[q]), qShape);
+            }
+        }
         else
         {
             // Sort the samples at every step once; quantile q reads sorted row floor(q * (n - 1)).

@@ -256,8 +256,9 @@ public class SnapshotPipeline<T>
             writer.Write(tensor.Shape[d]);
         }
 
-        // Write data as doubles
-        var doubles = tensor.Cast<double>().AsSpan();
+        // Write data as doubles (materialize contiguous host view first so strided/GPU tensors never corrupt)
+        var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
+        var doubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(contiguous.AsSpan());
         writer.Write(doubles.Length);
         for (int i = 0; i < doubles.Length; i++)
         {

@@ -391,6 +391,7 @@ public partial class FinancialPPOAgent<T> : TradingAgentBase<T>, IGradientComput
             }
             else
             {
+                using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
                 var engine = AiDotNetEngine.Current;
                 var meanTensor = engine.TensorNarrow(output.AsTensor(), 0, 0, actionSize);
                 if (training)

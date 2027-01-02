@@ -1079,36 +1079,7 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
     private (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ComputePredictionIntervals(
         List<Tensor<T>> samples,
         double confidenceLevel)
-    {
-        if (samples.Count == 0)
-        {
-            var empty = new Tensor<T>(new[] { 0 });
-            return (empty, empty, empty);
-        }
-
-        int horizonLength = samples[0].Data.Length;
-        if (horizonLength == 0)
-        {
-            var empty = new Tensor<T>(new[] { 0 });
-            return (empty, empty, empty);
-        }
-
-        double alpha = 1.0 - confidenceLevel;
-        int lowerIdx = Math.Max(0, Math.Min((int)(samples.Count * alpha / 2), samples.Count - 1));
-        int upperIdx = Math.Max(0, Math.Min(samples.Count - 1 - lowerIdx, samples.Count - 1));
-
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var rows = new Tensor<T>[samples.Count];
-        for (int s = 0; s < samples.Count; s++)
-            rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, horizonLength);
-        var grid = Engine.TensorStack(rows, 0);
-        var meanForecast = Engine.TensorDivideScalar(Engine.ReduceSum(grid, new[] { 0 }, false), NumOps.FromDouble(samples.Count));
-        var sorted = Engine.TensorSort(grid, 0, false).Values;
-        return (
-            meanForecast,
-            Engine.Reshape(Engine.TensorNarrow(sorted, 0, lowerIdx, 1).Contiguous(), new[] { horizonLength }),
-            Engine.Reshape(Engine.TensorNarrow(sorted, 0, upperIdx, 1).Contiguous(), new[] { horizonLength }));
-    }
+        => ComputeSamplePredictionIntervals(samples, confidenceLevel);
 
     /// <summary>
     /// Shifts the input window by removing oldest values and appending new prediction.

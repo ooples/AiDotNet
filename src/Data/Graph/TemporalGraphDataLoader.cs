@@ -119,7 +119,6 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
 
         int totalSamples = interactions.Count;
         _sampleCount = totalSamples;
-        var featuresData = new T[totalSamples * totalFeatDim];
         var labelsData = new int[totalSamples];
 
         // Hash embedding for unknown nodes: sin((node + 1) * (f + 1)), f = 0 .. halfNode - 1, for every

@@ -182,7 +182,8 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                         pairValues[pairIdx++] = corrMatrix[i, j];
                     }
                 }
-                ConversionsHelper.FromDoubles<T>(pairValues, output.AsWritableSpan().Slice(outT * outputFeatures + outputIdx, pairCount));
+                ConversionsHelper.FromDoubles<T>(pairValues, GetContiguousWritableSpan(output).Slice(outT * outputFeatures + outputIdx, pairCount));
+                output.MarkModified();
                 outputIdx += pairCount;
             }
         }
@@ -469,10 +470,12 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                         pairValues[pairIdx++] = corrMatrix[i, j];
                     }
                 }
-                ConversionsHelper.FromDoubles<T>(pairValues, output.AsWritableSpan().Slice(outT * outputFeatures + outputIdx, pairCount));
+                ConversionsHelper.FromDoubles<T>(pairValues, GetContiguousWritableSpan(output).Slice(outT * outputFeatures + outputIdx, pairCount));
                 outputIdx += pairCount;
             }
         });
+
+        output.MarkModified();
 
         // Apply forward fill if needed (sequential post-processing)
         if (Options.EdgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)

@@ -182,6 +182,7 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
             }
         }
 
+        output.MarkModified();
         return output;
     }
 
@@ -354,6 +355,7 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
             }
         });
 
+        output.MarkModified();
         return output;
     }
 
@@ -384,7 +386,7 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
             }
         }
 
-        ConversionsHelper.FromDoubles<T>(values, output.AsWritableSpan().Slice(outputRow * output.Shape[1] + outputIdx, count));
+        ConversionsHelper.FromDoubles<T>(values, GetContiguousWritableSpan(output).Slice(outputRow * output.Shape[1] + outputIdx, count));
         outputIdx += count;
     }
 
@@ -536,7 +538,7 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
         int calendarFeatureCount = CountCalendarEventFeatures();
         int tradingFeatureCount = CountTradingFeatures();
 
-        var rowSpan = output.AsWritableSpan().Slice(outputRow * output.Shape[1]);
+        var rowSpan = GetContiguousWritableSpan(output).Slice(outputRow * output.Shape[1]);
         T normalizedIndex = NumOps.FromDouble((double)timeIndex / Math.Max(1, totalTimeSteps - 1));
 
         // Fill time features with normalized index

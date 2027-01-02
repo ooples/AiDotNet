@@ -875,15 +875,23 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
             return (empty, empty);
         }
 
-        var idx = Engine.TensorArange<T>(0, n, 1);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var idx = Engine.TensorArange<double>(0, n, 1);
         var gridShape = new[] { n, n };
         var rows = Engine.TensorBroadcastTo(Engine.Reshape(idx, new[] { n, 1 }), gridShape);
         var cols = Engine.TensorBroadcastTo(Engine.Reshape(idx, new[] { 1, n }), gridShape);
         var angles = Engine.TensorMultiplyScalar(
             Engine.TensorMultiply(rows, cols),
-            NumOps.FromDouble(2.0 * Math.PI / n));
-        var real = Engine.TensorCos(angles);
-        var imaginary = Engine.TensorNegate(Engine.TensorSin(angles));
+            2.0 * Math.PI / n);
+        var realDouble = Engine.TensorCos(angles);
+        var imagDouble = Engine.TensorNegate(Engine.TensorSin(angles));
+        var real = new Tensor<T>(gridShape);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(realDouble.Contiguous().AsSpan(), real.AsWritableSpan());
+        real.MarkModified();
+        var imaginary = new Tensor<T>(gridShape);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(imagDouble.Contiguous().AsSpan(), imaginary.AsWritableSpan());
+        imaginary.MarkModified();
 
         _dftRealBasis = real;
         _dftImaginaryBasis = imaginary;

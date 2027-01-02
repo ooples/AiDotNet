@@ -827,40 +827,8 @@ public partial class UniTS<T> : ForecastingModelBase<T>
 
         SetTrainingMode(false);
 
-        // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        if (_forecastHorizon <= 0 || quantiles.Length == 0 || samples.Count == 0)
-            return new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var rows = new Tensor<T>[samples.Count];
-        for (int s = 0; s < samples.Count; s++)
-        {
-            var flat = Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length });
-            if (samples[s].Length >= _forecastHorizon)
-            {
-                rows[s] = Engine.TensorNarrow(flat, 0, 0, _forecastHorizon);
-            }
-            else
-            {
-                var padded = new Tensor<T>(new[] { _forecastHorizon });
-                if (samples[s].Length > 0)
-                    flat.Data.Span.CopyTo(padded.Data.Span);
-                rows[s] = padded;
-            }
-        }
-        var grid = Engine.TensorStack(rows, 0);
-        var sorted = Engine.TensorSort(grid, 0, false).Values;
-        var pickedRows = new Tensor<T>[quantiles.Length];
-        for (int q = 0; q < quantiles.Length; q++)
-        {
-            int idx = Math.Max(0, Math.Min((int)(quantiles[q] * samples.Count), samples.Count - 1));
-            pickedRows[q] = Engine.TensorNarrow(sorted, 0, idx, 1);
-        }
-        var chosen = Engine.TensorConcatenate(pickedRows, 0);
-        return Engine.Reshape(Engine.TensorTranspose(chosen).Contiguous(), new[] { 1, _forecastHorizon, quantiles.Length });
+        // Compute quantiles (delegates to ForecastingModelBase with NaN-first & ragged-sample safety)
+        return ComputeSortedSampleQuantiles(samples, quantiles, _forecastHorizon);
     }
 
     /// <summary>
@@ -1022,9 +990,6 @@ public partial class UniTS<T> : ForecastingModelBase<T>
                 mask.Contiguous().Data.Span.Slice(0, maskCopyLen).CopyTo(maskFull.Data.Span);
 
             var keep = Engine.TensorGreaterThan(maskFull, NumOps.FromDouble(0.5));
-            var ones = new Tensor<T>(new[] { input.Length });
-            ones.Fill(NumOps.One);
-            var replace = Engine.TensorSubtract(ones, keep);
             var inputFlat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
             var imputedFlat = Engine.Reshape(imputed.Contiguous(), new[] { imputed.Length });
             var imputedAligned = imputedFlat.Length >= input.Length
@@ -1037,9 +1002,8 @@ public partial class UniTS<T> : ForecastingModelBase<T>
                     imputedAligned.Data.Span.CopyTo(padded.Data.Span);
                 imputedAligned = padded;
             }
-            var combined = Engine.TensorAdd(
-                Engine.TensorMultiply(keep, inputFlat),
-                Engine.TensorMultiply(replace, imputedAligned));
+            // Use TensorWhere so NaN entries at masked positions (keep == 0) are replaced instead of 0 * NaN = NaN.
+            var combined = Engine.TensorWhere(keep, inputFlat, imputedAligned);
             return Engine.Reshape(combined, input._shape);
         }
 

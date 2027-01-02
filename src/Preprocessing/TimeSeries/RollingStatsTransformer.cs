@@ -599,6 +599,8 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
             }
         });
 
+        output.MarkModified();
+
         // Apply forward fill if needed (sequential post-processing)
         if (Options.EdgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
         {
@@ -825,7 +827,8 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
             {
                 pctValues[i] = hasValidData ? ComputePercentile(validData, _percentiles[i]) : double.NaN;
             }
-            ConversionsHelper.FromDoubles<T>(pctValues, output.AsWritableSpan().Slice(timeStep * output.Shape[1] + outputIdx, pctValues.Length));
+            ConversionsHelper.FromDoubles<T>(pctValues, GetContiguousWritableSpan(output).Slice(timeStep * output.Shape[1] + outputIdx, pctValues.Length));
+            output.MarkModified();
             outputIdx += pctValues.Length;
         }
     }
@@ -938,7 +941,7 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
             {
                 pctValues[i] = hasValidData ? ComputePercentile(validData, _percentiles[i]) : double.NaN;
             }
-            ConversionsHelper.FromDoubles<T>(pctValues, output.AsWritableSpan().Slice(timeStep * output.Shape[1] + outputIdx, pctValues.Length));
+            ConversionsHelper.FromDoubles<T>(pctValues, GetContiguousWritableSpan(output).Slice(timeStep * output.Shape[1] + outputIdx, pctValues.Length));
             outputIdx += pctValues.Length;
         }
     }
