@@ -144,14 +144,8 @@ public partial class SenseVoice<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         if (_encoder is null) throw new NotSupportedException("The rich tokens are defined on the native network.");
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         var logits = AllLogits(PreprocessAudio(audio), 0);
-        var ids = new int[RichTokens];
-        for (int p = 0; p < RichTokens; p++)
-        {
-            int best = 0;
-            for (int v = 1; v < _options.VocabSize; v++) if (NumOps.GreaterThan(logits[p, v], logits[p, best])) best = v;
-            ids[p] = best;
-        }
-        return ids;
+        var prefix = Engine.TensorSlice(logits, new[] { 0, 0 }, new[] { RichTokens, _options.VocabSize });
+        return AudioEngineOps.RowFirstArgMax(Engine, prefix);
     }
 
     private static int LanguageQuery(string language) => LanguageQueries.TryGetValue(language, out int id) ? id : 0;
@@ -228,17 +222,18 @@ public partial class SenseVoice<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     private (List<int> Tokens, double Confidence) GreedyCtc(Tensor<T> logits)
     {
         var frames = Engine.Reshape(logits, new[] { logits.Length / logits.Shape[^1], logits.Shape[^1] });
+        int frameCount = frames.Shape[0];
+        if (frameCount == 0) return (new List<int>(), 0.0);
+        var probs = Engine.Softmax(frames, axis: -1);
+        var bestTokens = AudioEngineOps.RowFirstArgMax(Engine, frames);
+        var maxProbs = Engine.ReduceMax(probs, new[] { 1 }, keepDims: false, out _).Cast<double>().ToArray();
         var tokens = new List<int>();
         double total = 0;
         int previous = -1;
-        for (int t = 0; t < frames.Shape[0] && tokens.Count < _options.MaxTextLength; t++)
+        for (int t = 0; t < frameCount && tokens.Count < _options.MaxTextLength; t++)
         {
-            int best = 0;
-            double max = double.NegativeInfinity;
-            for (int v = 0; v < frames.Shape[1]; v++) { double value = NumOps.ToDouble(frames[t, v]); if (value > max) { max = value; best = v; } }
-            double sum = 0;
-            for (int v = 0; v < frames.Shape[1]; v++) sum += Math.Exp(NumOps.ToDouble(frames[t, v]) - max);
-            if (best != previous && best > 0) { tokens.Add(best); total += 1.0 / sum; }
+            int best = bestTokens[t];
+            if (best != previous && best > 0) { tokens.Add(best); total += maxProbs[t]; }
             previous = best;
         }
         return (tokens, tokens.Count > 0 ? total / tokens.Count : 0.0);
@@ -265,8 +260,10 @@ public partial class SenseVoice<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
             new Tensor<int>(transcript, new[] { transcript.Length }), new[] { frames }, new[] { transcript.Length }, 0);
         if (rich == 0) return loss;
         var logProbabilities = Engine.TensorLogSoftmax(Engine.TensorSlice(all, new[] { 0, 0 }, new[] { RichTokens, v }), axis: -1);
-        var oneHot = new Tensor<T>(new[] { RichTokens, v });
-        for (int p = 0; p < RichTokens; p++) oneHot[p, labels[p]] = NumOps.One;
+        var oneHotData = new T[RichTokens * v];
+        T one = NumOps.One;
+        for (int p = 0; p < RichTokens; p++) oneHotData[p * v + labels[p]] = one;
+        var oneHot = new Tensor<T>(oneHotData, new[] { RichTokens, v });
         var crossEntropy = Engine.TensorMultiplyScalar(Engine.ReduceSum(Engine.TensorMultiply(logProbabilities, oneHot), new[] { 0, 1 }, keepDims: false), NumOps.FromDouble(-1.0));
         return Engine.TensorAdd(Engine.Reshape(loss, new[] { 1 }), Engine.Reshape(crossEntropy, new[] { 1 }));
     }

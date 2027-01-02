@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Whisper;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -183,19 +184,28 @@ internal sealed class Qwen3AsrNetwork<T>
     }
 
     // SinusoidsPositionEmbedding: sines then cosines at timescales 10000^(−k/(channels/2 − 1)), positions from 0.
-    private static Tensor<T> Positions(int length, int channels)
+    private Tensor<T> Positions(int length, int channels)
     {
         int half = channels / 2;
-        double increment = Math.Log(10000.0) / (half - 1);
-        var table = new Tensor<T>(new[] { length, channels });
-        for (int t = 0; t < length; t++)
-            for (int k = 0; k < half; k++)
-            {
-                double scaled = t * Math.Exp(-increment * k);
-                table[t, k] = NumOps.FromDouble(Math.Sin(scaled));
-                table[t, half + k] = NumOps.FromDouble(Math.Cos(scaled));
-            }
-        return table;
+        if (length == 0 || half == 0)
+            return new Tensor<T>(new[] { length, channels });
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        double increment = half > 1 ? Math.Log(10000.0) / (half - 1) : 0.0;
+        var t = _engine.Reshape(_engine.TensorArange<double>(0, length, 1), new[] { length, 1 });
+        var k = _engine.Reshape(_engine.TensorArange<double>(0, half, 1), new[] { 1, half });
+        var invFreq = _engine.TensorExp(_engine.TensorMultiplyScalar(k, -increment));
+        var scaled = _engine.TensorMatMul(t, invFreq);
+        var sinCos = _engine.TensorConcatenate(new[] { _engine.TensorSin(scaled), _engine.TensorCos(scaled) }, 1);
+        if (half * 2 < channels)
+        {
+            var pad = new Tensor<double>(new[] { length, channels - half * 2 });
+            sinCos = _engine.TensorConcatenate(new[] { sinCos, pad }, 1);
+        }
+        var result = new Tensor<T>(new[] { length, channels });
+        ConversionsHelper.FromDoubles<T>(sinCos.Contiguous().AsSpan(), result.AsWritableSpan());
+        result.MarkModified();
+        return result;
     }
 
     private Tensor<T> Run(Block block, Tensor<T> x, int window, int total)
@@ -278,8 +288,7 @@ internal sealed class Qwen3AsrNetwork<T>
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], hidden }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, row);
             if (best == EndToken) break;
             answer.Add(best);
             input = TokenEmbeddings(new[] { best });

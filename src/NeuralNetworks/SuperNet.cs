@@ -1062,12 +1062,13 @@ namespace AiDotNet.NeuralNetworks
                             {
                                 // PyTorch's default for convolutions and linear layers: U(-1/sqrt(fan_in),
                                 // 1/sqrt(fan_in)); biases start at zero.
-                                weight = new Vector<T>(length);
                                 double bound = fanIn > 0 ? 1.0 / Math.Sqrt(fanIn) : 0.0;
+                                var raw = new double[length];
                                 for (int i = 0; i < length; i++)
                                 {
-                                    weight[i] = NumOps.FromDouble((_random.NextDouble() * 2.0 - 1.0) * bound);
+                                    raw[i] = (_random.NextDouble() * 2.0 - 1.0) * bound;
                                 }
+                                weight = new Vector<T>(Array.ConvertAll(raw, NumOps.FromDouble));
                             }
 
                             _weights[key] = weight;

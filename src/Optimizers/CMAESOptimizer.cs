@@ -272,11 +272,12 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     private Vector<T> GenerateMultivariateNormalSample(int dimensions)
     {
         // Generate a vector of standard normal samples
-        var standardNormal = new Vector<T>(dimensions);
+        var standardNormalDoubles = new double[dimensions];
         for (int i = 0; i < dimensions; i++)
         {
-            standardNormal[i] = NumOps.FromDouble(GenerateStandardNormal());
+            standardNormalDoubles[i] = GenerateStandardNormal();
         }
+        var standardNormal = new Vector<T>(ConversionsHelper.FromDoubles<T>(standardNormalDoubles));
 
         if (!_C.IsPositiveDefiniteMatrix())
         {
@@ -320,7 +321,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
         OptimizationInputData<T, TInput, TOutput> inputData,
         IFullModel<T, TInput, TOutput> templateModel)
     {
-        var fitnessValues = new Vector<T>(population.Rows);
+        var fitnessData = new T[population.Rows];
         IFullModel<T, TInput, TOutput>? bestModel = null;
         T bestFitness = NumOps.MinValue;
 
@@ -329,7 +330,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
             // Create a new solution with the population member's parameters
             var solution = InterfaceGuard.Parameterizable(templateModel).WithParameters(population.GetRow(i));
             var stepData = EvaluateSolution(solution, inputData);
-            fitnessValues[i] = stepData.FitnessScore;
+            fitnessData[i] = stepData.FitnessScore;
 
             // Keep track of the best model in this population
             if (bestModel == null || IsFitter(stepData.FitnessScore, bestFitness))
@@ -339,7 +340,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
             }
         }
 
-        return (fitnessValues, bestModel);
+        return (new Vector<T>(fitnessData), bestModel);
     }
 
     /// <summary>
@@ -607,8 +608,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
             ? Math.Max(4, _options.PopulationSize)
             : 4 + (int)(3.0 * Math.Log(n));
 
-        var mean = new double[n];
-        for (int i = 0; i < n; i++) mean[i] = Convert.ToDouble(initialParameters[i]);
+        var mean = ConversionsHelper.ToDoubles<T>(initialParameters.AsSpan());
 
         return new CMAESSearchState
         {
@@ -662,11 +662,12 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
                 y[i] = total;
             }
 
-            var point = new Vector<T>(n);
+            var pointDoubles = new double[n];
             for (int i = 0; i < n; i++)
             {
-                point[i] = NumOps.FromDouble(state.Mean[i] + state.Sigma * y[i]);
+                pointDoubles[i] = state.Mean[i] + state.Sigma * y[i];
             }
+            var point = new Vector<T>(ConversionsHelper.FromDoubles<T>(pointDoubles));
 
             draws[k] = y;
             points[k] = point;

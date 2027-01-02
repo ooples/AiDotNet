@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Interfaces;
@@ -111,33 +112,7 @@ internal sealed class MedicalAsrNetwork<T>
     /// The model input <c>[steps, StackedFrames * NumFilterbanks]</c>: per-channel normalized log filterbanks, each step
     /// the concatenation of <see cref="MedicalAsrConfiguration.StackedFrames"/> frames, advancing by as many.
     /// </summary>
-    public Tensor<T> Features(Tensor<T> waveform)
-    {
-        if (waveform.Length < WindowSamples)
-            waveform = _engine.TensorConcatenate(new[] { _engine.Reshape(waveform, new[] { waveform.Length }), new Tensor<T>(new[] { WindowSamples - waveform.Length }) }, 0);
-        var mel = _mel.Forward(_engine.Reshape(waveform, new[] { waveform.Length }));
-        int frames = mel.Shape[0], bins = mel.Shape[1], stack = Math.Max(1, _o.StackedFrames);
-        var normalized = new double[frames, bins];
-        for (int b = 0; b < bins; b++)
-        {
-            double mean = 0, square = 0;
-            for (int t = 0; t < frames; t++) mean += NumOps.ToDouble(mel[t, b]);
-            mean /= frames;
-            for (int t = 0; t < frames; t++) { double v = NumOps.ToDouble(mel[t, b]) - mean; square += v * v; }
-            double std = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++) normalized[t, b] = std > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - mean) / std : 0.0;
-        }
-        // A trailing partial stack repeats the last frame.
-        int steps = (frames + stack - 1) / stack;
-        var features = new Tensor<T>(new[] { steps, stack * bins });
-        for (int s = 0; s < steps; s++)
-            for (int k = 0; k < stack; k++)
-            {
-                int t = Math.Min(s * stack + k, frames - 1);
-                for (int b = 0; b < bins; b++) features[s, k * bins + b] = NumOps.FromDouble(normalized[t, b]);
-            }
-        return features;
-    }
+    public Tensor<T> Features(Tensor<T> waveform) => FeatureTensor(waveform);
 
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
@@ -295,12 +270,7 @@ internal sealed class MedicalAsrNetwork<T>
         return _engine.TensorConcatenate(rows.ToArray(), 0);
     }
 
-    private int ArgMax(Tensor<T> row)
-    {
-        int best = 0;
-        for (int k = 1; k < _o.VocabSize; k++) if (NumOps.GreaterThan(row[0, k], row[0, best])) best = k;
-        return best;
-    }
+    private int ArgMax(Tensor<T> row) => AudioEngineOps.FirstArgMaxSequential(_engine, row);
 
     /// <summary>The loss of one utterance, summed over its outputs: CTC for the CTC model, the cross-entropy of the
     /// graphemes and the closing boundary for LAS.</summary>
@@ -318,8 +288,10 @@ internal sealed class MedicalAsrNetwork<T>
         var tokens = DecoderLogits(encoded, labels, samplingProbability, random);
         var targets = labels.Concat(new[] { Boundary }).ToArray();
         int n = tokens.Shape[0];
-        var weights = new Tensor<T>(new[] { n, _o.VocabSize });
-        for (int i = 0; i < n; i++) weights[i, targets[i]] = NumOps.FromDouble(-1.0);
+        var wData = new T[n * _o.VocabSize];
+        T negOne = NumOps.FromDouble(-1.0);
+        for (int i = 0; i < n; i++) wData[i * _o.VocabSize + targets[i]] = negOne;
+        var weights = new Tensor<T>(wData, new[] { n, _o.VocabSize });
         return _engine.Reshape(_engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(tokens, axis: -1), weights), new[] { 0, 1 }, keepDims: false), new[] { 1 });
     }
 

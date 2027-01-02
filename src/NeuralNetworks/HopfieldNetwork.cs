@@ -210,16 +210,17 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
         // Zero weights make the network unable to distinguish any inputs.
         // Symmetric weights (w_ij = w_ji) preserve the energy function property.
         var scale = 1.0 / Math.Sqrt(_size);
+        var raw = new double[_size * _size];
         for (int i = 0; i < _size; i++)
         {
-            _weights[i, i] = NumOps.Zero; // No self-connections
             for (int j = i + 1; j < _size; j++)
             {
-                var w = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * scale);
-                _weights[i, j] = w;
-                _weights[j, i] = w; // Symmetric
+                var w = (Random.NextDouble() * 2.0 - 1.0) * scale;
+                raw[i * _size + j] = w;
+                raw[j * _size + i] = w; // Symmetric
             }
         }
+        Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(_weights.AsWritableSpan());
     }
 
     /// <summary>
@@ -323,11 +324,7 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
             var productVec = product.Reshape([_size]).ToVector();
 
             // Apply activation element-wise
-            var next = new Vector<T>(_size);
-            for (int i = 0; i < _size; i++)
-            {
-                next[i] = _activationFunction.Activate(productVec[i]);
-            }
+            var next = _activationFunction.Activate(productVec);
 
             if (current.Equals(next))
             {

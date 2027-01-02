@@ -53,11 +53,8 @@ public partial class FrozenBatchNormLayer<T> : LayerBase<T>
         _runningVariance = new Tensor<T>(new[] { channels });
         _scale = new Tensor<T>(new[] { channels });
         _shift = new Tensor<T>(new[] { channels });
-        for (int c = 0; c < channels; c++)
-        {
-            _runningVariance[c] = NumOps.One;
-            _scale[c] = NumOps.One;
-        }
+        _runningVariance.Fill(NumOps.One);
+        _scale.Fill(NumOps.One);
     }
 
     /// <summary>The running mean μ <c>[channels]</c>.</summary>
@@ -78,14 +75,27 @@ public partial class FrozenBatchNormLayer<T> : LayerBase<T>
         if (input.Rank < 2 || input.Shape[1] != _channels)
             throw new ArgumentException($"Expected [batch, {_channels}, ...], got [{string.Join(", ", input.Shape)}].", nameof(input));
         // y = x · a + b with a = γ / √(σ² + ε) and b = β − μ · a, broadcast along every axis but the channels.
-        var a = new Tensor<T>(new[] { _channels });
-        var b = new Tensor<T>(new[] { _channels });
+        // Compute frozen affine coefficients in double arrays (no traced Engine ops on double tensors,
+        // avoiding host-read violations during GraphMode tracing while preventing Half underflow on epsilon).
+        double[] varArr = ConversionsHelper.ToDoubles<T>((_runningVariance.IsContiguous ? _runningVariance : _runningVariance.Contiguous()).AsSpan());
+        double[] scaleArr = ConversionsHelper.ToDoubles<T>((_scale.IsContiguous ? _scale : _scale.Contiguous()).AsSpan());
+        double[] meanArr = ConversionsHelper.ToDoubles<T>((_runningMean.IsContiguous ? _runningMean : _runningMean.Contiguous()).AsSpan());
+        double[] shiftArr = ConversionsHelper.ToDoubles<T>((_shift.IsContiguous ? _shift : _shift.Contiguous()).AsSpan());
+        var aArr = new double[_channels];
+        var bArr = new double[_channels];
         for (int c = 0; c < _channels; c++)
         {
-            double scale = NumOps.ToDouble(_scale[c]) / Math.Sqrt(NumOps.ToDouble(_runningVariance[c]) + _epsilon);
-            a[c] = NumOps.FromDouble(scale);
-            b[c] = NumOps.FromDouble(NumOps.ToDouble(_shift[c]) - NumOps.ToDouble(_runningMean[c]) * scale);
+            double ac = scaleArr[c] / Math.Sqrt(varArr[c] + _epsilon);
+            aArr[c] = ac;
+            bArr[c] = shiftArr[c] - meanArr[c] * ac;
         }
+        var chanShape = new[] { _channels };
+        var a = new Tensor<T>(chanShape);
+        var b = new Tensor<T>(chanShape);
+        ConversionsHelper.FromDoubles<T>(aArr, a.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(bArr, b.AsWritableSpan());
+        a.MarkModified();
+        b.MarkModified();
         var shape = new int[input.Rank];
         var tiles = new int[input.Rank];
         for (int d = 0; d < input.Rank; d++)

@@ -227,50 +227,40 @@ public class SaliencyMapExplainer<T> : ILocalExplainer<T, SaliencyMapExplanation
     /// </remarks>
     private T[] ComputeSmoothGrad(Vector<T> input, int outputIndex)
     {
+        var engine = AiDotNetEngine.Current;
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
         int n = input.Length;
-        var sumGradient = new double[n];
+        var sumGradient = new Vector<T>(n);
 
         // Compute scale for noise (based on input range)
-        double inputRange = 0;
-        for (int i = 0; i < n; i++)
-        {
-            inputRange = Math.Max(inputRange, Math.Abs(NumOps.ToDouble(input[i])));
-        }
+        double inputRange = n > 0
+            ? NumOps.ToDouble(engine.TensorMaxValue(engine.TensorAbs(Tensor<T>.FromVector(input))))
+            : 0;
         double noiseScale = _smoothGradNoise * Math.Max(1, inputRange);
+        var noiseDoubles = new double[n];
 
         for (int s = 0; s < _smoothGradSamples; s++)
         {
-            // Add noise to input
-            var noisyInput = new T[n];
             for (int i = 0; i < n; i++)
             {
-                double noise = rand.NextGaussian() * noiseScale;
-                noisyInput[i] = NumOps.FromDouble(NumOps.ToDouble(input[i]) + noise);
+                noiseDoubles[i] = rand.NextGaussian() * noiseScale;
             }
+            var noise = engine.TensorCast<double, T>(new Tensor<double>(noiseDoubles, new[] { n })).ToVector();
+            var noisyInput = engine.Add(input, noise);
 
             // Compute gradient for noisy input
-            var gradient = ComputeGradient(new Vector<T>(noisyInput), outputIndex);
+            var gradient = ComputeGradient(noisyInput, outputIndex);
 
             // Accumulate
-            for (int i = 0; i < n; i++)
-            {
-                sumGradient[i] += NumOps.ToDouble(gradient[i]);
-            }
+            sumGradient = engine.Add(sumGradient, gradient);
         }
 
         // Average and multiply by input (SmoothGrad × Input for interpretability)
-        var result = new T[n];
-        for (int i = 0; i < n; i++)
-        {
-            double avgGrad = sumGradient[i] / _smoothGradSamples;
-            result[i] = NumOps.FromDouble(avgGrad * NumOps.ToDouble(input[i]));
-        }
-
-        return result;
+        var avgGrad = engine.Divide(sumGradient, NumOps.FromDouble(_smoothGradSamples));
+        return engine.Multiply(avgGrad, input).ToArray();
     }
 
     /// <summary>
@@ -278,45 +268,34 @@ public class SaliencyMapExplainer<T> : ILocalExplainer<T, SaliencyMapExplanation
     /// </summary>
     private T[] ComputeSmoothGradSquared(Vector<T> input, int outputIndex)
     {
+        var engine = AiDotNetEngine.Current;
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
         int n = input.Length;
-        var sumGradientSq = new double[n];
+        var sumGradientSq = new Vector<T>(n);
 
-        double inputRange = 0;
-        for (int i = 0; i < n; i++)
-        {
-            inputRange = Math.Max(inputRange, Math.Abs(NumOps.ToDouble(input[i])));
-        }
+        double inputRange = n > 0
+            ? NumOps.ToDouble(engine.TensorMaxValue(engine.TensorAbs(Tensor<T>.FromVector(input))))
+            : 0;
         double noiseScale = _smoothGradNoise * Math.Max(1, inputRange);
+        var noiseDoubles = new double[n];
 
         for (int s = 0; s < _smoothGradSamples; s++)
         {
-            var noisyInput = new T[n];
             for (int i = 0; i < n; i++)
             {
-                double noise = rand.NextGaussian() * noiseScale;
-                noisyInput[i] = NumOps.FromDouble(NumOps.ToDouble(input[i]) + noise);
+                noiseDoubles[i] = rand.NextGaussian() * noiseScale;
             }
+            var noise = engine.TensorCast<double, T>(new Tensor<double>(noiseDoubles, new[] { n })).ToVector();
+            var noisyInput = engine.Add(input, noise);
 
-            var gradient = ComputeGradient(new Vector<T>(noisyInput), outputIndex);
-
-            for (int i = 0; i < n; i++)
-            {
-                double g = NumOps.ToDouble(gradient[i]);
-                sumGradientSq[i] += g * g;
-            }
+            var gradient = ComputeGradient(noisyInput, outputIndex);
+            sumGradientSq = engine.Add(sumGradientSq, engine.Multiply(gradient, gradient));
         }
 
-        var result = new T[n];
-        for (int i = 0; i < n; i++)
-        {
-            result[i] = NumOps.FromDouble(sumGradientSq[i] / _smoothGradSamples);
-        }
-
-        return result;
+        return engine.Divide(sumGradientSq, NumOps.FromDouble(_smoothGradSamples)).ToArray();
     }
 
     /// <summary>
@@ -426,12 +405,17 @@ public class SaliencyMapExplanation<T> : AiDotNet.Interpretability.IFeatureAttri
     /// </summary>
     public List<(string name, T saliency, T normalized)> GetSortedSaliency()
     {
-        var result = new List<(string, T, T)>();
-        for (int i = 0; i < Saliency.Length; i++)
+        var sal = Saliency.ToArray();
+        var norm = NormalizedSaliency.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Saliency)));
+        var result = new List<(string, T, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Saliency[i], NormalizedSaliency[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], sal[idx], norm[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item2))).ToList();
+        return result;
     }
 
     /// <summary>

@@ -121,9 +121,10 @@ public partial class SpanRepresentationScorerLayer<T> : LayerBase<T>, IShapeCont
         int b = input.Shape[0], s = input.Shape[1], d = _inputDim;
 
         // The width embedding of every grid cell: min(end - start, maxWidth), and 0 below the diagonal.
-        var widthIds = new Tensor<T>(new[] { 1, s * s });
+        var widthData = new double[s * s];
         for (int i = 0; i < s; i++)
-            for (int j = 0; j < s; j++) widthIds[0, i * s + j] = NumOps.FromDouble(j >= i ? Math.Min(j - i, _maxWidth) : 0);
+            for (int j = 0; j < s; j++) widthData[i * s + j] = j >= i ? Math.Min(j - i, _maxWidth) : 0;
+        var widthIds = new Tensor<double>(widthData, new[] { 1, s * s }).Cast<T>();
         var width = Engine.TensorBroadcastTo(Engine.Reshape(_widthEmbedding.Forward(widthIds), new[] { 1, s, s, _widthDim }), new[] { b, s, s, _widthDim });
 
         Tensor<T> first, second;

@@ -1310,11 +1310,11 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     /// </summary>
     private Tensor<T> BuildConstantMatrix(double[,] matrix, int n)
     {
-        var data = new T[n * n];
+        var flat = new double[n * n];
         for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
-                data[i * n + j] = NumOps.FromDouble(matrix[i, j]);
-        return new Tensor<T>(new[] { n, n }, new Vector<T>(data));
+                flat[i * n + j] = matrix[i, j];
+        return new Tensor<T>(new[] { n, n }, new Vector<T>(Array.ConvertAll(flat, NumOps.FromDouble)));
     }
 
     #endregion

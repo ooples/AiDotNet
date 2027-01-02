@@ -77,8 +77,10 @@ internal static class NonNegativeTensorDomain
         {
             var tensor = new Tensor<T>(shape);
             var operations = MathHelper.GetNumericOperations<T>();
-            for (int i = 0; i < tensor.Length; i++)
-                tensor[i] = operations.FromDouble(random.NextDouble());
+            var values = new double[tensor.Length];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = random.NextDouble();
+            Array.ConvertAll(values, operations.FromDouble).AsSpan().CopyTo(tensor.AsWritableSpan());
             return tensor;
         }
 

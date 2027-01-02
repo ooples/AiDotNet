@@ -583,31 +583,32 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         _currentState = new Vector<T>(_reservoirSize); // Start with zero state
 
         // Initialize input weights and reservoir bias
-        for (int i = 0; i < _inputSize; i++)
+        var inputRaw = new double[_inputSize * _reservoirSize];
+        for (int i = 0; i < inputRaw.Length; i++)
         {
-            for (int j = 0; j < _reservoirSize; j++)
-            {
-                _inputWeights[i, j] = NumOps.FromDouble((_random.NextDouble() * 2 - 1) * 0.1);
-            }
+            inputRaw[i] = (_random.NextDouble() * 2 - 1) * 0.1;
         }
+        Array.ConvertAll(inputRaw, NumOps.FromDouble).AsSpan().CopyTo(_inputWeights.AsWritableSpan());
 
         // Initialize reservoir weights with sparse connections based on sparsity
+        double sparsity = NumOps.ToDouble(_sparsity);
+        var resRaw = new double[_reservoirSize * _reservoirSize];
+        var biasRaw = new double[_reservoirSize];
         for (int i = 0; i < _reservoirSize; i++)
         {
+            int rowOffset = i * _reservoirSize;
             for (int j = 0; j < _reservoirSize; j++)
             {
-                if (_random.NextDouble() < NumOps.ToDouble(_sparsity))
+                if (_random.NextDouble() < sparsity)
                 {
-                    _reservoirWeights[i, j] = NumOps.FromDouble((_random.NextDouble() * 2 - 1) * 0.1);
-                }
-                else
-                {
-                    _reservoirWeights[i, j] = NumOps.Zero;
+                    resRaw[rowOffset + j] = (_random.NextDouble() * 2 - 1) * 0.1;
                 }
             }
 
-            _reservoirBias[i] = NumOps.FromDouble((_random.NextDouble() * 2 - 1) * 0.1);
+            biasRaw[i] = (_random.NextDouble() * 2 - 1) * 0.1;
         }
+        Array.ConvertAll(resRaw, NumOps.FromDouble).AsSpan().CopyTo(_reservoirWeights.AsWritableSpan());
+        Array.ConvertAll(biasRaw, NumOps.FromDouble).AsSpan().CopyTo(_reservoirBias.AsWritableSpan());
 
         // Scale reservoir weights to achieve desired spectral radius
         _reservoirWeights = ScaleToSpectralRadius(_reservoirWeights, NumOps.ToDouble(_spectralRadius));
@@ -616,18 +617,14 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         // Zero initialization causes Predict to always return zero before training,
         // which makes DifferentInputs/ScaledInput tests fail.
         double scale = 1.0 / Math.Sqrt(_reservoirSize);
-        for (int i = 0; i < _reservoirSize; i++)
+        var outRaw = new double[_reservoirSize * _outputSize];
+        for (int i = 0; i < outRaw.Length; i++)
         {
-            for (int j = 0; j < _outputSize; j++)
-            {
-                _outputWeights[i, j] = NumOps.FromDouble((_random.NextDouble() * 2 - 1) * scale);
-            }
+            outRaw[i] = (_random.NextDouble() * 2 - 1) * scale;
         }
+        Array.ConvertAll(outRaw, NumOps.FromDouble).AsSpan().CopyTo(_outputWeights.AsWritableSpan());
 
-        for (int i = 0; i < _outputSize; i++)
-        {
-            _outputBias[i] = NumOps.Zero;
-        }
+        _outputBias.AsWritableSpan().Fill(NumOps.Zero);
     }
 
     /// <summary>

@@ -143,8 +143,10 @@ public partial class BidirectionalRecurrentLayer<T> : LayerBase<T>, IShapeContra
     private Tensor<T> Reverse(Tensor<T> x)
     {
         int batch = x.Shape[0], time = x.Shape[1], features = x.Shape[2];
+        var indexData = new int[time];
+        for (int t = 0; t < time; t++) indexData[t] = time - 1 - t;
         var index = new Tensor<int>(new[] { time });
-        for (int t = 0; t < time; t++) index[t] = time - 1 - t;
+        indexData.AsSpan().CopyTo(index.AsWritableSpan());
         var timeMajor = Engine.Reshape(Engine.TensorPermute(x, new[] { 1, 0, 2 }).Contiguous(), new[] { time, batch * features });
         var reversed = Engine.Reshape(Engine.TensorIndexSelect(timeMajor, index, 0), new[] { time, batch, features });
         return Engine.TensorPermute(reversed, new[] { 1, 0, 2 }).Contiguous();

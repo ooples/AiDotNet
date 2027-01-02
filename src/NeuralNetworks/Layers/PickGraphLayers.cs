@@ -54,8 +54,9 @@ public partial class PickGcnLayer<T> : LayerBase<T>, IShapeContract
         var random = LayerInitializationSeedScope.NextRandom();
         _wVi = KaimingUniform(inDim, inDim, random);
         _wVj = KaimingUniform(inDim, inDim, random);
-        _biasH = new Tensor<T>(new[] { inDim });
-        for (int i = 0; i < inDim; i++) _biasH[i] = NumOps.FromDouble(random.NextDouble());
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            _biasH = AiDotNet.Helpers.ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(new[] { inDim }, NumOps.Zero, NumOps.One, random.Next()));
         _wNode = KaimingUniform(inDim, outDim, random);
         _wAlpha = KaimingUniform(inDim, outDim, random);
         RegisterTrainableParameter(_wVi, PersistentTensorRole.Weights);
@@ -80,10 +81,11 @@ public partial class PickGcnLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     internal Tensor<T> KaimingUniform(int rows, int cols, Random random)
     {
-        var tensor = new Tensor<T>(new[] { rows, cols });
-        double bound = 1.0 / Math.Sqrt(cols);
-        for (int i = 0; i < tensor.Length; i++) tensor[i] = NumOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
-        return tensor;
+        T bound = NumOps.FromDouble(1.0 / Math.Sqrt(cols));
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return AiDotNet.Helpers.ArenaOwnership.Owned(
+            Engine.TensorRandomUniformRange<T>(new[] { rows, cols }, NumOps.Negate(bound), bound, random.Next()));
     }
 
     /// <inheritdoc/>
@@ -216,10 +218,11 @@ public partial class PickGraphLayer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> Uniform(int[] shape, double bound, Random random, bool centered)
     {
-        var tensor = new Tensor<T>(shape);
-        for (int i = 0; i < tensor.Length; i++)
-            tensor[i] = NumOps.FromDouble(centered ? ((random.NextDouble() * 2) - 1) * bound : random.NextDouble() * bound);
-        return tensor;
+        T low = centered ? NumOps.FromDouble(-bound) : NumOps.Zero;
+        T high = NumOps.FromDouble(bound);
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return AiDotNet.Helpers.ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(shape, low, high, random.Next()));
     }
 
     /// <inheritdoc/>

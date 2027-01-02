@@ -227,21 +227,19 @@ public partial class TimeEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         }
 
         // Initialize weights with Xavier/Glorot
-        for (int i = 0; i < embeddingDim; i++)
+        var w1Raw = new double[embeddingDim * outputDim];
+        for (int i = 0; i < w1Raw.Length; i++)
         {
-            for (int j = 0; j < outputDim; j++)
-            {
-                _linear1Weights[i, j] = NumOps.FromDouble((random.NextDouble() * 2 - 1) * scale1);
-            }
+            w1Raw[i] = (random.NextDouble() * 2 - 1) * scale1;
         }
+        new Tensor<double>(w1Raw, [embeddingDim, outputDim]).Cast<T>().AsSpan().CopyTo(_linear1Weights.AsWritableSpan());
 
-        for (int i = 0; i < outputDim; i++)
+        var w2Raw = new double[outputDim * outputDim];
+        for (int i = 0; i < w2Raw.Length; i++)
         {
-            for (int j = 0; j < outputDim; j++)
-            {
-                _linear2Weights[i, j] = NumOps.FromDouble((random.NextDouble() * 2 - 1) * scale2);
-            }
+            w2Raw[i] = (random.NextDouble() * 2 - 1) * scale2;
         }
+        new Tensor<double>(w2Raw, [outputDim, outputDim]).Cast<T>().AsSpan().CopyTo(_linear2Weights.AsWritableSpan());
 
         // Register trainable parameters for GPU memory optimization
         RegisterTrainableParameter(_linear1Weights, PersistentTensorRole.Weights);

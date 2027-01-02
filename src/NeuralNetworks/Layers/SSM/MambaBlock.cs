@@ -486,13 +486,14 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         var dtRandom = Random;
         double logDeltaMin = Math.Log(_deltaMin);
         double logDeltaMax = Math.Log(_deltaMax);
-        for (int i = 0; i < _dtProjectionBias.Length; i++)
+        var dtBiasData = new double[_dtProjectionBias.Length];
+        for (int i = 0; i < dtBiasData.Length; i++)
         {
             double dt = Math.Exp(logDeltaMin + (dtRandom.NextDouble() * (logDeltaMax - logDeltaMin)));
             // log(expm1(dt)), written so that a small dt does not lose precision to cancellation.
-            double inverseSoftplus = dt < 1e-3 ? Math.Log(dt) + (dt / 2.0) : Math.Log(Math.Exp(dt) - 1.0);
-            _dtProjectionBias[i] = NumOps.FromDouble(inverseSoftplus);
+            dtBiasData[i] = dt < 1e-3 ? Math.Log(dt) + (dt / 2.0) : Math.Log(Math.Exp(dt) - 1.0);
         }
+        Engine.TensorCopy(new Tensor<double>(dtBiasData, _dtProjectionBias._shape).Cast<T>(), _dtProjectionBias);
 
         // Initialize A_log: log of the S4D-Lin initialization
         // A = -exp(A_log) where A_log[d, n] = log(n + 1)

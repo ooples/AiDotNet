@@ -786,33 +786,43 @@ public static class InputContractValidator
 
         if (domain.Kind == LayerInputDomainKind.Continuous) return;
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < input.Length; i++)
+        var raw = (input.IsContiguous ? input : input.Contiguous()).AsSpan();
+        if (raw.Length == 0) return;
+
+        int chunkSize = Math.Min(raw.Length, AiDotNet.Helpers.ConversionsHelper.ConversionChunkSize);
+        var chunk = new double[chunkSize];
+        for (int offset = 0; offset < raw.Length; offset += chunkSize)
         {
-            double value = numOps.ToDouble(input[i]);
-            bool valid = domain.Kind switch
+            int count = Math.Min(chunkSize, raw.Length - offset);
+            AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(raw.Slice(offset, count), chunk.AsSpan(0, count));
+            for (int j = 0; j < count; j++)
             {
-                LayerInputDomainKind.IntegerIndices => !double.IsNaN(value) && !double.IsInfinity(value)
-                    && value == Math.Truncate(value)
-                    && value >= domain.MinInclusive
-                    && value < domain.MaxExclusive,
-                LayerInputDomainKind.BooleanMask => value is 0.0 or 1.0,
-                LayerInputDomainKind.AdditiveMask => !double.IsNaN(value) && value <= 0.0,
-                _ => true
-            };
+                double value = chunk[j];
+                bool valid = domain.Kind switch
+                {
+                    LayerInputDomainKind.IntegerIndices => !double.IsNaN(value) && !double.IsInfinity(value)
+                        && value == Math.Truncate(value)
+                        && value >= domain.MinInclusive
+                        && value < domain.MaxExclusive,
+                    LayerInputDomainKind.BooleanMask => value is 0.0 or 1.0,
+                    LayerInputDomainKind.AdditiveMask => !double.IsNaN(value) && value <= 0.0,
+                    _ => true
+                };
 
-            if (valid) continue;
+                if (valid) continue;
 
-            string requirement = domain.Kind switch
-            {
-                LayerInputDomainKind.IntegerIndices =>
-                    $"requires token indices in [{domain.MinInclusive}, {domain.MaxExclusive})",
-                LayerInputDomainKind.BooleanMask => "requires a Boolean mask containing only 0 or 1",
-                LayerInputDomainKind.AdditiveMask => "requires an additive mask containing zero or negative values",
-                _ => $"requires {domain}"
-            };
-            throw new InputContractViolationException(
-                $"{ownerName}.{portName} {requirement}, but element {i} is {value}.", portName);
+                int i = offset + j;
+                string requirement = domain.Kind switch
+                {
+                    LayerInputDomainKind.IntegerIndices =>
+                        $"requires token indices in [{domain.MinInclusive}, {domain.MaxExclusive})",
+                    LayerInputDomainKind.BooleanMask => "requires a Boolean mask containing only 0 or 1",
+                    LayerInputDomainKind.AdditiveMask => "requires an additive mask containing zero or negative values",
+                    _ => $"requires {domain}"
+                };
+                throw new InputContractViolationException(
+                    $"{ownerName}.{portName} {requirement}, but element {i} is {value}.", portName);
+            }
         }
     }
 
@@ -868,9 +878,10 @@ public static class InputContractTensorFactory
 
         var tensor = new Tensor<T>(shape);
         var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < tensor.Length; i++)
+        var values = new double[tensor.Length];
+        for (int i = 0; i < values.Length; i++)
         {
-            double value = domain.Kind switch
+            values[i] = domain.Kind switch
             {
                 LayerInputDomainKind.IntegerIndices =>
                     random.Next(domain.MinInclusive, domain.MaxExclusive),
@@ -884,8 +895,8 @@ public static class InputContractTensorFactory
                 // unconstrained default.
                 _ => random.NextDouble() * 2.0 - 1.0
             };
-            tensor[i] = numOps.FromDouble(value);
         }
+        Array.ConvertAll(values, numOps.FromDouble).AsSpan().CopyTo(tensor.AsWritableSpan());
 
         InputContractValidator.ValidateValues(tensor, domain, nameof(InputContractTensorFactory), "output");
         return tensor;
