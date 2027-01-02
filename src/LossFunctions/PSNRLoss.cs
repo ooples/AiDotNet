@@ -59,13 +59,13 @@ public class PSNRLoss<T> : LossFunctionBase<T>
             return ComputeBatchedPsnrDirectCpu(predicted.AsSpan(), actual.AsSpan(), batch: 1, inner: predicted.Length, _weight * Scale);
         }
 
-        double sum = 0;
-        for (int i = 0; i < predicted.Length; i++)
+        if (predicted.Length == 0)
         {
-            double diff = NumOps.ToDouble(predicted[i]) - NumOps.ToDouble(actual[i]);
-            sum += diff * diff;
+            return NumOps.FromDouble(_weight * Scale * Math.Log(Epsilon));
         }
-        double mse = predicted.Length == 0 ? 0 : sum / predicted.Length;
+
+        var diff = Engine.Subtract(predicted, actual);
+        double mse = NumOps.ToDouble(Engine.DotProduct(diff, diff)) / predicted.Length;
         return NumOps.FromDouble(_weight * Scale * Math.Log(mse + Epsilon));
     }
 

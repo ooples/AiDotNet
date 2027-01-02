@@ -275,16 +275,7 @@ public class InducingPointKernel<T> : IKernelFunction<T>, IColumnKernel<T>
             throw new InvalidOperationException("Matrices not properly initialized.");
         }
 
-        // Return a copy
-        var copy = new Matrix<T>(_Kzz.Rows, _Kzz.Columns);
-        for (int i = 0; i < _Kzz.Rows; i++)
-        {
-            for (int j = 0; j < _Kzz.Columns; j++)
-            {
-                copy[i, j] = _Kzz[i, j];
-            }
-        }
-        return copy;
+        return _Kzz.Clone();
     }
 
     /// <summary>
@@ -303,16 +294,7 @@ public class InducingPointKernel<T> : IKernelFunction<T>, IColumnKernel<T>
             throw new InvalidOperationException("Matrices not properly initialized.");
         }
 
-        // Return a copy
-        var copy = new Matrix<T>(_Lzz.Rows, _Lzz.Columns);
-        for (int i = 0; i < _Lzz.Rows; i++)
-        {
-            for (int j = 0; j < _Lzz.Columns; j++)
-            {
-                copy[i, j] = _Lzz[i, j];
-            }
-        }
-        return copy;
+        return _Lzz.Clone();
     }
 
     /// <summary>
@@ -362,36 +344,42 @@ public class InducingPointKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     #region Helper Methods
 
     /// <summary>
-    /// Cholesky decomposition.
+    /// Clamped Cholesky fallback used when <see cref="LinalgDispatch{T}.CholeskyEx"/> reports a
+    /// numerically non-positive-definite inducing covariance matrix.
     /// </summary>
-    private Matrix<T> CholeskyDecomposition(Matrix<T> A)
+    private static Matrix<T> CholeskyDecomposition(Matrix<T> A)
     {
         int n = A.Rows;
-        var L = new Matrix<T>(n, n);
+        var aTensor = Tensor<T>.FromMatrix(A).Cast<double>();
+        var aSpan = aTensor.AsSpan();
+        var lBuf = new double[n * n];
 
         for (int i = 0; i < n; i++)
         {
+            int rowI = i * n;
             for (int j = 0; j <= i; j++)
             {
-                double sum = 0;
+                int rowJ = j * n;
+                double sum = 0.0;
                 for (int k = 0; k < j; k++)
                 {
-                    sum += _numOps.ToDouble(L[i, k]) * _numOps.ToDouble(L[j, k]);
+                    sum += lBuf[rowI + k] * lBuf[rowJ + k];
                 }
 
                 if (i == j)
                 {
-                    double val = _numOps.ToDouble(A[i, i]) - sum;
-                    L[i, j] = _numOps.FromDouble(Math.Sqrt(Math.Max(val, 1e-10)));
+                    double val = aSpan[rowI + i] - sum;
+                    lBuf[rowI + j] = Math.Sqrt(Math.Max(val, 1e-10));
                 }
                 else
                 {
-                    double ljj = _numOps.ToDouble(L[j, j]);
-                    L[i, j] = _numOps.FromDouble((_numOps.ToDouble(A[i, j]) - sum) / ljj);
+                    double ljj = lBuf[rowJ + j];
+                    lBuf[rowI + j] = (aSpan[rowI + j] - sum) / ljj;
                 }
             }
         }
-        return L;
+
+        return new Tensor<double>(lBuf, new[] { n, n }).Cast<T>().ToMatrix();
     }
 
     /// <summary>
