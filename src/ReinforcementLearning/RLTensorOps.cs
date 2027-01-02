@@ -2044,14 +2044,14 @@ internal static class RLTensorOps
         }
         else
         {
-            var span = state.AsSpan();
+            var doubles = state.AsTensor().Cast<double>().AsSpan();
             for (int i = 0; i < n; i++)
             {
                 if (i > 0)
                 {
                     sb.Append(',');
                 }
-                sb.Append(Convert.ToDouble(span[i]).ToString(format, formatProvider));
+                sb.Append(doubles[i].ToString(format, formatProvider));
             }
         }
 
@@ -2098,12 +2098,7 @@ internal static class RLTensorOps
             return result;
         }
 
-        var span = values.AsSpan();
-        for (int i = 0; i < n; i++)
-        {
-            result[i] = Convert.ToDouble(span[i]);
-        }
-        return result;
+        return values.AsTensor().Cast<double>().ToArray();
     }
 
     /// <summary>Creates a <see cref="Vector{T}"/> from a <see cref="double"/> array via span access.</summary>
@@ -2141,12 +2136,7 @@ internal static class RLTensorOps
             return result;
         }
 
-        var dstSpan = result.AsWritableSpan();
-        for (int i = 0; i < n; i++)
-        {
-            dstSpan[i] = (T)Convert.ChangeType(values[i], typeof(T), System.Globalization.CultureInfo.InvariantCulture);
-        }
-        return result;
+        return new Tensor<double>(values, new[] { n }).Cast<T>().ToVector();
     }
 
     /// <summary>
@@ -2171,8 +2161,9 @@ internal static class RLTensorOps
         }
 
         var rewardVec = Vector<T>.FromEnumerable(rewards);
-        double gamma = Convert.ToDouble(discountFactor);
-        double running = bootstrap is null ? 0.0 : Convert.ToDouble(bootstrap);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        double gamma = numOps.ToDouble(discountFactor);
+        double running = bootstrap is null ? 0.0 : numOps.ToDouble(bootstrap);
 
         if (typeof(T) == typeof(double))
         {
