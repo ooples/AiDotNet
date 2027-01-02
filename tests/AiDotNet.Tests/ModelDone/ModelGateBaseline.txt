@@ -14,7 +14,6 @@
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Foundation.SAM21`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Document.OCR.TextRecognition.SVTR`1|Single.Unchanged

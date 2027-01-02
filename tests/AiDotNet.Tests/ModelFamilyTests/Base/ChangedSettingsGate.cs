@@ -80,7 +80,7 @@ internal static class ChangedSettingsGate
         // Why a step that was to run compiled did not, during the current check.
         string? uncompiledReason = null;
 
-        List<double[]> Train(bool compile, Action<NeuralNetworkBase<T>>? change)
+        List<double[]> Train(bool compile, Action<NeuralNetworkBase<T>>? change, bool perturb = false)
         {
             using var network = create();
             network.SetTrainingMode(true);
@@ -89,6 +89,7 @@ internal static class ChangedSettingsGate
             {
                 TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
                 CompiledTapeTrainingStep<T>.Invalidate(network);
+                if (perturb) MoveByOneRoundingUnit(network);
                 for (int i = 0; i < StepsBefore; i++) step(network);
                 change?.Invoke(network);
                 var log = EagerTrainingLog.Collect();
@@ -121,11 +122,36 @@ internal static class ChangedSettingsGate
         }
 
         List<double[]>? unchanged = null, unchangedCompiled = null;
+        // How far the uncompiled steps themselves move when every starting weight is off by one rounding unit: a compiled
+        // step that adds or reduces in another order is off by about that much after its first operation. A model whose
+        // training amplifies rounding (Adam normalizing the rounding noise of a gradient that is exactly zero, such as that
+        // of a bias in front of instance normalization) ends that far apart whichever way it is computed. Measured once,
+        // and only when the plain comparison fails.
+        double? roundingDrift = null;
+        double RoundingDrift()
+        {
+            if (roundingDrift is { } known) return known;
+            if (unchanged is not { } reference) return 0;
+            double drift = Distance(reference, Train(compile: false, change: null, perturb: true));
+            roundingDrift = drift;
+            return drift;
+        }
+
+        string? Compare(List<double[]> uncompiled, List<double[]> compiled)
+        {
+            var failure = Disagreement(start, uncompiled, compiled, tolerance);
+            if (failure is null) return null;
+            double gap = Distance(uncompiled, compiled), drift = RoundingDrift();
+            return gap <= RoundingAmplification * drift ? null
+                : failure + string.Format(CultureInfo.InvariantCulture,
+                    "; starting weights one rounding unit apart end only {0:E2} apart uncompiled", drift);
+        }
+
         Report("Unchanged", () =>
         {
             unchanged = Train(compile: false, change: null);
             unchangedCompiled = Train(compile: true, change: null);
-            return Disagreement(start, unchanged, unchangedCompiled, tolerance);
+            return Compare(unchanged, unchangedCompiled);
         });
 
         if (unchanged is { } reference && unchangedCompiled is { } compiledReference)
@@ -160,12 +186,38 @@ internal static class ChangedSettingsGate
                 if (Distance(reference, uncompiled) == 0) return "changing it does not change the training step";
                 var compiled = Train(compile: true, change);
                 if (Distance(compiledReference, compiled) == 0) return "changing it does not reach the compiled training step";
-                return comparable ? Disagreement(start, uncompiled, compiled, tolerance) : null;
+                return comparable ? Compare(uncompiled, compiled) : null;
             });
         }
 
         ModelGateRecords.Enforce(ModelGateRecords.ChangedSettingsGate, model, failures, measured.Contains);
         return outcomes;
+    }
+
+    /// <summary>
+    /// How much further than the rounding control (<see cref="MoveByOneRoundingUnit{T}"/>) a compiled step may end from the
+    /// uncompiled one. The two differ by rounding at many operations of every step, the control by one unit once, so they
+    /// agree in order of magnitude, not exactly; a step that leaves out or repeats part of the update ends much further.
+    /// </summary>
+    private const double RoundingAmplification = 4;
+
+    /// <summary>
+    /// Moves every weight by one unit in the last place of its type, up or down at random (a fixed seed), before training:
+    /// the size of the difference one operation in another order makes.
+    /// </summary>
+    private static void MoveByOneRoundingUnit<T>(NeuralNetworkBase<T> network)
+    {
+        double unit = typeof(T) == typeof(float) ? Math.Pow(2, -23) : Math.Pow(2, -52);
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        var weights = network.GetParameters();
+        var random = new Random(17);
+        for (int i = 0; i < weights.Length; i++)
+        {
+            double value = ops.ToDouble(weights[i]);
+            weights[i] = ops.FromDouble(value * (1 + (random.Next(2) == 0 ? -unit : unit)));
+        }
+
+        network.SetParameters(weights);
     }
 
     private static IEnumerable<PropertyInfo> Changeable<T>(Type type) => type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
