@@ -53,11 +53,8 @@ public partial class FrozenBatchNormLayer<T> : LayerBase<T>
         _runningVariance = new Tensor<T>(new[] { channels });
         _scale = new Tensor<T>(new[] { channels });
         _shift = new Tensor<T>(new[] { channels });
-        for (int c = 0; c < channels; c++)
-        {
-            _runningVariance[c] = NumOps.One;
-            _scale[c] = NumOps.One;
-        }
+        _runningVariance.Fill(NumOps.One);
+        _scale.Fill(NumOps.One);
     }
 
     /// <summary>The running mean μ <c>[channels]</c>.</summary>
@@ -78,14 +75,9 @@ public partial class FrozenBatchNormLayer<T> : LayerBase<T>
         if (input.Rank < 2 || input.Shape[1] != _channels)
             throw new ArgumentException($"Expected [batch, {_channels}, ...], got [{string.Join(", ", input.Shape)}].", nameof(input));
         // y = x · a + b with a = γ / √(σ² + ε) and b = β − μ · a, broadcast along every axis but the channels.
-        var a = new Tensor<T>(new[] { _channels });
-        var b = new Tensor<T>(new[] { _channels });
-        for (int c = 0; c < _channels; c++)
-        {
-            double scale = NumOps.ToDouble(_scale[c]) / Math.Sqrt(NumOps.ToDouble(_runningVariance[c]) + _epsilon);
-            a[c] = NumOps.FromDouble(scale);
-            b[c] = NumOps.FromDouble(NumOps.ToDouble(_shift[c]) - NumOps.ToDouble(_runningMean[c]) * scale);
-        }
+        var varPlusEps = Engine.TensorAddScalar(_runningVariance, NumOps.FromDouble(_epsilon));
+        var a = Engine.TensorDivide(_scale, Engine.TensorSqrt(varPlusEps));
+        var b = Engine.TensorSubtract(_shift, Engine.TensorMultiply(_runningMean, a));
         var shape = new int[input.Rank];
         var tiles = new int[input.Rank];
         for (int d = 0; d < input.Rank; d++)

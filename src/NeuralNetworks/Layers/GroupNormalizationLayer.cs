@@ -138,11 +138,10 @@ public partial class GroupNormalizationLayer<T> : LayerBase<T>
     {
         if (gamma.Length != _numChannels || beta.Length != _numChannels)
             throw new ArgumentException($"Expected {_numChannels} scale and shift values, got {gamma.Length} and {beta.Length}.");
-        for (int c = 0; c < _numChannels; c++)
-        {
-            _gamma[c] = NumOps.FromDouble(gamma[c]);
-            _beta[c] = NumOps.FromDouble(beta[c]);
-        }
+        int gIdx = 0;
+        ConversionsHelper.FillFromSamples(_gamma.AsWritableSpan(), () => gamma[gIdx++]);
+        int bIdx = 0;
+        ConversionsHelper.FillFromSamples(_beta.AsWritableSpan(), () => beta[bIdx++]);
         Engine.InvalidatePersistentTensor(_gamma);
         Engine.InvalidatePersistentTensor(_beta);
     }

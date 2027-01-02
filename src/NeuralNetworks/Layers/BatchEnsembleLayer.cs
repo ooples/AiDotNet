@@ -277,12 +277,9 @@ public partial class BatchEnsembleLayer<T> : LayerBase<T>, IShapeContract
                 unchecked((int)((uint)RandomSeed.Value * 2654435761u ^ (uint)call)))
             : RandomHelper.CreateSecureRandom();
 
-        for (int i = 0; i < tensor.Length; i++)
-        {
-            // Initialize around 1.0 with uniform noise in [-scale, +scale]
-            double value = 1.0 + (random.NextDouble() * 2.0 - 1.0) * scale;
-            tensor[i] = NumOps.FromDouble(value);
-        }
+        ConversionsHelper.FillFromSamples(
+            tensor.AsWritableSpan(),
+            () => 1.0 + (random.NextDouble() * 2.0 - 1.0) * scale);
     }
 
     /// <summary>

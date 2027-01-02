@@ -218,15 +218,30 @@ public partial class GaussianMixtureClassifierLayer<T> : LayerBase<T>, IShapeCon
             }
         }
 
-        for (int m = 0; m < k; m++)
-        {
-            _logWeights[c, m] = NumOps.FromDouble(Math.Log(Math.Max(weights[m], 1e-12)));
-            for (int j = 0; j < d; j++)
+        int logWIdx = 0;
+        ConversionsHelper.FillFromSamples(
+            _logWeights.AsWritableSpan().Slice(c * k, k),
+            () => Math.Log(Math.Max(weights[logWIdx++], 1e-12)));
+        int meanIdx = 0;
+        ConversionsHelper.FillFromSamples(
+            _means.AsWritableSpan().Slice(c * k * d, k * d),
+            () =>
             {
-                _means[c, m, j] = NumOps.FromDouble(means[m][j]);
-                _logVariances[c, m, j] = NumOps.FromDouble(Math.Log(variances[m][j]));
-            }
-        }
+                int m = meanIdx / d;
+                int j = meanIdx % d;
+                meanIdx++;
+                return means[m][j];
+            });
+        int varIdx = 0;
+        ConversionsHelper.FillFromSamples(
+            _logVariances.AsWritableSpan().Slice(c * k * d, k * d),
+            () =>
+            {
+                int m = varIdx / d;
+                int j = varIdx % d;
+                varIdx++;
+                return Math.Log(variances[m][j]);
+            });
     }
 
     // K-means distance scaled per feature, so a large-valued feature does not decide the clustering alone.

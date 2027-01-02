@@ -1690,7 +1690,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
 
         if (actualInputSize > sharedInputSize)
         {
-            T scale = NumOps.FromDouble(Math.Sqrt(2.0 / (actualInputSize + outputSize)));
+            double scale = Math.Sqrt(2.0 / (actualInputSize + outputSize));
             // #1643: reproducible weight resize. A lazily-sized DenseLayer that is materialized at
             // one input width and then forwarded at a larger width (e.g. NTM's controller Dense:
             // GetParameters() resolves it before ForwardTape feeds it the wider concat) lands here
@@ -1703,13 +1703,8 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
             var random = RandomSeed.HasValue
                 ? RandomHelper.CreateSeededRandom(RandomSeed.Value)
                 : RandomHelper.CreateSecureRandom();
-            for (int i = sharedInputSize; i < actualInputSize; i++)
-            {
-                for (int o = 0; o < outputSize; o++)
-                {
-                    resizedWeights[i, o] = NumOps.Multiply(scale, NumOps.FromDouble(random.NextDouble() * 2 - 1));
-                }
-            }
+            var tailSpan = resizedWeights.AsWritableSpan().Slice(sharedInputSize * outputSize);
+            ConversionsHelper.FillFromSamples(tailSpan, () => scale * (random.NextDouble() * 2 - 1));
         }
 
         // Move the engine's persistent-tensor registration onto the new tensor, in place. Training

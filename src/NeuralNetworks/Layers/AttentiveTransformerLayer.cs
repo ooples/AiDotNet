@@ -281,24 +281,10 @@ public partial class AttentiveTransformerLayer<T> : LayerBase<T>, IShapeContract
     public T ComputeSparsityLoss(Tensor<T> attentionMask)
     {
         int batchSize = attentionMask.Shape[0];
-        int numFeatures = attentionMask.Shape[1];
-        var totalEntropy = NumOps.Zero;
-        var epsilon = NumOps.FromDouble(1e-15); // For numerical stability
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            var entropy = NumOps.Zero;
-            for (int f = 0; f < numFeatures; f++)
-            {
-                var p = attentionMask[b * numFeatures + f];
-                // Add epsilon to avoid log(0)
-                var pSafe = NumOps.Add(p, epsilon);
-                // -p * log(p)
-                var term = NumOps.Multiply(NumOps.Negate(p), NumOps.Log(pSafe));
-                entropy = NumOps.Add(entropy, term);
-            }
-            totalEntropy = NumOps.Add(totalEntropy, entropy);
-        }
+        var epsTensor = Tensor<T>.CreateDefault(attentionMask._shape, NumOps.FromDouble(1e-15));
+        var pSafe = Engine.TensorAdd(attentionMask, epsTensor);
+        var terms = Engine.TensorMultiply(Engine.TensorNegate(attentionMask), Engine.TensorLog(pSafe));
+        var totalEntropy = Engine.TensorSum(terms);
 
         // Average over batch
         return NumOps.Divide(totalEntropy, NumOps.FromDouble(batchSize));

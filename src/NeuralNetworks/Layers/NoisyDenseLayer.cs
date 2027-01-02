@@ -226,17 +226,8 @@ public partial class NoisyDenseLayer<T> : LayerBase<T>, IShapeContract
     {
         // Fortunato 2017 Eq. 17: μ ~ U(-range, range), σ = constant init.
         double range = 1.0 / Math.Sqrt(_inputSize);
-        for (int i = 0; i < _inputSize; i++)
-        {
-            for (int j = 0; j < _outputSize; j++)
-            {
-                _muWeights[i, j] = NumOps.FromDouble((_rng.NextDouble() * 2.0 - 1.0) * range);
-            }
-        }
-        for (int j = 0; j < _outputSize; j++)
-        {
-            _muBiases[j] = NumOps.FromDouble((_rng.NextDouble() * 2.0 - 1.0) * range);
-        }
+        ConversionsHelper.FillFromSamples(_muWeights.AsWritableSpan(), () => (_rng.NextDouble() * 2.0 - 1.0) * range);
+        ConversionsHelper.FillFromSamples(_muBiases.AsWritableSpan(), () => (_rng.NextDouble() * 2.0 - 1.0) * range);
 
         // σ draws nothing from the RNG, so filling it after the μ draws is equivalent.
         T sigma = NumOps.FromDouble(_sigmaInit);
@@ -373,12 +364,10 @@ public partial class NoisyDenseLayer<T> : LayerBase<T>, IShapeContract
         // Sample raw Gaussian vectors. RNG is intrinsically scalar; we
         // populate two Tensor<T>s in one pass per side.
         var rawIn = new Tensor<T>([_inputSize, 1]);
-        for (int i = 0; i < _inputSize; i++)
-            rawIn[i, 0] = NumOps.FromDouble(SampleStandardNormal());
+        ConversionsHelper.FillFromSamples(rawIn.AsWritableSpan(), SampleStandardNormal);
 
         var rawOut = new Tensor<T>([1, _outputSize]);
-        for (int j = 0; j < _outputSize; j++)
-            rawOut[0, j] = NumOps.FromDouble(SampleStandardNormal());
+        ConversionsHelper.FillFromSamples(rawOut.AsWritableSpan(), SampleStandardNormal);
 
         // Signed-sqrt transform f(x) = sign(x) · √|x|. Engine ops:
         //   f(x) = sign(x) · sqrt(|x|) = sign(x) · sqrt(x · sign(x))
