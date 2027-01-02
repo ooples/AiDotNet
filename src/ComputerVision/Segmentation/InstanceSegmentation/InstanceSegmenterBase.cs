@@ -710,8 +710,7 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
             confValues[i] = instances[i].Confidence;
         }
 
-        using var confTensor = AiDotNetEngine.Current.TensorCast<T, double>(new Tensor<T>(confValues, new[] { confValues.Length }));
-        var confDoubles = confTensor.ToArray();
+        var confDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(confValues));
 
         var sorted = Enumerable.Range(0, instances.Count)
             .OrderByDescending(idx => confDoubles[idx])

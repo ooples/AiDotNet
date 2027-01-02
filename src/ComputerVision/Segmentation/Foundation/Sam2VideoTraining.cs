@@ -291,8 +291,12 @@ internal sealed class Sam2VideoTraining<T>
                 // The bank keeps detached memories, as the official code stores them.
                 if (tracker.Bank is not null)
                 {
-                    using var iouDouble = _engine.TensorCast<T, double>(heads.Iou);
-                    tracker.Bank.Add(Detached(output.Memory), Detached(conditioned), iouDouble.Data.Span[0]);
+                    double iouScore;
+                    using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                    {
+                        iouScore = ConversionsHelper.ToDoubles<T>(heads.Iou.Contiguous().Data.Span.Slice(0, 1))[0];
+                    }
+                    tracker.Bank.Add(Detached(output.Memory), Detached(conditioned), iouScore);
                 }
             }
             foreach (var prediction in predictions)

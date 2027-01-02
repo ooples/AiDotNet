@@ -329,8 +329,12 @@ public static class SegmentationTensorOps
         if (totalPixels == 0)
             return (new Tensor<T>([h, w]), 0);
 
-        using var classDouble = AiDotNetEngine.Current.TensorCast<T, double>(classMap);
-        var srcVals = classDouble.Data.Span;
+        double[] srcVals;
+        using (new NoGradScope<T>())
+        {
+            srcVals = ConversionsHelper.ToDoubles<T>(classMap.Contiguous().Data.Span);
+        }
+
         var outLabels = new double[totalPixels];
         var visited = new bool[totalPixels];
         int componentCount = 0;
@@ -373,7 +377,8 @@ public static class SegmentationTensorOps
             }
         }
 
-        var labelMap = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(outLabels, new[] { h, w }));
+        var labelMap = new Tensor<T>(new[] { h, w });
+        ConversionsHelper.FromDoubles<T>(outLabels, labelMap.AsWritableSpan());
         return (labelMap, componentCount);
     }
 

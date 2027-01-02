@@ -121,28 +121,25 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
         var instances = new List<InstanceMask<T>>();
         double confidenceThreshold = NumOps.ToDouble(Options.ConfidenceThreshold);
         int count = Math.Min(bboxes.Count, Options.MaxDetections);
-        T[] scoresT = Array.Empty<T>();
-        if (count > 0)
-        {
-            var scoreSlice = new double[count];
-            for (int i = 0; i < count; i++)
-            {
-                scoreSlice[i] = scores[i];
-            }
-
-            using var scoreTensor = AiDotNetEngine.Current.TensorCast<double, T>(
-                new Tensor<double>(scoreSlice, new[] { count }));
-            scoresT = scoreTensor.ToArray();
-        }
-
+        var keptIndices = new List<int>(count);
+        var keptScores = new List<double>(count);
         for (int i = 0; i < count; i++)
         {
+            if (scores[i] < confidenceThreshold)
+                continue;
+            keptIndices.Add(i);
+            keptScores.Add(scores[i]);
+        }
+
+        T[] scoresT = keptScores.Count > 0
+            ? AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(keptScores.ToArray())
+            : Array.Empty<T>();
+
+        for (int k = 0; k < keptIndices.Count; k++)
+        {
+            int i = keptIndices[k];
             var box = bboxes[i];
             int classId = labels[i];
-            double confidence = scores[i];
-
-            if (confidence < confidenceThreshold)
-                continue;
 
             // Get RoI features for coefficient prediction
             var roiFeatures = ExtractRoIFeatures(neckFeatures[0], box, imageHeight, imageWidth);
@@ -164,7 +161,7 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
             // Binarize
             var binaryMask = BinarizeMask(fullMask, Options.MaskThreshold);
 
-            instances.Add(new InstanceMask<T>(box, binaryMask, classId, scoresT[i]));
+            instances.Add(new InstanceMask<T>(box, binaryMask, classId, scoresT[k]));
         }
 
         // Apply mask NMS

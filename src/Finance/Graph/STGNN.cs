@@ -999,8 +999,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
         {
             // NaN sorts first under the default double comparer; keep that exact ordering.
-            using var gridDoubles = Engine.TensorCast<T, double>(grid);
-            var gridSpan = gridDoubles.Data.Span;
+            var gridSpan = ConversionsHelper.ToDoubles<T>(grid.Contiguous().Data.Span);
             int n = samples.Count;
             var outDoubles = new double[quantiles.Length * len];
             var col = new double[n];
@@ -1018,9 +1017,10 @@ public partial class STGNN<T> : ForecastingModelBase<T>
                 }
             }
 
-            return quantiles.Length == 0 || len == 0
-                ? new Tensor<T>(new[] { quantiles.Length, len })
-                : Engine.TensorCast<double, T>(new Tensor<double>(outDoubles, new[] { quantiles.Length, len }));
+            var result = new Tensor<T>(new[] { quantiles.Length, len });
+            if (outDoubles.Length > 0)
+                ConversionsHelper.FromDoubles<T>(outDoubles, result.AsWritableSpan());
+            return result;
         }
 
         var sorted = Engine.TensorSort(grid, 0, false).Values;

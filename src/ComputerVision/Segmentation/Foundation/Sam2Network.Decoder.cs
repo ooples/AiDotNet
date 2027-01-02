@@ -320,8 +320,8 @@ internal sealed partial class Sam2Network<T>
         var c = Configuration;
         var invStd = new double[c.PixelStd.Length];
         for (int i = 0; i < c.PixelStd.Length; i++) invStd[i] = 1.0 / c.PixelStd[i];
-        var mean = _engine.TensorCast<double, T>(new Tensor<double>(c.PixelMean, new[] { 1, 3, 1, 1 }));
-        var inverse = _engine.TensorCast<double, T>(new Tensor<double>(invStd, new[] { 1, 3, 1, 1 }));
+        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(c.PixelMean)));
+        var inverse = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(invStd)));
         var shape = images.Shape.ToArray();
         return _engine.TensorMultiply(_engine.TensorSubtract(images, _engine.TensorBroadcastTo(mean, shape)), _engine.TensorBroadcastTo(inverse, shape));
     }

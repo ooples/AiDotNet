@@ -345,8 +345,12 @@ internal sealed class Sam2VideoTracker<T>
             var (heads, conditioned) = Step(t, prompt is not null, frameFeatures, prompt, reverse: false);
             var output = new Sam2FrameOutput<T> { LowRes = heads.Low, HighRes = heads.High, Pointer = heads.Pointer, ObjectScore = heads.Score(NumOps) };
             output.Memory = EncodeMemory(frameFeatures.Features, heads.High, output.ObjectScore, prompt?.Points is not null);
-            using var iouDouble = _engine.TensorCast<T, double>(heads.Iou);
-            Bank.Add(output.Memory, conditioned, iouDouble.Data.Span[0]);
+            double iouScore;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                iouScore = ConversionsHelper.ToDoubles<T>(heads.Iou.Contiguous().Data.Span.Slice(0, 1))[0];
+            }
+            Bank.Add(output.Memory, conditioned, iouScore);
             outputs[t] = output;
         }
         return outputs;

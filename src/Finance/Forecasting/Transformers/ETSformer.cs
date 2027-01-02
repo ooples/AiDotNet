@@ -1078,27 +1078,42 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             return parts.Count == 1 ? parts[0].Contiguous() : Engine.TensorConcatenate(parts.ToArray(), 1);
         }
 
-        // General fallback using flat contiguous span copies (no per-element tensor indexing).
+        // General fallback using per-timestep span copies (never striding across timestep boundaries).
         var srcIn = input.Contiguous().Data.Span;
         var srcPred = prediction.Contiguous().Data.Span;
         var dst = newInput.AsWritableSpan();
         int inBatchStride = seqLen * features;
-        int predStepsDim = prediction.Shape[1];
-        int predFeatDim = prediction.Shape[2];
+        int predBatchDim = prediction.Rank >= 1 ? prediction.Shape[0] : 0;
+        int predStepsDim = prediction.Rank >= 2 ? prediction.Shape[1] : 0;
+        int predFeatDim = prediction.Rank >= 3 ? prediction.Shape[2] : 0;
         int predBatchStride = predStepsDim * predFeatDim;
+        int copyFeats = Math.Min(features, predFeatDim);
+        int validBatches = Math.Min(batchSize, predBatchDim);
 
         for (int b = 0; b < batchSize; b++)
         {
-            if (keepLen > 0)
+            if (keepLen > 0 && stepsUsed >= 0)
             {
-                srcIn.Slice(b * inBatchStride + stepsUsed * features, keepLen * features)
-                    .CopyTo(dst.Slice(b * inBatchStride, keepLen * features));
+                for (int t = 0; t < keepLen; t++)
+                {
+                    srcIn.Slice(b * inBatchStride + (t + stepsUsed) * features, features)
+                        .CopyTo(dst.Slice(b * inBatchStride + t * features, features));
+                }
             }
 
-            for (int t = 0; t < stepsUsed; t++)
+            if (b < validBatches && copyFeats > 0 && stepsUsed > 0)
             {
-                srcPred.Slice(b * predBatchStride + t * predFeatDim, features)
-                    .CopyTo(dst.Slice(b * inBatchStride + (keepLen + t) * features, features));
+                int copySteps = Math.Min(stepsUsed, predStepsDim);
+                int startSrcStep = Math.Max(0, -keepLen);
+                for (int t = startSrcStep; t < copySteps; t++)
+                {
+                    int dstStep = keepLen + t;
+                    if (dstStep >= 0 && dstStep < seqLen)
+                    {
+                        srcPred.Slice(b * predBatchStride + t * predFeatDim, copyFeats)
+                            .CopyTo(dst.Slice(b * inBatchStride + dstStep * features, copyFeats));
+                    }
+                }
             }
         }
 
@@ -1122,11 +1137,11 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             return new Tensor<T>(new[] { 1, steps, _numFeatures });
 
         int batchSize = predictions[0].Shape[0];
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         if (batchSize > 0 && _numFeatures > 0 && steps > 0
             && predictions.TrueForAll(p => p.Rank == 3 && p.Shape[0] >= batchSize && p.Shape[2] >= _numFeatures))
         {
             // The leading steps of each prediction in order, zero-padded to the requested length (detached).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             var parts = new List<Tensor<T>>();
             int filled = 0;
             foreach (var pred in predictions)
@@ -1151,20 +1166,26 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         int currentStep = 0;
         foreach (var pred in predictions)
         {
-            int predSteps = Math.Min(pred.Shape[1], steps - currentStep);
+            int predStepsDim = pred.Rank >= 2 ? pred.Shape[1] : 0;
+            int predSteps = Math.Min(predStepsDim, steps - currentStep);
             if (predSteps <= 0)
                 continue;
-            var srcSpan = pred.Contiguous().Data.Span;
-            int predStepsDim = pred.Shape[1];
-            int predFeatDim = pred.Shape[2];
-            int predBatchStride = predStepsDim * predFeatDim;
-
-            for (int b = 0; b < batchSize; b++)
+            int predBatchDim = pred.Rank >= 1 ? pred.Shape[0] : 0;
+            int predFeatDim = pred.Rank >= 3 ? pred.Shape[2] : 0;
+            int copyBatches = Math.Min(batchSize, predBatchDim);
+            int copyFeats = Math.Min(_numFeatures, predFeatDim);
+            if (copyBatches > 0 && copyFeats > 0)
             {
-                for (int t = 0; t < predSteps; t++)
+                var srcSpan = pred.Contiguous().Data.Span;
+                int predBatchStride = predStepsDim * predFeatDim;
+
+                for (int b = 0; b < copyBatches; b++)
                 {
-                    srcSpan.Slice(b * predBatchStride + t * predFeatDim, _numFeatures)
-                        .CopyTo(dstSpan.Slice(b * dstBatchStride + (currentStep + t) * _numFeatures, _numFeatures));
+                    for (int t = 0; t < predSteps; t++)
+                    {
+                        srcSpan.Slice(b * predBatchStride + t * predFeatDim, copyFeats)
+                            .CopyTo(dstSpan.Slice(b * dstBatchStride + (currentStep + t) * _numFeatures, copyFeats));
+                    }
                 }
             }
             currentStep += predSteps;

@@ -317,9 +317,8 @@ internal sealed class Sam2Runtime<T>
     public static Tensor<T> FillHoles(Tensor<T> logits, int maxArea)
     {
         int h = logits.Shape[^2], w = logits.Shape[^1];
-        using var logitsDouble = AiDotNetEngine.Current.TensorCast<T, double>(logits);
-        var valuesDouble = logitsDouble.ToArray();
         var filled = logits.ToArray();
+        var valuesDouble = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(filled));
         T fillValue = NumOps.FromDouble(0.1);
         var label = new int[h * w];
         bool changed = false;
@@ -629,9 +628,8 @@ internal sealed class Sam2Runtime<T>
                     lossTerms.Add(_engine.Reshape(trainer.Loss(images, masks, trainer.Draw(masks, random), random), new[] { 1 }));
 
             var stacked = _engine.TensorConcatenate(lossTerms.ToArray(), 0);
-            using var doubles = _engine.TensorCast<T, double>(stacked);
+            var span = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(stacked.Contiguous().Data.Span);
             double total = 0;
-            var span = doubles.Data.Span;
             for (int i = 0; i < span.Length; i++) total += span[i];
             return NumOps.FromDouble(total / ((double)draws * prepared.Count));
         }
