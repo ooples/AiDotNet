@@ -31,7 +31,10 @@ internal sealed partial class Sam2Network<T>
                 var f = Fourier((j + 0.5) / g, (i + 0.5) / g);
                 for (int k = 0; k < p; k++) span[(k * g + i) * g + j] = f[k];
             }
-        return peDouble.Cast<T>();
+        var pe = new Tensor<T>(new[] { 1, p, g, g });
+        ConversionsHelper.FromDoubles<T>(peDouble.AsSpan(), pe.AsWritableSpan());
+        pe.MarkModified();
+        return pe;
     }
 
     /// <summary>
@@ -51,15 +54,28 @@ internal sealed partial class Sam2Network<T>
             points = new Tensor<T>(new[] { n, 1, 2 });
             labels = new Tensor<T>(new[] { n, 1 });
             labels.AsWritableSpan().Fill(NumOps.FromDouble(-1));
+            labels.MarkModified();
         }
-        if (points is not null && labels is not null)
+        Tensor<T>? gauss = null;
+        if ((points is not null && labels is not null) || boxes is not null)
+        {
+            int half = p / 2;
+            var gaussData = new double[2 * half];
+            for (int j = 0; j < half; j++)
+            {
+                gaussData[j] = 2 * Math.PI * _gaussian[0, j];
+                gaussData[half + j] = 2 * Math.PI * _gaussian[1, j];
+            }
+            gauss = new Tensor<T>(ConversionsHelper.FromDoubles<T>(gaussData), new[] { 2, half });
+        }
+        if (points is not null && labels is not null && gauss is not null)
         {
             int k = points.Shape[1];
             bool pad = boxes is null;
             int count = k + (pad ? 1 : 0);
             if (labels.LazySource is null)
             {
-                var labelValues = labels.Cast<double>().ToArray();
+                var labelValues = ConversionsHelper.ToDoubles<T>((labels.IsContiguous ? labels : labels.Contiguous()).AsSpan());
                 for (int idx = 0; idx < labelValues.Length; idx++)
                 {
                     int label = (int)Math.Round(labelValues[idx]);
@@ -76,17 +92,10 @@ internal sealed partial class Sam2Network<T>
                 var padPts = new Tensor<T>(new[] { n, 1, 2 });
                 var padLbls = new Tensor<T>(new[] { n, 1 });
                 padLbls.AsWritableSpan().Fill(NumOps.FromDouble(-1));
+                padLbls.MarkModified();
                 pts = _engine.TensorConcatenate(new[] { pts, padPts }, 1);
                 lbls = _engine.TensorConcatenate(new[] { lbls, padLbls }, 1);
             }
-            int half = p / 2;
-            var gaussData = new double[2 * half];
-            for (int j = 0; j < half; j++)
-            {
-                gaussData[j] = 2 * Math.PI * _gaussian[0, j];
-                gaussData[half + j] = 2 * Math.PI * _gaussian[1, j];
-            }
-            var gauss = new Tensor<double>(gaussData, new[] { 2, half }).Cast<T>();
             var norm = _engine.TensorSubtract(
                 _engine.TensorMultiplyScalar(
                     _engine.TensorAddScalar(pts, NumOps.FromDouble(0.5)),
@@ -111,16 +120,19 @@ internal sealed partial class Sam2Network<T>
                 embedded = _engine.TensorAdd(embedded, Kind(kinds[kind], PointEmbeddings[kind - 1]));
             parts.Add(embedded);
         }
-        if (boxes is not null)
+        if (boxes is not null && gauss is not null)
         {
             // Two corner tokens (with the corner embeddings) and SAM 2's third, padding token.
-            var corners = new Tensor<T>(new[] { n, 2, p });
-            for (int b = 0; b < n; b++)
-                for (int corner = 0; corner < 2; corner++)
-                {
-                    var f = Fourier((NumOps.ToDouble(boxes[b, 2 * corner]) + 0.5) / c.ImageSize, (NumOps.ToDouble(boxes[b, 2 * corner + 1]) + 0.5) / c.ImageSize);
-                    for (int j = 0; j < p; j++) corners[(b * 2 + corner) * p + j] = NumOps.FromDouble(f[j]);
-                }
+            var boxesContig = boxes.IsContiguous ? boxes : boxes.Contiguous();
+            var boxPts = _engine.Reshape(boxesContig, new[] { n * 2, 2 });
+            var boxNorm = _engine.TensorSubtract(
+                _engine.TensorMultiplyScalar(
+                    _engine.TensorAddScalar(boxPts, NumOps.FromDouble(0.5)),
+                    NumOps.FromDouble(2.0 / c.ImageSize)),
+                _engine.TensorFullLike(boxPts, NumOps.One));
+            var boxAngles = _engine.TensorMatMul(boxNorm, gauss);
+            var boxSinCos = _engine.TensorConcatenate(new[] { _engine.TensorSin(boxAngles), _engine.TensorCos(boxAngles) }, 1);
+            var corners = _engine.Reshape(boxSinCos, new[] { n, 2, p });
             var cornerEmbeddings = _engine.TensorConcatenate(new[]
             {
                 _engine.Reshape(Value(PointEmbeddings[2]), new[] { 1, 1, p }), _engine.Reshape(Value(PointEmbeddings[3]), new[] { 1, 1, p }),

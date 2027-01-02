@@ -203,8 +203,11 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
     {
         // Dynamic convolution: convolve mask features with instance-specific kernel
         int channels = maskFeatures.Shape[1];
-        var flatFeat = Engine.Reshape(maskFeatures, new[] { channels, height * width });
-        var flatKernel = Engine.Reshape(kernel, new[] { 1, channels });
+        var batch0 = maskFeatures.Shape[0] == 1
+            ? maskFeatures
+            : Engine.TensorSlice(maskFeatures, new[] { 0, 0, 0, 0 }, new[] { 1, channels, height, width });
+        var flatFeat = Engine.Reshape(batch0.IsContiguous ? batch0 : batch0.Contiguous(), new[] { channels, height * width });
+        var flatKernel = Engine.Reshape(kernel.IsContiguous ? kernel : kernel.Contiguous(), new[] { 1, channels });
         var linear = Engine.TensorMatMul(flatKernel, flatFeat);
         var activated = Engine.Sigmoid(linear);
         return Engine.Reshape(activated, new[] { height, width });
@@ -215,9 +218,16 @@ public partial class SOLOv2<T> : InstanceSegmenterBase<T>
         int height = mask.Shape[0];
         int width = mask.Shape[1];
 
-        var fg = Engine.TensorGreaterThan(mask, NumOps.FromDouble(0.5));
-        var rowHasFg = Engine.ReduceSum(fg, new[] { 1 }, keepDims: false).Cast<double>().ToArray();
-        var colHasFg = Engine.ReduceSum(fg, new[] { 0 }, keepDims: false).Cast<double>().ToArray();
+        double[] rowHasFg;
+        double[] colHasFg;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var fg = Engine.TensorGreaterThan(mask, NumOps.FromDouble(0.5));
+            var rowSum = Engine.ReduceSum(fg, new[] { 1 }, keepDims: false);
+            var colSum = Engine.ReduceSum(fg, new[] { 0 }, keepDims: false);
+            rowHasFg = ConversionsHelper.ToDoubles<T>((rowSum.IsContiguous ? rowSum : rowSum.Contiguous()).AsSpan());
+            colHasFg = ConversionsHelper.ToDoubles<T>((colSum.IsContiguous ? colSum : colSum.Contiguous()).AsSpan());
+        }
 
         int minY = -1, maxY = -1;
         for (int y = 0; y < height; y++)

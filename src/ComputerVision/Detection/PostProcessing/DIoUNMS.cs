@@ -68,7 +68,8 @@ public class DIoUNMS<T>
             for (int i = 0; i < n; i++)
             {
                 var det = detections[i];
-                negScores[i] = -negScores[i];
+                double conf = negScores[i];
+                negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
                 indices[i] = i;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
                 x1[i] = bx1;
@@ -183,7 +184,8 @@ public class DIoUNMS<T>
         var order = new int[m];
         for (int i = 0; i < m; i++)
         {
-            confs[i] = -confs[i];
+            double conf = confs[i];
+            confs[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
             order[i] = i;
         }
         Array.Sort(confs, order, 0, m);
@@ -237,7 +239,8 @@ public class DIoUNMS<T>
             for (int i = 0; i < n; i++)
             {
                 var det = detections[i];
-                negScores[i] = -negScores[i];
+                double conf = negScores[i];
+                negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
                 indices[i] = i;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
                 x1[i] = bx1;

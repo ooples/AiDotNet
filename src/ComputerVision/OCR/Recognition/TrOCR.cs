@@ -256,7 +256,7 @@ public partial class TrOCR<T> : OCRBase<T>
 
             var logits = _outputProjection.ForwardTokens(x);                      // [batch, 1, vocab]
             steps.Add(logits);
-            double[] logitsData = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
+            double[] logitsData = ConversionsHelper.ToDoubles<T>((logits.IsContiguous ? logits : logits.Contiguous()).AsSpan());
 
             bool allFinished = true;
             for (int b = 0; b < batch; b++)
@@ -332,6 +332,7 @@ public partial class TrOCR<T> : OCRBase<T>
                 oneHotSpan[(((b * seqLen) + t) * vocabSize) + tokenId] = one;
             }
         }
+        oneHot.MarkModified();
 
         return AddPositionalEncoding(_tokenEmbedding.ForwardTokens(oneHot), startPosition);
     }
@@ -356,8 +357,15 @@ public partial class TrOCR<T> : OCRBase<T>
         }
         var table = new Tensor<T>(new[] { 1, seqLen, hiddenDim });
         ConversionsHelper.FromDoubles<T>(values, table.AsWritableSpan());
+        table.MarkModified();
 
-        return Engine.TensorAdd(x, Engine.TensorBroadcastTo(table, new[] { batch, seqLen, hiddenDim }));
+        Tensor<T> posBroadcast;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            posBroadcast = Engine.TensorBroadcastTo(table, new[] { batch, seqLen, hiddenDim });
+        }
+
+        return Engine.TensorAdd(x, posBroadcast);
     }
 
     private Tensor<T> ApplyEncoderLayer(Tensor<T> x, int layerIdx)
@@ -525,13 +533,21 @@ public partial class TrOCR<T> : OCRBase<T>
                 $"Destination shape: [{string.Join(", ", dest._shape)}]");
         }
 
-        var srcSpan = source.AsSpan();
+        var srcSpan = (source.IsContiguous ? source : source.Contiguous()).AsSpan();
         var values = new double[srcSpan.Length];
         for (int i = 0; i < srcSpan.Length; i++)
         {
             values[i] = srcSpan[i];
         }
-        ConversionsHelper.FromDoubles<T>(values, dest.AsWritableSpan());
+        if (dest.IsContiguous)
+        {
+            ConversionsHelper.FromDoubles<T>(values, dest.AsWritableSpan());
+            dest.MarkModified();
+        }
+        else
+        {
+            dest.CopyFromArray(ConversionsHelper.FromDoubles<T>(values));
+        }
     }
 
     /// <inheritdoc/>
@@ -737,7 +753,7 @@ public partial class TrOCR<T> : OCRBase<T>
         if (target.Rank == 3 && target.Shape[2] == vocab)
         {
             int batch = target.Shape[0], length = target.Shape[1];
-            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+            double[] data = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
@@ -767,7 +783,7 @@ public partial class TrOCR<T> : OCRBase<T>
         if (target.Rank == 2)
         {
             int batch = target.Shape[0], length = target.Shape[1];
-            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+            double[] data = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
@@ -816,6 +832,7 @@ public partial class TrOCR<T> : OCRBase<T>
                 }
             }
         }
+        targets.MarkModified();
 
         return targets;
     }
@@ -828,7 +845,11 @@ public partial class TrOCR<T> : OCRBase<T>
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
 
-        double labelled = ops.ToDouble(engine.ReduceSum(oneHotTargets, null)[0]);
+        double labelled;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            labelled = ops.ToDouble(engine.ReduceSum(oneHotTargets, null)[0]);
+        }
 
         var logProbabilities = engine.TensorLogSoftmax(logits, axis: -1);
         var picked = engine.ReduceSum(engine.TensorMultiply(logProbabilities, oneHotTargets), null);
@@ -1353,11 +1374,13 @@ internal class TrOCRLayerNorm<T> : CvParameterModule<T>
             buf[i] = reader.ReadDouble();
         }
         ConversionsHelper.FromDoubles<T>(buf, _gamma.AsWritableSpan().Slice(0, _hiddenDim));
+        _gamma.MarkModified();
         for (int i = 0; i < _hiddenDim; i++)
         {
             buf[i] = reader.ReadDouble();
         }
         ConversionsHelper.FromDoubles<T>(buf, _beta.AsWritableSpan().Slice(0, _hiddenDim));
+        _beta.MarkModified();
     }
 
     /// <inheritdoc />

@@ -36,19 +36,28 @@ public class MaskBCELoss<T>
     {
         if (predicted.Length != target.Length)
             throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
 
         var engine = AiDotNetEngine.Current;
-        var p = engine.TensorClip(predicted, _numOps.FromDouble(_eps), _numOps.FromDouble(1.0 - _eps));
-        var one = new Tensor<T>(predicted.Shape.ToArray());
-        one.Fill(_numOps.One);
-        var oneMinusT = engine.TensorSubtract(one, target);
+        var flatShape = new[] { predicted.Length };
+        var predDoubles = ConversionsHelper.ToDoubles<T>((predicted.IsContiguous ? predicted : predicted.Contiguous()).AsSpan());
+        var targDoubles = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
+        using var noGradT = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var predFlat = new Tensor<double>(predDoubles, flatShape);
+        var targFlat = new Tensor<double>(targDoubles, flatShape);
+        var p = engine.TensorClip(predFlat, _eps, 1.0 - _eps);
+        var one = new Tensor<double>(flatShape);
+        one.Fill(1.0);
+        var oneMinusT = engine.TensorSubtract(one, targFlat);
         var oneMinusP = engine.TensorSubtract(one, p);
-        var term1 = engine.TensorMultiply(target, engine.TensorLog(p));
+        var term1 = engine.TensorMultiply(targFlat, engine.TensorLog(p));
         var term2 = engine.TensorMultiply(oneMinusT, engine.TensorLog(oneMinusP));
         var negLoss = engine.TensorAdd(term1, term2);
-        var total = engine.TensorSum(negLoss);
+        double total = engine.TensorSum(negLoss);
 
-        return _numOps.FromDouble(-_numOps.ToDouble(total) / predicted.Length);
+        return _numOps.FromDouble(-total / predicted.Length);
     }
 }
 
@@ -84,9 +93,20 @@ public class MaskDiceLoss<T>
     public T Compute(Tensor<T> predicted, Tensor<T> target)
     {
         var engine = AiDotNetEngine.Current;
-        double intersection = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(predicted, target)));
-        double predSum = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(predicted, predicted)));
-        double targetSum = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(target, target)));
+        if (predicted.Length != target.Length)
+            throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
+        var flatShape = new[] { predicted.Length };
+        var predDoubles = ConversionsHelper.ToDoubles<T>((predicted.IsContiguous ? predicted : predicted.Contiguous()).AsSpan());
+        var targDoubles = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
+        using var noGradT = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var predFlat = new Tensor<double>(predDoubles, flatShape);
+        var targFlat = new Tensor<double>(targDoubles, flatShape);
+        double intersection = engine.TensorSum(engine.TensorMultiply(predFlat, targFlat));
+        double predSum = engine.TensorSum(engine.TensorMultiply(predFlat, predFlat));
+        double targetSum = engine.TensorSum(engine.TensorMultiply(targFlat, targFlat));
 
         double dice = (2 * intersection + _smooth) / (predSum + targetSum + _smooth);
 
@@ -129,21 +149,32 @@ public class MaskFocalLoss<T>
     public T Compute(Tensor<T> predicted, Tensor<T> target)
     {
         var engine = AiDotNetEngine.Current;
-        var p = engine.TensorClip(predicted, _numOps.FromDouble(_eps), _numOps.FromDouble(1.0 - _eps));
-        var one = new Tensor<T>(predicted.Shape.ToArray());
-        one.Fill(_numOps.One);
-        var oneMinusT = engine.TensorSubtract(one, target);
+        if (predicted.Length != target.Length)
+            throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
+        var flatShape = new[] { predicted.Length };
+        var predDoubles = ConversionsHelper.ToDoubles<T>((predicted.IsContiguous ? predicted : predicted.Contiguous()).AsSpan());
+        var targDoubles = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
+        using var noGradT = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var predFlat = new Tensor<double>(predDoubles, flatShape);
+        var targFlat = new Tensor<double>(targDoubles, flatShape);
+        var p = engine.TensorClip(predFlat, _eps, 1.0 - _eps);
+        var one = new Tensor<double>(flatShape);
+        one.Fill(1.0);
+        var oneMinusT = engine.TensorSubtract(one, targFlat);
         var oneMinusP = engine.TensorSubtract(one, p);
-        var pt = engine.TensorAdd(engine.TensorMultiply(target, p), engine.TensorMultiply(oneMinusT, oneMinusP));
+        var pt = engine.TensorAdd(engine.TensorMultiply(targFlat, p), engine.TensorMultiply(oneMinusT, oneMinusP));
         var alphaT = engine.TensorAdd(
-            engine.TensorMultiplyScalar(target, _numOps.FromDouble(_alpha)),
-            engine.TensorMultiplyScalar(oneMinusT, _numOps.FromDouble(1.0 - _alpha)));
+            engine.TensorMultiplyScalar(targFlat, _alpha),
+            engine.TensorMultiplyScalar(oneMinusT, 1.0 - _alpha));
         var oneMinusPt = engine.TensorSubtract(one, pt);
-        var focalWeight = engine.TensorPower(oneMinusPt, _numOps.FromDouble(_gamma));
+        var focalWeight = engine.TensorPower(oneMinusPt, _gamma);
         var negLoss = engine.TensorMultiply(engine.TensorMultiply(alphaT, focalWeight), engine.TensorLog(pt));
-        var total = engine.TensorSum(negLoss);
+        double total = engine.TensorSum(negLoss);
 
-        return _numOps.FromDouble(-_numOps.ToDouble(total) / predicted.Length);
+        return _numOps.FromDouble(-total / predicted.Length);
     }
 }
 

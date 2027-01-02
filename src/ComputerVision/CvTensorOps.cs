@@ -1984,18 +1984,18 @@ internal static class CvTensorOps<T>
     public static Tensor<T> FromDoubles(double[] values, int[] shape)
         => new Tensor<double>(shape, new Vector<double>(values)).Cast<T>();
 
-    /// <summary>Writes a tensor's elements as <c>double</c> values to a <see cref="BinaryWriter"/> using a bulk cast.</summary>
+    /// <summary>Writes a tensor's elements as <c>double</c> values to a <see cref="BinaryWriter"/> using a bulk conversion.</summary>
     public static void WriteTensorDoubles(BinaryWriter writer, Tensor<T> tensor)
     {
         var source = tensor.IsContiguous ? tensor : tensor.Contiguous();
-        var doubles = source.Cast<double>().AsSpan();
+        var doubles = ConversionsHelper.ToDoubles<T>(source.AsSpan());
         for (int i = 0; i < doubles.Length; i++)
         {
             writer.Write(doubles[i]);
         }
     }
 
-    /// <summary>Reads <c>tensor.Length</c> <c>double</c> values from a <see cref="BinaryReader"/> into <paramref name="tensor"/> using a bulk cast.</summary>
+    /// <summary>Reads <c>tensor.Length</c> <c>double</c> values from a <see cref="BinaryReader"/> into <paramref name="tensor"/> using a bulk conversion.</summary>
     public static void ReadTensorDoubles(BinaryReader reader, Tensor<T> tensor)
     {
         int len = tensor.Length;
@@ -2005,8 +2005,15 @@ internal static class CvTensorOps<T>
             doubles[i] = reader.ReadDouble();
         }
 
-        var converted = new Tensor<double>(tensor.Shape.ToArray(), new Vector<double>(doubles)).Cast<T>();
-        converted.AsSpan().CopyTo(tensor.AsWritableSpan());
+        if (tensor.IsContiguous)
+        {
+            ConversionsHelper.FromDoubles<T>(doubles, tensor.AsWritableSpan());
+            tensor.MarkModified();
+        }
+        else
+        {
+            tensor.CopyFromArray(ConversionsHelper.FromDoubles<T>(doubles));
+        }
     }
 
     private static int[] Dims(Tensor<T> t)

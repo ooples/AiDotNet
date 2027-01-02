@@ -223,8 +223,12 @@ public class NeuralArchitectureSearch<T>
             }
 
             // Update best score
-            var valLossTensor = new Tensor<T>(new[] { valLoss }, new[] { 1 });
-            T currentScore = engine.TensorDivide(oneTensor, engine.TensorAddScalar(valLossTensor, _ops.One)).AsSpan()[0]; // Convert loss to score
+            T currentScore;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                var valLossTensor = new Tensor<T>(new[] { valLoss }, new[] { 1 });
+                currentScore = engine.TensorDivide(oneTensor, engine.TensorAddScalar(valLossTensor, _ops.One)).AsSpan()[0]; // Convert loss to score
+            }
             if (scoreComparer.Compare(currentScore, BestScore) > 0)
             {
                 BestScore = currentScore;

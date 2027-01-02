@@ -554,7 +554,7 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
         int h = detection.Shape[detection.Rank - 2];
         int w = detection.Shape[detection.Rank - 1];
         int plane = h * w;
-        double[] data = ConversionsHelper.ToDoubles<T>(detection.AsSpan());
+        double[] data = ConversionsHelper.ToDoubles<T>((detection.IsContiguous ? detection : detection.Contiguous()).AsSpan());
 
         var found = new List<TextInstance>();
         double stride = _options.FeatureStride;
@@ -791,7 +791,7 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
         const int blank = 0;
         int columns = logits.Shape[0];
         int classes = logits.Shape[1];
-        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
+        double[] data = ConversionsHelper.ToDoubles<T>((logits.IsContiguous ? logits : logits.Contiguous()).AsSpan());
 
         var decoded = new List<int>(columns);
         int previous = -1;

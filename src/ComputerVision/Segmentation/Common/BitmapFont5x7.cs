@@ -195,7 +195,9 @@ internal static class BitmapFont5x7
         int height = rgb.Shape[1];
         int width = rgb.Shape[2];
         int plane = height * width;
-        var span = rgb.AsWritableSpan();
+        bool isContiguous = rgb.IsContiguous;
+        T[]? staging = isContiguous ? null : rgb.Contiguous().ToArray();
+        var span = isContiguous ? rgb.AsWritableSpan() : staging.AsSpan();
         var red = numOps.FromDouble(r);
         var green = numOps.FromDouble(g);
         var blue = numOps.FromDouble(b);
@@ -227,6 +229,15 @@ internal static class BitmapFont5x7
                 }
             }
             penX += (GlyphWidth + Advance) * scale;
+        }
+
+        if (staging is not null)
+        {
+            rgb.CopyFromArray(staging);
+        }
+        else
+        {
+            rgb.MarkModified();
         }
     }
 }

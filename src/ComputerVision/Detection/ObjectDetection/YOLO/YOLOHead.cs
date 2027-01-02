@@ -185,7 +185,7 @@ internal class YOLOHead<T> : CvParameterModule<T>
             int featW = output.Shape[3];
             int spatialSize = featH * featW;
             int batchStride = channels * spatialSize;
-            double[] outData = ConversionsHelper.ToDoubles<T>(output.AsSpan());
+            double[] outData = ConversionsHelper.ToDoubles<T>((output.IsContiguous ? output : output.Contiguous()).AsSpan());
             double scaleX = imageWidth / ((double)featW * stride);
             double scaleY = imageHeight / ((double)featH * stride);
 
@@ -622,8 +622,8 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             int spatialSize = featH * featW;
             int clsBatchStride = clsChannels * spatialSize;
             int regBatchStride = regChannels * spatialSize;
-            double[] clsData = ConversionsHelper.ToDoubles<T>(clsOutput.AsSpan());
-            double[] regData = ConversionsHelper.ToDoubles<T>(regOutput.AsSpan());
+            double[] clsData = ConversionsHelper.ToDoubles<T>((clsOutput.IsContiguous ? clsOutput : clsOutput.Contiguous()).AsSpan());
+            double[] regData = ConversionsHelper.ToDoubles<T>((regOutput.IsContiguous ? regOutput : regOutput.Contiguous()).AsSpan());
             double scaleX = imageWidth / ((double)featW * stride);
             double scaleY = imageHeight / ((double)featH * stride);
 

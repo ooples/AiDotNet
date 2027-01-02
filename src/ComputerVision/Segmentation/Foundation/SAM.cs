@@ -315,7 +315,7 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
             throw new InvalidOperationException("ONNX session is not initialized.");
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var inputData = input.Cast<float>().ToArray();
+        var inputData = (input.IsContiguous ? input : input.Contiguous()).Cast<float>().ToArray();
         var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
         string inputName = _onnxSession.InputMetadata.Keys.FirstOrDefault() ?? "pixel_values";
         var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };

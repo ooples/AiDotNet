@@ -214,8 +214,8 @@ public partial class EAST<T> : TextDetectorBase<T>
         int scoreW = score.Shape[3];
         int mapSize = scoreH * scoreW;
         int geomChannels = geometry.Shape[1];
-        double[] scoreData = ConversionsHelper.ToDoubles<T>(score.AsSpan().Slice(0, mapSize));
-        double[] geomData = ConversionsHelper.ToDoubles<T>(geometry.AsSpan().Slice(0, geomChannels * mapSize));
+        double[] scoreData = ConversionsHelper.ToDoubles<T>((score.IsContiguous ? score : score.Contiguous()).AsSpan().Slice(0, mapSize));
+        double[] geomData = ConversionsHelper.ToDoubles<T>((geometry.IsContiguous ? geometry : geometry.Contiguous()).AsSpan().Slice(0, geomChannels * mapSize));
 
         double scaleX = (double)imageWidth / scoreW;
         double scaleY = (double)imageHeight / scoreH;
@@ -369,7 +369,11 @@ public partial class EAST<T> : TextDetectorBase<T>
         var g = MapTensor(geometries);
 
         // Class-balanced cross-entropy: beta = 1 - |Y*| / |Y|.
-        double positives = NumOps.ToDouble(Engine.ReduceSum(y, null)[0]);
+        double positives;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            positives = NumOps.ToDouble(Engine.ReduceSum(y, null)[0]);
+        }
         double beta = 1.0 - (positives / y.Length);
         var p = Engine.TensorClamp(score, NumOps.FromDouble(1e-6), NumOps.FromDouble(1 - 1e-6));
         var ones = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(y, NumOps.Zero), NumOps.One);

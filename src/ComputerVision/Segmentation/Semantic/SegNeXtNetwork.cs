@@ -94,13 +94,25 @@ internal sealed partial class StripDepthwiseConvolution<T> : LayerBase<T>
 
     public void Load(double[] weight, double[] bias)
     {
-        var wDouble = new Tensor<double>(_weight.Shape.ToArray());
-        weight.AsSpan().CopyTo(wDouble.AsWritableSpan());
-        wDouble.Cast<T>().AsSpan().CopyTo(_weight.AsWritableSpan());
+        if (_weight.IsContiguous)
+        {
+            ConversionsHelper.FromDoubles<T>(weight, _weight.AsWritableSpan());
+            _weight.MarkModified();
+        }
+        else
+        {
+            _weight.CopyFromArray(ConversionsHelper.FromDoubles<T>(weight));
+        }
 
-        var bDouble = new Tensor<double>(_bias.Shape.ToArray());
-        bias.AsSpan().CopyTo(bDouble.AsWritableSpan());
-        bDouble.Cast<T>().AsSpan().CopyTo(_bias.AsWritableSpan());
+        if (_bias.IsContiguous)
+        {
+            ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan());
+            _bias.MarkModified();
+        }
+        else
+        {
+            _bias.CopyFromArray(ConversionsHelper.FromDoubles<T>(bias));
+        }
 
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
@@ -113,10 +125,19 @@ internal sealed partial class StripDepthwiseConvolution<T> : LayerBase<T>
         if (gradient.Length != w + _bias.Length) return;
         var wGrad = new Tensor<T>(_weight.Shape.ToArray());
         gradient.AsSpan().Slice(0, w).CopyTo(wGrad.AsWritableSpan());
+        wGrad.MarkModified();
         var bGrad = new Tensor<T>(_bias.Shape.ToArray());
         gradient.AsSpan().Slice(w, _bias.Length).CopyTo(bGrad.AsWritableSpan());
-        Engine.TensorSubtract(_weight, Engine.TensorMultiplyScalar(wGrad, learningRate)).AsSpan().CopyTo(_weight.AsWritableSpan());
-        Engine.TensorSubtract(_bias, Engine.TensorMultiplyScalar(bGrad, learningRate)).AsSpan().CopyTo(_bias.AsWritableSpan());
+        bGrad.MarkModified();
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var newW = Engine.TensorSubtract(_weight, Engine.TensorMultiplyScalar(wGrad, learningRate));
+            var newB = Engine.TensorSubtract(_bias, Engine.TensorMultiplyScalar(bGrad, learningRate));
+            (newW.IsContiguous ? newW : newW.Contiguous()).AsSpan().CopyTo(_weight.AsWritableSpan());
+            _weight.MarkModified();
+            (newB.IsContiguous ? newB : newB.Contiguous()).AsSpan().CopyTo(_bias.AsWritableSpan());
+            _bias.MarkModified();
+        }
         Engine.InvalidatePersistentTensor(_weight);
         Engine.InvalidatePersistentTensor(_bias);
     }
@@ -160,9 +181,15 @@ internal sealed partial class ChannelScale<T> : LayerBase<T>
 
     public void Load(double[] values)
     {
-        var vDouble = new Tensor<double>(_scale.Shape.ToArray());
-        values.AsSpan().CopyTo(vDouble.AsWritableSpan());
-        vDouble.Cast<T>().AsSpan().CopyTo(_scale.AsWritableSpan());
+        if (_scale.IsContiguous)
+        {
+            ConversionsHelper.FromDoubles<T>(values, _scale.AsWritableSpan());
+            _scale.MarkModified();
+        }
+        else
+        {
+            _scale.CopyFromArray(ConversionsHelper.FromDoubles<T>(values));
+        }
         Engine.InvalidatePersistentTensor(_scale);
     }
 
@@ -172,7 +199,13 @@ internal sealed partial class ChannelScale<T> : LayerBase<T>
         if (gradient.Length != _channels) return;
         var gradTensor = new Tensor<T>(_scale.Shape.ToArray());
         gradient.AsSpan().CopyTo(gradTensor.AsWritableSpan());
-        Engine.TensorSubtract(_scale, Engine.TensorMultiplyScalar(gradTensor, learningRate)).AsSpan().CopyTo(_scale.AsWritableSpan());
+        gradTensor.MarkModified();
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var newScale = Engine.TensorSubtract(_scale, Engine.TensorMultiplyScalar(gradTensor, learningRate));
+            (newScale.IsContiguous ? newScale : newScale.Contiguous()).AsSpan().CopyTo(_scale.AsWritableSpan());
+            _scale.MarkModified();
+        }
         Engine.InvalidatePersistentTensor(_scale);
     }
 

@@ -98,8 +98,9 @@ namespace AiDotNet.AutoML.NAS
                     initData[idx] = (_random.NextDouble() - 0.5) * 0.1;
                 }
 
-                _attentionWeights = AiDotNetEngine.Current.TensorCast<double, T>(
-                    new Tensor<double>(initData, new[] { _attentionHiddenSize, numArchitectureChoices }));
+                _attentionWeights = new Tensor<T>(
+                    ConversionsHelper.FromDoubles<T>(initData),
+                    new[] { _attentionHiddenSize, numArchitectureChoices });
             }
             else
             {

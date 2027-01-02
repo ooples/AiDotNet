@@ -211,10 +211,18 @@ internal sealed class SegNeXtNetwork<T>
         var raw = new Tensor<double>(new[] { batch, d, r });
         var span = raw.AsWritableSpan();
         for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble();
-        var norms = _engine.TensorSqrt(_engine.ReduceSum(_engine.TensorMultiply(raw, raw), new[] { 1 }, keepDims: true));
-        var safeNorms = _engine.TensorClip(norms, 1e-12, double.MaxValue);
-        var normalized = _engine.TensorDivide(raw, _engine.TensorBroadcastTo(safeNorms, new[] { batch, d, r }));
-        return normalized.Cast<T>();
+        raw.MarkModified();
+        Tensor<double> normalized;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var norms = _engine.TensorSqrt(_engine.ReduceSum(_engine.TensorMultiply(raw, raw), new[] { 1 }, keepDims: true));
+            var safeNorms = _engine.TensorClip(norms, 1e-12, double.MaxValue);
+            normalized = _engine.TensorDivide(raw, _engine.TensorBroadcastTo(safeNorms, new[] { batch, d, r }));
+        }
+        var result = new Tensor<T>(new[] { batch, d, r });
+        ConversionsHelper.FromDoubles<T>((normalized.IsContiguous ? normalized : normalized.Contiguous()).AsSpan(), result.AsWritableSpan());
+        result.MarkModified();
+        return result;
     }
 
     // NMF2D: X [B, C, N] ≈ B Cᵀ by multiplicative updates (inv_t = 1, ε = 1e-6).

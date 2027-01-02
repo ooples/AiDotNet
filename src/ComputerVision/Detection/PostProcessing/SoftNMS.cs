@@ -291,7 +291,8 @@ public class SoftNMS<T>
         var order = new int[m];
         for (int i = 0; i < m; i++)
         {
-            confs[i] = -confs[i];
+            double conf = confs[i];
+            confs[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
             order[i] = i;
         }
         Array.Sort(confs, order, 0, m);

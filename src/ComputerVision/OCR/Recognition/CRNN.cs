@@ -456,7 +456,7 @@ public partial class CRNN<T> : OCRBase<T>
         int destCols = dest.Shape[1];
         int rows = Math.Min(numRows, destRows);
         int cols = Math.Min(numCols, destCols);
-        var srcSpan = source.AsSpan();
+        var srcSpan = (source.IsContiguous ? source : source.Contiguous()).AsSpan();
         var dstSpan = dest.AsWritableSpan();
         int srcCols = source.Shape[1];
         var rowBuf = new double[cols];
@@ -510,7 +510,7 @@ public partial class CRNN<T> : OCRBase<T>
     private void CopyWeights(Tensor<float> source, Tensor<T> dest)
     {
         int count = Math.Min(source.Length, dest.Length);
-        var srcSpan = source.AsSpan();
+        var srcSpan = (source.IsContiguous ? source : source.Contiguous()).AsSpan();
         var values = new double[count];
         for (int i = 0; i < count; i++)
         {
@@ -715,7 +715,7 @@ public partial class CRNN<T> : OCRBase<T>
         if (target.Rank == 3 && target.Shape[2] == VocabularySize)
         {
             int batch = target.Shape[0], columns = target.Shape[1];
-            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+            double[] data = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
@@ -753,7 +753,7 @@ public partial class CRNN<T> : OCRBase<T>
         if (target.Rank == 2)
         {
             int batch = target.Shape[0], length = target.Shape[1];
-            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+            double[] data = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {

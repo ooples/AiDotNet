@@ -269,7 +269,11 @@ internal sealed class OnnxWeightReader
             if (!Initializers.TryGetValue(weightName, out var weight) || weight.Rank != 2) continue;
             string torchName = bias.Substring(0, bias.Length - "bias".Length) + "weight";
             if (result.ContainsKey(torchName)) continue;
-            result[torchName] = AiDotNetEngine.Current.TensorTranspose(weight);
+            using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<float>())
+            {
+                result[torchName] = ArenaOwnership.Owned(AiDotNetEngine.Current.TensorTranspose(weight));
+            }
         }
         return result;
     }

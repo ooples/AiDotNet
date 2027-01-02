@@ -235,11 +235,17 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
     private MedicalSegmentationResult<T> Result(Tensor<T> probabilities)
     {
         var half = NumOps.FromDouble(0.5);
-        var labels = Engine.TensorGreaterThan(probabilities, half);
-        int area = Engine.TensorCountNonzero(labels);
-        double confidence = area > 0
-            ? NumOps.ToDouble(Engine.TensorSum(Engine.TensorMultiply(probabilities, labels)))
-            : 0;
+        Tensor<T> labels;
+        int area;
+        double confidence;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            labels = Engine.TensorGreaterThan(probabilities, half);
+            area = Engine.TensorCountNonzero(labels);
+            confidence = area > 0
+                ? NumOps.ToDouble(Engine.TensorSum(Engine.TensorWhere(labels, probabilities, Engine.TensorZerosLike(probabilities))))
+                : 0;
+        }
         var structures = area > 0
             ? new List<SegmentedStructure> { new() { ClassId = 1, Name = "Prompted structure", VolumeOrArea = area, MeanConfidence = confidence / area } }
             : new List<SegmentedStructure>();

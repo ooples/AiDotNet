@@ -251,8 +251,11 @@ public class PrototypeMaskHead<T> : IParameterSource<T>, IParameterChunkSource<T
         int height = prototypes.Shape[2];
         int width = prototypes.Shape[3];
         var engine = AiDotNetEngine.Current;
-        var flatProtos = engine.Reshape(prototypes, new[] { _numPrototypes, height * width });
-        var coeffRow = engine.Reshape(coefficients, new[] { 1, _numPrototypes });
+        var batch0 = prototypes.Shape[0] == 1
+            ? prototypes
+            : engine.TensorSlice(prototypes, new[] { 0, 0, 0, 0 }, new[] { 1, _numPrototypes, height, width });
+        var flatProtos = engine.Reshape(batch0.IsContiguous ? batch0 : batch0.Contiguous(), new[] { _numPrototypes, height * width });
+        var coeffRow = engine.Reshape(coefficients.IsContiguous ? coefficients : coefficients.Contiguous(), new[] { 1, _numPrototypes });
         var linear = engine.TensorMatMul(coeffRow, flatProtos);
         var activated = engine.Sigmoid(linear);
         return engine.Reshape(activated, new[] { height, width });
