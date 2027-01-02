@@ -843,7 +843,11 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
         // A has no off-diagonal edges, A + I is identity, and symmetric
         // normalization leaves identity unchanged. Real graph structure should
         // be provided through SetAdjacencyMatrix (Predict and Train) or PredictGraph.
-        var adj = Engine.TensorEye<T>(numNodes);
+        Tensor<T> adj;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            adj = AiDotNet.Helpers.ArenaOwnership.Owned(Engine.TensorEye<T>(numNodes));
+        }
 
         _autoAdjacencyMatrix = adj;
         return adj;

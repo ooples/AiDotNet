@@ -92,15 +92,31 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
         {
             var dirRaw = new double[_direction.Length];
             for (int i = 0; i < dirRaw.Length; i++) dirRaw[i] = (2 * random.NextDouble() - 1) * bound;
-            new Tensor<double>(dirRaw, _direction.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(_direction.AsWritableSpan());
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(dirRaw, _direction.AsWritableSpan());
+            _direction.MarkModified();
 
             var biasRaw = new double[outChannels];
             for (int i = 0; i < outChannels; i++) biasRaw[i] = (2 * random.NextDouble() - 1) * bound;
-            new Tensor<double>(biasRaw, new[] { outChannels }).Cast<T>().AsSpan().CopyTo(_bias.AsWritableSpan());
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(biasRaw, _bias.AsWritableSpan());
+            _bias.MarkModified();
         }
         int per = inChannels * kernelSize;
-        var dirMatrix = Engine.Reshape(_direction, new[] { outChannels, per });
-        _length = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(dirMatrix, dirMatrix), new[] { 1 }, keepDims: false));
+        double[] dirDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_direction.AsSpan());
+        var lengthDoubles = new double[outChannels];
+        for (int o = 0; o < outChannels; o++)
+        {
+            double sum = 0;
+            int row = o * per;
+            for (int i = 0; i < per; i++)
+            {
+                double v = dirDoubles[row + i];
+                sum += v * v;
+            }
+            lengthDoubles[o] = Math.Sqrt(sum);
+        }
+        _length = new Tensor<T>(new[] { outChannels });
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(lengthDoubles, _length.AsWritableSpan());
+        _length.MarkModified();
         RegisterTrainableParameter(_direction, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_length, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
