@@ -733,7 +733,7 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
         Tensor<T> output, int outputT, ref int outputIdx)
     {
         // Extract price window (may be partial)
-        var prices = ExtractWindowWithSize(data, inputT, f, windowSize, effectiveWindow);
+        var prices = ExtractWindowWithSize(data, inputT, f, effectiveWindow);
 
         // Extract OHLC data if configured
         double[]? highPrices = null;
@@ -744,13 +744,13 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
         if (_ohlcConfig != null)
         {
             if (_ohlcConfig.HighIndex.HasValue)
-                highPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.HighIndex.Value, windowSize, effectiveWindow);
+                highPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.HighIndex.Value, effectiveWindow);
             if (_ohlcConfig.LowIndex.HasValue)
-                lowPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.LowIndex.Value, windowSize, effectiveWindow);
+                lowPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.LowIndex.Value, effectiveWindow);
             if (_ohlcConfig.OpenIndex.HasValue)
-                openPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.OpenIndex.Value, windowSize, effectiveWindow);
+                openPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.OpenIndex.Value, effectiveWindow);
             if (_ohlcConfig.CloseIndex.HasValue)
-                closePrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.CloseIndex.Value, windowSize, effectiveWindow);
+                closePrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.CloseIndex.Value, effectiveWindow);
         }
 
         // Compute returns for this window
@@ -846,7 +846,7 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
     {
         int outputIdx = startIdx;
 
-        var prices = ExtractWindowWithSize(data, inputT, f, windowSize, effectiveWindow);
+        var prices = ExtractWindowWithSize(data, inputT, f, effectiveWindow);
 
         // Extract OHLC data if configured
         double[]? highPrices = null;
@@ -857,13 +857,13 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
         if (_ohlcConfig != null)
         {
             if (_ohlcConfig.HighIndex.HasValue)
-                highPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.HighIndex.Value, windowSize, effectiveWindow);
+                highPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.HighIndex.Value, effectiveWindow);
             if (_ohlcConfig.LowIndex.HasValue)
-                lowPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.LowIndex.Value, windowSize, effectiveWindow);
+                lowPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.LowIndex.Value, effectiveWindow);
             if (_ohlcConfig.OpenIndex.HasValue)
-                openPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.OpenIndex.Value, windowSize, effectiveWindow);
+                openPrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.OpenIndex.Value, effectiveWindow);
             if (_ohlcConfig.CloseIndex.HasValue)
-                closePrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.CloseIndex.Value, windowSize, effectiveWindow);
+                closePrices = ExtractWindowWithSize(data, inputT, _ohlcConfig.CloseIndex.Value, effectiveWindow);
         }
 
         var simpleReturns = ComputeSimpleReturns(closePrices ?? prices);
@@ -952,12 +952,12 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
 
     private double[] ExtractWindow(Tensor<T> data, int endTime, int feature, int windowSize)
     {
-        return ExtractWindowWithSize(data, endTime, feature, windowSize, windowSize);
+        return ExtractWindowWithSize(data, endTime, feature, windowSize);
     }
 
-    private double[] ExtractWindowWithSize(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
+    private double[] ExtractWindowWithSize(Tensor<T> data, int endTime, int feature, int effectiveSize)
     {
-        return ExtractWindowWithSizeDouble(data, endTime, feature, requestedSize, Math.Max(1, effectiveSize));
+        return ExtractWindowDouble(data, endTime, feature, Math.Max(1, effectiveSize));
     }
 
     #endregion

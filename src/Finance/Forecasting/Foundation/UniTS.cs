@@ -997,6 +997,13 @@ public partial class UniTS<T> : ForecastingModelBase<T>
                 : imputedFlat;
             if (imputedAligned.Length < input.Length)
             {
+                var tailMask = Engine.TensorNarrow(maskFull, 0, imputedAligned.Length, input.Length - imputedAligned.Length).Cast<double>().AsSpan();
+                for (int i = 0; i < tailMask.Length; i++)
+                {
+                    if (tailMask[i] <= 0.5)
+                        throw new InvalidOperationException("The model did not return predictions for all missing input values.");
+                }
+
                 var padded = new Tensor<T>(new[] { input.Length });
                 if (imputedAligned.Length > 0)
                     imputedAligned.Data.Span.CopyTo(padded.Data.Span);

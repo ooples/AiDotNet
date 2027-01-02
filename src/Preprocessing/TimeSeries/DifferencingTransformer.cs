@@ -1229,30 +1229,51 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
         double[] currentValues = ConversionsHelper.ToDoubles<T>(newDataPoint);
         int featureIdx = 0;
 
+        bool needsLags = (_enabledFeatures & (DifferencingFeatures.FirstDifference
+            | DifferencingFeatures.SecondDifference
+            | DifferencingFeatures.SeasonalDifference
+            | DifferencingFeatures.PercentChange
+            | DifferencingFeatures.LogDifference)) != 0;
+
         for (int f = 0; f < InputFeatureCount; f++)
         {
             double currentValue = currentValues[f];
-            double[] buffer = ConversionsHelper.ToDoubles<T>(state.RollingBuffer[f]);
-            int bufferLen = buffer.Length;
+            T[] rawBuffer = state.RollingBuffer[f];
+            int bufferLen = rawBuffer.Length;
             // state.BufferPosition is where current value was just written
             // Previous value (t-1) is at BufferPosition - 1
             int currentPos = state.BufferPosition;
 
+            double prev1Value = double.NaN;
+            double prev2Value = double.NaN;
+            double seasonValue = double.NaN;
+            bool hasSeason = _seasonalPeriod < bufferLen;
+
+            if (needsLags && bufferLen > 0)
+            {
+                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
+                int prev2Pos = (currentPos - 2 + bufferLen) % bufferLen;
+                T[] lagValuesT = hasSeason
+                    ? new[] { rawBuffer[prev1Pos], rawBuffer[prev2Pos], rawBuffer[(currentPos - _seasonalPeriod + bufferLen) % bufferLen] }
+                    : new[] { rawBuffer[prev1Pos], rawBuffer[prev2Pos] };
+                double[] lagValues = ConversionsHelper.ToDoubles<T>(lagValuesT);
+                prev1Value = lagValues[0];
+                prev2Value = lagValues[1];
+                if (hasSeason)
+                {
+                    seasonValue = lagValues[2];
+                }
+            }
+
             // First difference: y[t] - y[t-1]
             if ((_enabledFeatures & DifferencingFeatures.FirstDifference) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                double prev1Value = buffer[prev1Pos];
                 featuresDouble[featureIdx++] = currentValue - prev1Value;
             }
 
             // Second difference: (y[t] - y[t-1]) - (y[t-1] - y[t-2])
             if ((_enabledFeatures & DifferencingFeatures.SecondDifference) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                int prev2Pos = (currentPos - 2 + bufferLen) % bufferLen;
-                double prev1Value = buffer[prev1Pos];
-                double prev2Value = buffer[prev2Pos];
                 double diff1 = currentValue - prev1Value;
                 double diff0 = prev1Value - prev2Value;
                 featuresDouble[featureIdx++] = diff1 - diff0;
@@ -1261,31 +1282,18 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
             // Seasonal difference: y[t] - y[t-period]
             if ((_enabledFeatures & DifferencingFeatures.SeasonalDifference) != 0)
             {
-                if (_seasonalPeriod < bufferLen)
-                {
-                    int seasonPos = (currentPos - _seasonalPeriod + bufferLen) % bufferLen;
-                    double seasonValue = buffer[seasonPos];
-                    featuresDouble[featureIdx++] = currentValue - seasonValue;
-                }
-                else
-                {
-                    featuresDouble[featureIdx++] = double.NaN;
-                }
+                featuresDouble[featureIdx++] = hasSeason ? currentValue - seasonValue : double.NaN;
             }
 
             // Percent change: (y[t] - y[t-1]) / y[t-1]
             if ((_enabledFeatures & DifferencingFeatures.PercentChange) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                double prev1Value = buffer[prev1Pos];
                 featuresDouble[featureIdx++] = prev1Value != 0 ? (currentValue - prev1Value) / prev1Value : double.NaN;
             }
 
             // Log difference: log(y[t] / y[t-1])
             if ((_enabledFeatures & DifferencingFeatures.LogDifference) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                double prev1Value = buffer[prev1Pos];
                 featuresDouble[featureIdx++] = (currentValue > 0 && prev1Value > 0) ? Math.Log(currentValue / prev1Value) : double.NaN;
             }
 

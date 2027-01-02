@@ -256,13 +256,22 @@ public class SnapshotPipeline<T>
             writer.Write(tensor.Shape[d]);
         }
 
-        // Write data as doubles (materialize contiguous host view first so strided/GPU tensors never corrupt)
+        // Write data as doubles in bounded chunks (materialize contiguous host view first so strided/GPU tensors never corrupt)
         var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
-        var doubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(contiguous.AsSpan());
-        writer.Write(doubles.Length);
-        for (int i = 0; i < doubles.Length; i++)
+        var values = contiguous.AsSpan();
+        writer.Write(values.Length);
+        if (values.Length > 0)
         {
-            writer.Write(doubles[i]);
+            var buffer = new double[Math.Min(values.Length, AiDotNet.Helpers.ConversionsHelper.ConversionChunkSize)];
+            for (int offset = 0; offset < values.Length; offset += buffer.Length)
+            {
+                int count = Math.Min(buffer.Length, values.Length - offset);
+                AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(values.Slice(offset, count), buffer.AsSpan(0, count));
+                for (int i = 0; i < count; i++)
+                {
+                    writer.Write(buffer[i]);
+                }
+            }
         }
 
         if (_options.CompressData && writeStream is GZipStream gzip)
@@ -322,7 +331,19 @@ public class SnapshotPipeline<T>
 
         // Read data
         int dataLength = reader.ReadInt32();
-        if (dataLength == 0) return new Tensor<T>(shape);
+        if (dataLength == 0)
+        {
+            long expectedElements = 1;
+            for (int d = 0; d < shape.Length; d++)
+            {
+                expectedElements *= shape[d];
+            }
+
+            if (expectedElements == 0)
+            {
+                return new Tensor<T>(shape);
+            }
+        }
         var raw = new double[dataLength];
         for (int i = 0; i < dataLength; i++)
         {

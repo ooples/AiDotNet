@@ -785,10 +785,13 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
             if (minLen == 0)
                 continue;
 
-            var predSlice = Engine.TensorNarrow(Engine.Reshape(prediction.Contiguous(), new[] { prediction.Length }), 0, 0, minLen);
-            var actSlice = Engine.TensorNarrow(Engine.Reshape(actual.Contiguous(), new[] { actual.Length }), 0, 0, minLen);
+            using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+            var predFlat = Engine.Reshape(prediction.IsContiguous ? prediction : prediction.Contiguous(), new[] { prediction.Length });
+            var actFlat = Engine.Reshape(actual.IsContiguous ? actual : actual.Contiguous(), new[] { actual.Length });
+            var predSlice = Engine.TensorNarrow(predFlat, 0, 0, minLen).Cast<double>();
+            var actSlice = Engine.TensorNarrow(actFlat, 0, 0, minLen).Cast<double>();
             var absDiff = Engine.TensorAbs(Engine.TensorSubtract(predSlice, actSlice));
-            _calibrationResiduals.AddRange(Array.ConvertAll(absDiff.ToArray(), NumOps.ToDouble));
+            _calibrationResiduals.AddRange(absDiff.ToArray());
         }
 
         // Sort residuals for quantile computation

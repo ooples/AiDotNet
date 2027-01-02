@@ -139,6 +139,10 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     public void Fit(Tensor<T> data)
     {
         ValidateInputForFitting(data);
+        if (!data.IsContiguous)
+        {
+            data = data.Contiguous();
+        }
 
         // Get input dimensions
         _inputFeatureCount = data.Shape.Length > 1 ? data.Shape[^1] : 1;
@@ -173,6 +177,10 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     {
         EnsureFitted();
         ValidateInputForTransform(data);
+        if (!data.IsContiguous)
+        {
+            data = data.Contiguous();
+        }
 
         // Use parallel processing if data is large enough
         if (Options.UseParallelProcessing && GetTimeSteps(data) >= Options.ParallelThreshold)
@@ -1127,13 +1135,26 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
 
         if (validCount > 0)
         {
-            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
             int validStart = startTime + leadingNaNs;
+            ReadOnlySpan<T> src;
+            int baseTimeOffset;
+            if (data.IsContiguous)
+            {
+                src = data.AsSpan();
+                baseTimeOffset = validStart;
+            }
+            else
+            {
+                // Materialize only the requested window slice instead of copying the entire tensor
+                src = AiDotNetEngine.Current.TensorNarrow(data, 0, validStart, validCount).Contiguous().AsSpan();
+                baseTimeOffset = 0;
+            }
+
             double[] converted;
 
             if (data.Shape.Length == 1)
             {
-                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(baseTimeOffset, validCount));
             }
             else
             {
@@ -1141,56 +1162,7 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
                 var temp = new T[validCount];
                 for (int i = 0; i < validCount; i++)
                 {
-                    temp[i] = src[(validStart + i) * stride + feature];
-                }
-
-                converted = ConversionsHelper.ToDoubles<T>(temp);
-            }
-
-            if (leadingNaNs == 0)
-            {
-                return converted;
-            }
-
-            Array.Copy(converted, 0, result, leadingNaNs, validCount);
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Extracts a rolling window with explicit effective size into a double array using bulk conversion.
-    /// </summary>
-    private protected double[] ExtractWindowWithSizeDouble(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
-    {
-        int actualSize = Math.Max(1, Math.Min(effectiveSize, endTime + 1));
-        int startTime = endTime - actualSize + 1;
-        int leadingNaNs = startTime < 0 ? Math.Min(actualSize, -startTime) : 0;
-        int validCount = actualSize - leadingNaNs;
-        var result = new double[actualSize];
-
-        for (int i = 0; i < leadingNaNs; i++)
-        {
-            result[i] = double.NaN;
-        }
-
-        if (validCount > 0)
-        {
-            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
-            int validStart = startTime + leadingNaNs;
-            double[] converted;
-
-            if (data.Shape.Length == 1)
-            {
-                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
-            }
-            else
-            {
-                int stride = data.Shape[^1];
-                var temp = new T[validCount];
-                for (int i = 0; i < validCount; i++)
-                {
-                    temp[i] = src[(validStart + i) * stride + feature];
+                    temp[i] = src[(baseTimeOffset + i) * stride + feature];
                 }
 
                 converted = ConversionsHelper.ToDoubles<T>(temp);

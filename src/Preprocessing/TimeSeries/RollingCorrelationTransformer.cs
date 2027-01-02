@@ -622,13 +622,26 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
 
         if (validCount > 0)
         {
-            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
             int validStart = startTime + leadingNaNs;
+            ReadOnlySpan<T> src;
+            int baseTimeOffset;
+            if (data.IsContiguous)
+            {
+                src = data.AsSpan();
+                baseTimeOffset = validStart;
+            }
+            else
+            {
+                // Materialize only the requested window slice instead of copying the entire tensor
+                src = AiDotNetEngine.Current.TensorNarrow(data, 0, validStart, validCount).Contiguous().AsSpan();
+                baseTimeOffset = 0;
+            }
+
             double[] converted;
 
             if (data.Shape.Length == 1)
             {
-                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(baseTimeOffset, validCount));
             }
             else
             {
@@ -636,7 +649,7 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                 var temp = new T[validCount];
                 for (int i = 0; i < validCount; i++)
                 {
-                    temp[i] = src[(validStart + i) * stride + feature];
+                    temp[i] = src[(baseTimeOffset + i) * stride + feature];
                 }
 
                 converted = ConversionsHelper.ToDoubles<T>(temp);

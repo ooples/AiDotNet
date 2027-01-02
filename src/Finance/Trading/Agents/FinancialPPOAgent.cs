@@ -396,13 +396,14 @@ public partial class FinancialPPOAgent<T> : TradingAgentBase<T>, IGradientComput
                 var meanTensor = engine.TensorNarrow(output.AsTensor(), 0, 0, actionSize);
                 if (training)
                 {
+                    using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
                     var noiseArr = new double[actionSize];
                     for (int j = 0; j < actionSize; j++)
                         noiseArr[j] = StandardNormal();
-                    var noiseTensor = new Tensor<T>(new[] { actionSize }, new Vector<T>(Array.ConvertAll(noiseArr, NumOps.FromDouble)));
-                    var logStdTensor = engine.TensorNarrow(RequireLogStd(), 0, 0, actionSize);
+                    var noiseTensor = new Tensor<double>(noiseArr, new[] { actionSize });
+                    var logStdTensor = engine.TensorNarrow(RequireLogStd(), 0, 0, actionSize).Cast<double>();
                     var stdTensor = engine.TensorExp(logStdTensor);
-                    continuous = engine.TensorAdd(meanTensor, engine.TensorMultiply(stdTensor, noiseTensor)).ToVector();
+                    continuous = engine.TensorAdd(meanTensor.Cast<double>(), engine.TensorMultiply(stdTensor, noiseTensor)).Cast<T>().ToVector();
                 }
                 else
                 {

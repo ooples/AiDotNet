@@ -172,7 +172,7 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
                     int effectiveWindow = ShouldComputePartialWindows() && isEdge
                         ? GetEffectiveWindowSize(t, windowSize)
                         : windowSize;
-                    var windowData = ExtractWindowWithSize(data, t, f, windowSize, effectiveWindow);
+                    var windowData = ExtractWindowWithSize(data, t, f, effectiveWindow);
 
                     // Compute enabled statistics
                     ComputeStatistics(windowData, output, outT, ref outputIdx);
@@ -591,7 +591,7 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
                     int effectiveWindow = ShouldComputePartialWindows() && isEdge
                         ? GetEffectiveWindowSize(t, windowSize)
                         : windowSize;
-                    var windowData = ExtractWindowWithSize(data, t, f, windowSize, effectiveWindow);
+                    var windowData = ExtractWindowWithSize(data, t, f, effectiveWindow);
                     int localIdx = outputIdx;
                     ComputeStatisticsToArray(windowData, output, outT, localIdx);
                     outputIdx += CountEnabledStats();
@@ -696,7 +696,7 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
     /// <returns>Array of values in the window, or null values for missing data.</returns>
     private double[] ExtractWindow(Tensor<T> data, int endTime, int feature, int windowSize)
     {
-        return ExtractWindowWithSize(data, endTime, feature, windowSize, windowSize);
+        return ExtractWindowWithSize(data, endTime, feature, windowSize);
     }
 
     /// <summary>
@@ -705,12 +705,11 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
     /// <param name="data">The source data.</param>
     /// <param name="endTime">The end time step (inclusive).</param>
     /// <param name="feature">The feature index.</param>
-    /// <param name="requestedSize">The requested window size.</param>
     /// <param name="effectiveSize">The actual size to extract (may be smaller for partial windows).</param>
     /// <returns>Array of values in the window.</returns>
-    private double[] ExtractWindowWithSize(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
+    private double[] ExtractWindowWithSize(Tensor<T> data, int endTime, int feature, int effectiveSize)
     {
-        return ExtractWindowWithSizeDouble(data, endTime, feature, requestedSize, Math.Max(1, effectiveSize));
+        return ExtractWindowDouble(data, endTime, feature, Math.Max(1, effectiveSize));
     }
 
     #endregion

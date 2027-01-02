@@ -91,7 +91,19 @@ public class Hdf5Dataset<T> : IDisposable
 
         _stream.Position = info.DataOffset;
         int numElements = (int)(info.DataLength / 8);
-        if (numElements == 0) return new Tensor<T>(info.Shape);
+        if (numElements == 0)
+        {
+            long expectedElements = 1;
+            for (int d = 0; d < info.Shape.Length; d++)
+            {
+                expectedElements *= info.Shape[d];
+            }
+
+            if (expectedElements == 0)
+            {
+                return new Tensor<T>(info.Shape);
+            }
+        }
         var raw = new double[numElements];
 
         for (int i = 0; i < numElements; i++)
