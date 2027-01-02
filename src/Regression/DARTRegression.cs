@@ -192,12 +192,12 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             if (k > 0)
             {
                 double dropped = _options.Normalization == DARTNormalization.Forest ? 1.0 : k;
-                ScaleTreeWeights(droppedIndices, NumOps.FromDouble(dropped / (dropped + lr)));
+                ScaleTreeWeights(droppedIndices, dropped / (dropped + lr));
                 newWeight = lr / (dropped + lr);
             }
 
             _trees.Add(newTree);
-            _treeWeights.Add(NumOps.FromDouble(newWeight));
+            AppendTreeWeight(newWeight);
 
             foreach (int t in droppedIndices)
             {
@@ -224,21 +224,27 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
     }
 
+    private void AppendTreeWeight(double weight)
+    {
+        _treeWeights.Add(NumOps.FromDouble(weight));
+    }
+
     /// <summary>
     /// Multiplies the weights of the given trees by <paramref name="factor"/>, all at once.
     /// </summary>
-    private void ScaleTreeWeights(int[] treeIndices, T factor)
+    private void ScaleTreeWeights(int[] treeIndices, double factor)
     {
         if (treeIndices.Length == 0)
         {
             return;
         }
 
+        T factorT = NumOps.FromDouble(factor);
         var engine = AiDotNetEngine.Current;
         var multipliers = engine.TensorScatter(
             Tensor<T>.FromVector(engine.Fill(_treeWeights.Count, NumOps.One)),
             new Tensor<int>(treeIndices, new[] { treeIndices.Length }),
-            Tensor<T>.FromVector(engine.Fill(treeIndices.Length, factor)),
+            Tensor<T>.FromVector(engine.Fill(treeIndices.Length, factorT)),
             0).ToVector();
         _treeWeights = new List<T>(engine.Multiply(new Vector<T>(_treeWeights), multipliers));
     }

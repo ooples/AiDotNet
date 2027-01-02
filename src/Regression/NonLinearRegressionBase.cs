@@ -687,12 +687,12 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
         // Serialize support vectors
         writer.Write(SupportVectors.Rows);
         writer.Write(SupportVectors.Columns);
-        for (int i = 0; i < SupportVectors.Rows; i++)
+        double[] svDoubles = Array.ConvertAll(
+            RegressionEngineOps.FlattenRowMajor(SupportVectors).ToArray(),
+            NumOps.ToDouble);
+        for (int i = 0; i < svDoubles.Length; i++)
         {
-            for (int j = 0; j < SupportVectors.Columns; j++)
-            {
-                writer.Write(Convert.ToDouble(SupportVectors[i, j]));
-            }
+            writer.Write(svDoubles[i]);
         }
 
         // Serialize alphas
@@ -780,22 +780,23 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
         // Deserialize support vectors
         int svRows = reader.ReadInt32();
         int svCols = reader.ReadInt32();
-        SupportVectors = new Matrix<T>(svRows, svCols);
-        for (int i = 0; i < svRows; i++)
+        var svDoubles = new double[svRows * svCols];
+        for (int i = 0; i < svDoubles.Length; i++)
         {
-            for (int j = 0; j < svCols; j++)
-            {
-                SupportVectors[i, j] = NumOps.FromDouble(reader.ReadDouble());
-            }
+            svDoubles[i] = reader.ReadDouble();
         }
+        SupportVectors = RegressionEngineOps2.FromRowMajor(
+            Vector<T>.Wrap(Array.ConvertAll(svDoubles, NumOps.FromDouble)),
+            svRows, svCols);
 
         // Deserialize alphas
         int alphaCount = reader.ReadInt32();
-        Alphas = new Vector<T>(alphaCount);
+        var alphaDoubles = new double[alphaCount];
         for (int i = 0; i < alphaCount; i++)
         {
-            Alphas[i] = NumOps.FromDouble(reader.ReadDouble());
+            alphaDoubles[i] = reader.ReadDouble();
         }
+        Alphas = Vector<T>.Wrap(Array.ConvertAll(alphaDoubles, NumOps.FromDouble));
 
         // Deserialize B
         B = NumOps.FromDouble(reader.ReadDouble());

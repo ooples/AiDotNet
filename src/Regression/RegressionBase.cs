@@ -578,11 +578,7 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         }
 
         var coefficientsAsDoubles = coefficientsToken.ToObject<double[]>() ?? Array.Empty<double>();
-        var coefficients = new Vector<T>(coefficientsAsDoubles.Length);
-        for (int i = 0; i < coefficientsAsDoubles.Length; i++)
-        {
-            coefficients[i] = NumOps.FromDouble(coefficientsAsDoubles[i]);
-        }
+        var coefficients = Vector<T>.Wrap(Array.ConvertAll(coefficientsAsDoubles, NumOps.FromDouble));
 
         Coefficients = coefficients;
         Intercept = NumOps.FromDouble(interceptToken.ToObject<double>());

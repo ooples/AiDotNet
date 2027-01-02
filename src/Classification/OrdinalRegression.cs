@@ -586,18 +586,18 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
 
         // Simple projection: ensure each threshold is at least slightly larger than the previous
         // (a sequential scan: each fix depends on the previous, already fixed threshold)
-        T minGap = NumOps.FromDouble(0.01);
-        var values = _thresholds.ToArray();
+        const double minGap = 0.01;
+        var values = Array.ConvertAll(_thresholds.ToArray(), NumOps.ToDouble);
         for (int k = 1; k < values.Length; k++)
         {
-            T minAllowed = NumOps.Add(values[k - 1], minGap);
-            if (!NumOps.GreaterThan(values[k], minAllowed))
+            double minAllowed = values[k - 1] + minGap;
+            if (!(values[k] > minAllowed))
             {
                 values[k] = minAllowed;
             }
         }
 
-        _thresholds = Vector<T>.Wrap(values);
+        _thresholds = Vector<T>.Wrap(Array.ConvertAll(values, NumOps.FromDouble));
     }
 
     /// <summary>

@@ -771,71 +771,86 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     {
         int n = X.Rows;
         int m = X.Columns;
-        T lambda = NumOps.FromDouble(_options.MetaLearnerRegularization);
-        T nT = NumOps.FromDouble(n);
-        T zero = NumOps.Zero;
-        T tolerance = NumOps.FromDouble(_options.MetaLearnerTolerance);
-        T lambdaN = NumOps.Multiply(lambda, nT);
-        T negLambdaN = NumOps.Negate(lambdaN);
-
-        T initWeight = NumOps.Divide(NumOps.One, NumOps.FromDouble(m));
-        var weights = Engine.Fill(m, initWeight);
-
-        // Column j of X, its squared norm, and the mask that drops coordinate j from X·w.
-        var columns = new Vector<T>[m];
-        var columnSquares = new T[m];
-        for (int j = 0; j < m; j++)
+        if (m == 0)
         {
-            columns[j] = Engine.GetColumn(X, j);
-            columnSquares[j] = n == 0 ? zero : Engine.DotProduct(columns[j], columns[j]);
+            _metaWeights = new Vector<T>(0);
+            _metaIntercept = NumOps.Zero;
+            return;
         }
 
-        var leaveOneOut = RegressionEngineOps2.LeaveOneOutMasks<T>(m);
+        double lambdaN = _options.MetaLearnerRegularization * n;
+        double negLambdaN = -lambdaN;
+        double tolerance = _options.MetaLearnerTolerance;
 
-        // Coordinate descent
+        var weights = new double[m];
+        double initWeight = 1.0 / m;
+        Array.Fill(weights, initWeight);
+
+        double[] gramFlat;
+        double[] xty;
+        if (n == 0)
+        {
+            gramFlat = new double[m * m];
+            xty = new double[m];
+        }
+        else
+        {
+            var xt = X.Transpose();
+            var gram = Engine.MatrixMultiply(xt, X);
+            var xtyVec = Engine.MatrixVectorMultiply(xt, y);
+            gramFlat = Array.ConvertAll(RegressionEngineOps.FlattenRowMajor(gram).ToArray(), NumOps.ToDouble);
+            xty = Array.ConvertAll(xtyVec.ToArray(), NumOps.ToDouble);
+        }
+
+        // Coordinate descent using precomputed Gram matrix G = X^T X and X^T y
         for (int iter = 0; iter < _options.MetaLearnerMaxIterations; iter++)
         {
-            T maxChange = zero;
+            double maxChange = 0.0;
 
             for (int j = 0; j < m; j++)
             {
-                // Compute partial residual: y - sum over k != j of X[:, k] * w[k]
-                var otherWeights = Engine.Multiply(weights, leaveOneOut.GetRow(j));
-                var residual = Engine.Subtract(y, Engine.MatrixVectorMultiply(X, otherWeights));
-
-                // Soft thresholding
-                T rho = n == 0 ? zero : Engine.DotProduct(columns[j], residual);
-                T sumXjSq = columnSquares[j];
-
-                T newWeight;
-                if (NumOps.LessThan(rho, negLambdaN))
+                int rowOffset = j * m;
+                double dotOther = 0.0;
+                for (int k = 0; k < m; k++)
                 {
-                    newWeight = NumOps.Divide(NumOps.Add(rho, lambdaN), sumXjSq);
+                    if (k != j)
+                    {
+                        dotOther += gramFlat[rowOffset + k] * weights[k];
+                    }
                 }
-                else if (NumOps.GreaterThan(rho, lambdaN))
+
+                double rho = xty[j] - dotOther;
+                double sumXjSq = gramFlat[rowOffset + j];
+
+                double newWeight;
+                if (rho < negLambdaN)
                 {
-                    newWeight = NumOps.Divide(NumOps.Subtract(rho, lambdaN), sumXjSq);
+                    newWeight = (rho + lambdaN) / sumXjSq;
+                }
+                else if (rho > lambdaN)
+                {
+                    newWeight = (rho - lambdaN) / sumXjSq;
                 }
                 else
                 {
-                    newWeight = zero;
+                    newWeight = 0.0;
                 }
 
-                T change = NumOps.Abs(NumOps.Subtract(newWeight, weights[j]));
-                if (NumOps.GreaterThan(change, maxChange))
+                double change = Math.Abs(newWeight - weights[j]);
+                if (change > maxChange)
                 {
                     maxChange = change;
                 }
                 weights[j] = newWeight;
             }
 
-            if (NumOps.LessThan(maxChange, tolerance))
+            if (maxChange < tolerance)
             {
                 break;
             }
         }
 
-        _metaWeights = new Vector<T>(weights);
+        _metaWeights = Vector<T>.Wrap(Array.ConvertAll(weights, NumOps.FromDouble));
         _metaIntercept = NumOps.Zero;
     }
 
