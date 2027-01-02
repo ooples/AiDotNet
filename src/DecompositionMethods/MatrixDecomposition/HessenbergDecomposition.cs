@@ -193,92 +193,103 @@ public class HessenbergDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     private (Matrix<T> H, Matrix<T> Q) ComputeHessenbergElementaryTransformations(Matrix<T> matrix)
     {
-        var n = matrix.Rows;
-        var H = matrix.Clone();
-        var Q = Matrix<T>.CreateIdentity(n);
+        int n = matrix.Rows;
+        if (n <= 2)
+        {
+            return (matrix.Clone(), Matrix<T>.CreateIdentity(n));
+        }
+
+        var h = Tensor<T>.FromMatrix(matrix.Clone());
+        var q = Engine.TensorEye<T>(n);
+        T tiny = NumOps.FromDouble(1e-14);
 
         for (int k = 0; k < n - 2; k++)
         {
-            // Check if pivot is near zero; if so, try to find a better pivot
-            if (NumOps.LessThan(NumOps.Abs(H[k + 1, k]), NumOps.FromDouble(1e-14)))
-            {
-                // Find row with largest element to swap
-                int maxRow = k + 1;
-                T maxVal = NumOps.Abs(H[k + 1, k]);
-                for (int i = k + 2; i < n; i++)
-                {
-                    if (NumOps.GreaterThan(NumOps.Abs(H[i, k]), maxVal))
-                    {
-                        maxVal = NumOps.Abs(H[i, k]);
-                        maxRow = i;
-                    }
-                }
+            int colLen = n - k - 1;
+            var col = Engine.TensorSlice(h, new[] { k + 1, k }, new[] { colLen, 1 }).Reshape(new[] { colLen });
+            var absCol = Engine.TensorAbs(col);
+            var pivotAbs = Engine.TensorSlice(absCol, new[] { 0 }, new[] { 1 });
 
-                if (NumOps.GreaterThan(maxVal, NumOps.FromDouble(1e-14)) && maxRow != k + 1)
+            // Check if pivot is near zero; if so, try to find a better pivot
+            if (AnyBelow(pivotAbs, tiny))
+            {
+                int relMax = Engine.TensorArgMax(absCol, 0).GetFlat(0);
+                var maxAbs = Engine.TensorSlice(absCol, new[] { relMax }, new[] { 1 });
+
+                if (relMax != 0 && AnyAbove(maxAbs, tiny))
                 {
+                    int maxRow = k + 1 + relMax;
+
                     // Swap rows in H (similarity transformation)
-                    for (int j = 0; j < n; j++)
-                    {
-                        T temp = H[k + 1, j];
-                        H[k + 1, j] = H[maxRow, j];
-                        H[maxRow, j] = temp;
-                    }
+                    var rowA = Engine.TensorSlice(h, new[] { k + 1, 0 }, new[] { 1, n });
+                    var rowB = Engine.TensorSlice(h, new[] { maxRow, 0 }, new[] { 1, n });
+                    h = Engine.TensorSetSlice(h, rowB, new[] { k + 1, 0 });
+                    h = Engine.TensorSetSlice(h, rowA, new[] { maxRow, 0 });
+
                     // Swap columns in H (similarity transformation)
-                    for (int j = 0; j < n; j++)
-                    {
-                        T temp = H[j, k + 1];
-                        H[j, k + 1] = H[j, maxRow];
-                        H[j, maxRow] = temp;
-                    }
+                    var colA = Engine.TensorSlice(h, new[] { 0, k + 1 }, new[] { n, 1 });
+                    var colB = Engine.TensorSlice(h, new[] { 0, maxRow }, new[] { n, 1 });
+                    h = Engine.TensorSetSlice(h, colB, new[] { 0, k + 1 });
+                    h = Engine.TensorSetSlice(h, colA, new[] { 0, maxRow });
+
                     // Swap columns in Q to track transformation
-                    for (int j = 0; j < n; j++)
-                    {
-                        T temp = Q[j, k + 1];
-                        Q[j, k + 1] = Q[j, maxRow];
-                        Q[j, maxRow] = temp;
-                    }
+                    var qColA = Engine.TensorSlice(q, new[] { 0, k + 1 }, new[] { n, 1 });
+                    var qColB = Engine.TensorSlice(q, new[] { 0, maxRow }, new[] { n, 1 });
+                    q = Engine.TensorSetSlice(q, qColB, new[] { 0, k + 1 });
+                    q = Engine.TensorSetSlice(q, qColA, new[] { 0, maxRow });
                 }
             }
 
             // Skip if pivot is still too small
-            if (NumOps.LessThan(NumOps.Abs(H[k + 1, k]), NumOps.FromDouble(1e-14)))
+            var pivot = Engine.TensorSlice(h, new[] { k + 1, k }, new[] { 1, 1 });
+            if (AnyBelow(Engine.TensorAbs(pivot), tiny))
             {
                 continue;
             }
 
-            for (int i = k + 2; i < n; i++)
+            int subLen = n - k - 2;
+            var subCol = Engine.TensorSlice(h, new[] { k + 2, k }, new[] { subLen, 1 });
+            var activeMask = Engine.TensorGreaterThan(Engine.TensorAbs(subCol), tiny);
+            if (Engine.TensorCountNonzero(activeMask) == 0)
             {
-                if (NumOps.GreaterThan(NumOps.Abs(H[i, k]), NumOps.FromDouble(1e-14)))
-                {
-                    T factor = NumOps.Divide(H[i, k], H[k + 1, k]);
-
-                    // Apply row operation from LEFT: row_i = row_i - factor * row_{k+1}
-                    for (int j = 0; j < n; j++)
-                    {
-                        H[i, j] = NumOps.Subtract(H[i, j], NumOps.Multiply(factor, H[k + 1, j]));
-                    }
-
-                    // Apply column operation from RIGHT: col_{k+1} = col_{k+1} + factor * col_i
-                    // This is the inverse transformation to maintain similarity
-                    for (int j = 0; j < n; j++)
-                    {
-                        H[j, k + 1] = NumOps.Add(H[j, k + 1], NumOps.Multiply(factor, H[j, i]));
-                    }
-
-                    // Track transformation in Q: Q = Q * M where M has 1s on diagonal,
-                    // and factor at position (k+1, i)
-                    for (int j = 0; j < n; j++)
-                    {
-                        Q[j, k + 1] = NumOps.Add(Q[j, k + 1], NumOps.Multiply(factor, Q[j, i]));
-                    }
-
-                    // Explicitly zero out
-                    H[i, k] = NumOps.Zero;
-                }
+                continue;
             }
+
+            // All elementary transforms M_i = I + f_i e_{k+1} e_i^T commute for i >= k+2,
+            // so applying L = I - f e_{k+1}^T on the left and R = I + e_{k+1} f^T on the right
+            // as block matrix products matches the sequential elimination exactly.
+            var factors = Engine.TensorWhere(
+                activeMask,
+                Engine.TensorDivide(subCol, Engine.TensorBroadcastTo(pivot, new[] { subLen, 1 })),
+                Engine.TensorZerosLike(subCol));
+
+            // Apply row operations from LEFT: H[k+2:, :] -= factors * H[k+1, :]
+            var pivotRow = Engine.TensorSlice(h, new[] { k + 1, 0 }, new[] { 1, n });
+            var subRows = Engine.TensorSlice(h, new[] { k + 2, 0 }, new[] { subLen, n });
+            subRows = Engine.TensorSubtract(subRows, Engine.TensorMatMul(factors, pivotRow));
+            h = Engine.TensorSetSlice(h, subRows, new[] { k + 2, 0 });
+
+            // Apply column operations from RIGHT: H[:, k+1] += H[:, k+2:] * factors
+            var pivotCol = Engine.TensorSlice(h, new[] { 0, k + 1 }, new[] { n, 1 });
+            var subCols = Engine.TensorSlice(h, new[] { 0, k + 2 }, new[] { n, subLen });
+            pivotCol = Engine.TensorAdd(pivotCol, Engine.TensorMatMul(subCols, factors));
+            h = Engine.TensorSetSlice(h, pivotCol, new[] { 0, k + 1 });
+
+            // Track transformation in Q: Q[:, k+1] += Q[:, k+2:] * factors
+            var qPivotCol = Engine.TensorSlice(q, new[] { 0, k + 1 }, new[] { n, 1 });
+            var qSubCols = Engine.TensorSlice(q, new[] { 0, k + 2 }, new[] { n, subLen });
+            qPivotCol = Engine.TensorAdd(qPivotCol, Engine.TensorMatMul(qSubCols, factors));
+            q = Engine.TensorSetSlice(q, qPivotCol, new[] { 0, k + 1 });
+
+            // Explicitly zero out eliminated subdiagonal entries
+            var updatedSubCol = Engine.TensorSlice(h, new[] { k + 2, k }, new[] { subLen, 1 });
+            h = Engine.TensorSetSlice(
+                h,
+                Engine.TensorWhere(activeMask, Engine.TensorZerosLike(updatedSubCol), updatedSubCol),
+                new[] { k + 2, k });
         }
 
-        return (H, Q);
+        return (h.ToMatrix(), q.ToMatrix());
     }
 
     /// <summary>
@@ -324,120 +335,86 @@ public class HessenbergDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     private (Matrix<T> H, Matrix<T> Q) ComputeHessenbergLanczos(Matrix<T> matrix)
     {
-        var n = matrix.Rows;
-        var H = new Matrix<T>(n, n);
-        var Q = new Matrix<T>(n, n);
-
-        // Initialize first Lanczos vector (normalized)
-        var v = new Vector<T>(n);
-        v[0] = NumOps.One;
-
-        // Store Lanczos vectors as columns of Q
-        for (int i = 0; i < n; i++)
+        int n = matrix.Rows;
+        if (n == 0)
         {
-            Q[i, 0] = v[i];
+            return (new Matrix<T>(0, 0), new Matrix<T>(0, 0));
         }
 
-        Vector<T> vPrev = new Vector<T>(n);
+        var a = Tensor<T>.FromMatrix(matrix);
+        var h = new Tensor<T>(new[] { n, n });
+        var q = new Tensor<T>(new[] { n, n });
+        T tiny = NumOps.FromDouble(1e-14);
+
+        // Initialize first Lanczos vector (normalized) and store as first column of Q
+        var v = Tensor<T>.FromVector(Vector<T>.CreateStandardBasis(n, 0), new[] { n, 1 });
+        q = Engine.TensorSetSlice(q, v, new[] { 0, 0 });
+
+        var vPrev = new Tensor<T>(new[] { n, 1 });
+        Tensor<T>? prevBeta = null;
 
         for (int j = 0; j < n; j++)
         {
             // w = A * v_j
-            var w = matrix.Multiply(v);
+            var w = Engine.TensorMatMul(a, v);
 
             // Orthogonalize against previous vector (if j > 0)
-            if (j > 0)
+            if (j > 0 && prevBeta is not null)
             {
-                T beta = H[j, j - 1];
-                for (int i = 0; i < n; i++)
-                {
-                    w[i] = NumOps.Subtract(w[i], NumOps.Multiply(beta, vPrev[i]));
-                }
+                w = Engine.TensorSubtract(w, Engine.TensorMatMul(vPrev, prevBeta));
             }
 
-            // Compute alpha = v_j^T * w
-            T alpha = NumOps.Zero;
-            alpha = NumOps.Add(alpha, Engine.DotProduct(v, w));
-            H[j, j] = alpha;
+            // Compute alpha = v_j^T * w and orthogonalize w = w - alpha * v_j
+            var alpha = Engine.TensorMatMul(Engine.TensorTranspose(v), w);
+            h = Engine.TensorSetSlice(h, alpha, new[] { j, j });
+            w = Engine.TensorSubtract(w, Engine.TensorMatMul(v, alpha));
 
-            // w = w - alpha * v_j
-            for (int i = 0; i < n; i++)
-            {
-                w[i] = NumOps.Subtract(w[i], NumOps.Multiply(alpha, v[i]));
-            }
-
-            // Full reorthogonalization against all previous vectors for stability
-            for (int k = 0; k <= j; k++)
-            {
-                T dot = NumOps.Zero;
-                { var _e28 = new Vector<T>(n); for (int _i = 0; _i < n; _i++) _e28[_i] = Q[_i, k]; dot = NumOps.Add(dot, Engine.DotProduct(w, _e28)); }
-                for (int i = 0; i < n; i++)
-                {
-                    w[i] = NumOps.Subtract(w[i], NumOps.Multiply(dot, Q[i, k]));
-                }
-            }
+            // Full reorthogonalization against all previous vectors (two-pass CGS for stability)
+            var qBasis = Engine.TensorSlice(q, new[] { 0, 0 }, new[] { n, j + 1 });
+            var qBasisT = Engine.TensorTranspose(qBasis);
+            w = Engine.TensorSubtract(w, Engine.TensorMatMul(qBasis, Engine.TensorMatMul(qBasisT, w)));
+            w = Engine.TensorSubtract(w, Engine.TensorMatMul(qBasis, Engine.TensorMatMul(qBasisT, w)));
 
             if (j < n - 1)
             {
                 // Compute beta = ||w||
-                T beta = NumOps.Zero;
-                beta = NumOps.Add(beta, Engine.DotProduct(w, w));
-                beta = NumOps.Sqrt(beta);
+                var beta = Engine.TensorNorm(w).Reshape(new[] { 1, 1 });
+                h = Engine.TensorSetSlice(h, beta, new[] { j, j + 1 });
+                h = Engine.TensorSetSlice(h, beta, new[] { j + 1, j });
+                prevBeta = beta;
 
-                H[j, j + 1] = beta;
-                H[j + 1, j] = beta;
+                var normForDiv = beta;
 
                 // Check for breakdown
-                if (NumOps.LessThan(beta, NumOps.FromDouble(1e-14)))
+                if (AnyBelow(beta, tiny))
                 {
-                    // Breakdown: restart with a random vector orthogonal to current subspace
-                    w = new Vector<T>(n);
-                    w[(j + 1) % n] = NumOps.One;
+                    // Breakdown: restart with a basis vector orthogonal to current subspace
+                    w = Tensor<T>.FromVector(Vector<T>.CreateStandardBasis(n, (j + 1) % n), new[] { n, 1 });
 
                     // Orthogonalize against all previous vectors
-                    for (int k = 0; k <= j; k++)
-                    {
-                        T dot = NumOps.Zero;
-                        { var _e30 = new Vector<T>(n); for (int _i = 0; _i < n; _i++) _e30[_i] = Q[_i, k]; dot = NumOps.Add(dot, Engine.DotProduct(w, _e30)); }
-                        for (int i = 0; i < n; i++)
-                        {
-                            w[i] = NumOps.Subtract(w[i], NumOps.Multiply(dot, Q[i, k]));
-                        }
-                    }
+                    w = Engine.TensorSubtract(w, Engine.TensorMatMul(qBasis, Engine.TensorMatMul(qBasisT, w)));
+                    w = Engine.TensorSubtract(w, Engine.TensorMatMul(qBasis, Engine.TensorMatMul(qBasisT, w)));
 
                     // Recompute norm
-                    beta = NumOps.Zero;
-                    beta = NumOps.Add(beta, Engine.DotProduct(w, w));
-                    beta = NumOps.Sqrt(beta);
+                    normForDiv = Engine.TensorNorm(w).Reshape(new[] { 1, 1 });
 
-                    if (NumOps.LessThan(beta, NumOps.FromDouble(1e-14)))
+                    if (AnyBelow(normForDiv, tiny))
                     {
                         // Complete breakdown, fill remaining with identity-like structure
-                        for (int jj = j + 1; jj < n; jj++)
-                        {
-                            Q[jj, jj] = NumOps.One;
-                        }
+                        int rem = n - j - 1;
+                        q = Engine.TensorSetSlice(q, Engine.TensorEye<T>(rem), new[] { j + 1, j + 1 });
                         break;
                     }
                 }
 
-                // v_{j+1} = w / beta
+                // v_{j+1} = w / normForDiv and store in Q
                 vPrev = v;
-                v = new Vector<T>(n);
-                for (int i = 0; i < n; i++)
-                {
-                    v[i] = NumOps.Divide(w[i], beta);
-                }
-
-                // Store in Q
-                for (int i = 0; i < n; i++)
-                {
-                    Q[i, j + 1] = v[i];
-                }
+                v = Engine.TensorDivide(w, Engine.TensorBroadcastTo(normForDiv, new[] { n, 1 }));
+                q = Engine.TensorSetSlice(q, v, new[] { 0, j + 1 });
             }
         }
 
-        return (H, Q);
+        return (h.ToMatrix(), q.ToMatrix());
     }
 
     /// <summary>

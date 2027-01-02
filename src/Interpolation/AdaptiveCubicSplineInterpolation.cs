@@ -82,9 +82,11 @@ public class AdaptiveCubicSplineInterpolation<T> : IInterpolation<T>
         _x = x;
         _y = y;
         _numOps = MathHelper.GetNumericOperations<T>();
-        _naturalSpline = new CubicSplineInterpolation<T>(x, y);
-        _monotonicSpline = new MonotoneCubicInterpolation<T>(x, y);
-        _useMonotonic = DetermineInterpolationMethod(threshold);
+        var naturalSpline = new CubicSplineInterpolation<T>(x, y);
+        var monotonicSpline = new MonotoneCubicInterpolation<T>(x, y);
+        _naturalSpline = naturalSpline;
+        _monotonicSpline = monotonicSpline;
+        _useMonotonic = DetermineInterpolationMethod(threshold, naturalSpline, monotonicSpline);
     }
 
     /// <summary>
@@ -124,20 +126,45 @@ public class AdaptiveCubicSplineInterpolation<T> : IInterpolation<T>
     /// </remarks>
     /// <param name="threshold">The threshold value for deciding between interpolation methods.</param>
     /// <returns>An array of boolean values indicating which intervals should use monotonic interpolation.</returns>
-    private bool[] DetermineInterpolationMethod(T threshold)
+    private bool[] DetermineInterpolationMethod(
+        T threshold,
+        CubicSplineInterpolation<T> naturalSpline,
+        MonotoneCubicInterpolation<T> monotonicSpline)
     {
-        bool[] useMonotonic = new bool[_x.Length - 1];
-
-        for (int i = 0; i < _x.Length - 1; i++)
+        int segmentCount = _x.Length - 1;
+        if (segmentCount <= 0)
         {
-            T slope = _numOps.Divide(_numOps.Subtract(_y[i + 1], _y[i]), _numOps.Subtract(_x[i + 1], _x[i]));
-            T naturalValue = _naturalSpline.Interpolate(_numOps.Divide(_numOps.Add(_x[i], _x[i + 1]), _numOps.FromDouble(2)));
-            T monotonicValue = _monotonicSpline.Interpolate(_numOps.Divide(_numOps.Add(_x[i], _x[i + 1]), _numOps.FromDouble(2)));
+            return Array.Empty<bool>();
+        }
 
-            T naturalDiff = _numOps.Abs(_numOps.Subtract(naturalValue, _numOps.Divide(_numOps.Add(_y[i], _y[i + 1]), _numOps.FromDouble(2))));
-            T monotonicDiff = _numOps.Abs(_numOps.Subtract(monotonicValue, _numOps.Divide(_numOps.Add(_y[i], _y[i + 1]), _numOps.FromDouble(2))));
+        var engine = AiDotNetEngine.Current;
+        Tensor<T> xs = _x.AsTensor();
+        Tensor<T> ys = _y.AsTensor();
+        T two = _numOps.FromDouble(2);
 
-            useMonotonic[i] = _numOps.GreaterThan(_numOps.Subtract(naturalDiff, monotonicDiff), threshold);
+        Tensor<T> midX = engine.TensorDivideScalar(
+            engine.TensorAdd(
+                engine.TensorSlice(xs, new[] { 0 }, new[] { segmentCount }),
+                engine.TensorSlice(xs, new[] { 1 }, new[] { segmentCount })),
+            two);
+        Tensor<T> midY = engine.TensorDivideScalar(
+            engine.TensorAdd(
+                engine.TensorSlice(ys, new[] { 0 }, new[] { segmentCount }),
+                engine.TensorSlice(ys, new[] { 1 }, new[] { segmentCount })),
+            two);
+
+        Tensor<T> naturalValues = naturalSpline.EvaluateAtIntervalPoints(midX);
+        Tensor<T> monotonicValues = monotonicSpline.EvaluateAtIntervalPoints(midX);
+
+        Tensor<T> naturalDiff = engine.TensorAbs(engine.TensorSubtract(naturalValues, midY));
+        Tensor<T> monotonicDiff = engine.TensorAbs(engine.TensorSubtract(monotonicValues, midY));
+        Tensor<T> mask = engine.TensorGreaterThan(engine.TensorSubtract(naturalDiff, monotonicDiff), threshold);
+
+        bool[] useMonotonic = new bool[segmentCount];
+        ReadOnlySpan<int> selected = engine.TensorNonzero(mask).AsSpan();
+        for (int i = 0; i < selected.Length; i++)
+        {
+            useMonotonic[selected[i]] = true;
         }
 
         return useMonotonic;

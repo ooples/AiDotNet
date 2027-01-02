@@ -335,107 +335,113 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     private void ApplyFrancisDoubleShift(Matrix<T> H, Matrix<T> U, int n)
     {
-        // Check if matrix is already (quasi-)triangular - no work needed
-        bool allSubdiagonalZero = true;
-        for (int i = 1; i < n; i++)
+        if (n <= 1)
         {
-            if (NumOps.GreaterThan(NumOps.Abs(H[i, i - 1]), NumOps.FromDouble(1e-14)))
-            {
-                allSubdiagonalZero = false;
-                break;
-            }
+            return;
         }
-        if (allSubdiagonalZero)
+
+        var h = Tensor<T>.FromMatrix(H);
+        var u = Tensor<T>.FromMatrix(U);
+        T tiny = NumOps.FromDouble(FrancisTolerance);
+
+        // Find active subdiagonal positions where |H[i, i-1]| > 1e-14
+        var subDiag = Engine.TensorDiagonal(Engine.TensorSlice(h, new[] { 1, 0 }, new[] { n - 1, n - 1 }));
+        var nzIndices = Engine.TensorNonzero(Engine.TensorGreaterThan(Engine.TensorAbs(subDiag), tiny));
+        var nzSpan = nzIndices.AsSpan();
+        if (nzSpan.Length == 0)
         {
             return; // Already triangular
         }
 
-        // Find the active unreduced submatrix (deflation)
-        int p = n - 1;
-        while (p > 0 && NumOps.LessThanOrEquals(NumOps.Abs(H[p, p - 1]), NumOps.FromDouble(1e-14)))
+        int p = nzSpan[nzSpan.Length - 1] + 1;
+        var zeroScalar = new Tensor<T>(new[] { 1, 1 });
+        for (int i = n - 1; i > p; i--)
         {
-            H[p, p - 1] = NumOps.Zero; // Explicitly zero out
-            p--;
-        }
-
-        if (p == 0)
-        {
-            return; // Matrix is diagonal
+            h = Engine.TensorSetSlice(h, zeroScalar, new[] { i, i - 1 });
         }
 
         int q = p - 1;
-        while (q > 0 && NumOps.GreaterThan(NumOps.Abs(H[q, q - 1]), NumOps.FromDouble(1e-14)))
+        int nzIdx = nzSpan.Length - 2;
+        while (q > 0 && nzIdx >= 0 && nzSpan[nzIdx] == q - 1)
         {
             q--;
+            nzIdx--;
         }
 
         // Use Wilkinson single shift for better convergence
         // Compute shift as the eigenvalue of the trailing 2x2 block closest to H[p,p]
-        T d = NumOps.Divide(NumOps.Subtract(H[p - 1, p - 1], H[p, p]), NumOps.FromDouble(2.0));
-        T offDiag = H[p, p - 1];
+        T d = NumOps.Divide(NumOps.Subtract(h[p - 1, p - 1], h[p, p]), NumOps.FromDouble(2.0));
+        T offDiag = h[p, p - 1];
         T sign = NumOps.LessThan(d, NumOps.Zero) ? NumOps.FromDouble(-1.0) : NumOps.One;
         T dSq = NumOps.Multiply(d, d);
         T offSq = NumOps.Multiply(offDiag, offDiag);
-        T shift = NumOps.Subtract(H[p, p],
+        T shift = NumOps.Subtract(h[p, p],
             NumOps.Divide(offSq,
                 NumOps.Add(d, NumOps.Multiply(sign, NumOps.Sqrt(NumOps.Add(dSq, offSq))))));
 
-        // Apply shifted QR step: factor (H - shift*I) = Q*R, then H = R*Q + shift*I
-        // Do this implicitly with Givens rotations (bulge chasing)
-        T x = NumOps.Subtract(H[q, q], shift);
-        T y = H[q + 1, q];
+        // Apply shifted QR step implicitly with Givens rotations (bulge chasing)
+        var xTensor = Tensor<T>.FromScalar(NumOps.Subtract(h[q, q], shift)).Reshape(new[] { 1, 1 });
+        var yTensor = Tensor<T>.FromScalar(h[q + 1, q]).Reshape(new[] { 1, 1 });
 
         for (int k = q; k < p; k++)
         {
             // Compute Givens rotation to zero out y
-            T r = NumOps.Sqrt(NumOps.Add(NumOps.Multiply(x, x), NumOps.Multiply(y, y)));
-            if (NumOps.LessThan(r, NumOps.FromDouble(1e-14)))
+            var rTensor = Engine.TensorSqrt(Engine.TensorAdd(
+                Engine.TensorMultiply(xTensor, xTensor),
+                Engine.TensorMultiply(yTensor, yTensor)));
+            if (AnyBelow(rTensor, tiny))
             {
                 if (k < p - 1)
                 {
-                    x = H[k + 1, k];
-                    y = k + 2 <= p ? H[k + 2, k] : NumOps.Zero;
+                    xTensor = Engine.TensorSlice(h, new[] { k + 1, k }, new[] { 1, 1 });
+                    yTensor = k + 2 <= p ? Engine.TensorSlice(h, new[] { k + 2, k }, new[] { 1, 1 }) : zeroScalar;
                 }
                 continue;
             }
 
-            T c = NumOps.Divide(x, r);
-            T s2 = NumOps.Divide(y, r);
+            var cTensor = Engine.TensorDivide(xTensor, rTensor);
+            var sTensor = Engine.TensorDivide(yTensor, rTensor);
+            var negSTensor = Engine.TensorNegate(sTensor);
+            var topRow = Engine.TensorConcatenate(new[] { cTensor, sTensor }, 1);
+            var botRow = Engine.TensorConcatenate(new[] { negSTensor, cTensor }, 1);
+            var gT = Engine.TensorConcatenate(new[] { topRow, botRow }, 0);
+            var g = Engine.TensorTranspose(gT);
 
             // Apply Givens rotation from LEFT: G^T * H (affects rows k and k+1)
-            for (int j = 0; j < n; j++)
-            {
-                T temp1 = H[k, j];
-                T temp2 = H[k + 1, j];
-                H[k, j] = NumOps.Add(NumOps.Multiply(c, temp1), NumOps.Multiply(s2, temp2));
-                H[k + 1, j] = NumOps.Subtract(NumOps.Multiply(c, temp2), NumOps.Multiply(s2, temp1));
-            }
+            var rows = Engine.TensorSlice(h, new[] { k, 0 }, new[] { 2, n });
+            h = Engine.TensorSetSlice(h, Engine.TensorMatMul(gT, rows), new[] { k, 0 });
 
             // Apply Givens rotation from RIGHT: H * G (affects columns k and k+1)
-            for (int i = 0; i < n; i++)
-            {
-                T temp1 = H[i, k];
-                T temp2 = H[i, k + 1];
-                H[i, k] = NumOps.Add(NumOps.Multiply(c, temp1), NumOps.Multiply(s2, temp2));
-                H[i, k + 1] = NumOps.Subtract(NumOps.Multiply(c, temp2), NumOps.Multiply(s2, temp1));
-            }
+            var colsH = Engine.TensorSlice(h, new[] { 0, k }, new[] { n, 2 });
+            h = Engine.TensorSetSlice(h, Engine.TensorMatMul(colsH, g), new[] { 0, k });
 
             // Accumulate transformation in U
-            for (int i = 0; i < n; i++)
-            {
-                T temp1 = U[i, k];
-                T temp2 = U[i, k + 1];
-                U[i, k] = NumOps.Add(NumOps.Multiply(c, temp1), NumOps.Multiply(s2, temp2));
-                U[i, k + 1] = NumOps.Subtract(NumOps.Multiply(c, temp2), NumOps.Multiply(s2, temp1));
-            }
+            var colsU = Engine.TensorSlice(u, new[] { 0, k }, new[] { n, 2 });
+            u = Engine.TensorSetSlice(u, Engine.TensorMatMul(colsU, g), new[] { 0, k });
 
             // Prepare for next iteration (the bulge to chase)
             if (k < p - 1)
             {
-                x = H[k + 1, k];
-                y = k + 2 <= p ? H[k + 2, k] : NumOps.Zero;
+                xTensor = Engine.TensorSlice(h, new[] { k + 1, k }, new[] { 1, 1 });
+                yTensor = k + 2 <= p ? Engine.TensorSlice(h, new[] { k + 2, k }, new[] { 1, 1 }) : zeroScalar;
             }
         }
+
+        var hSrc = h.AsSpan();
+        var hDst = H.AsWritableSpan();
+        if (hSrc.Length != hDst.Length)
+        {
+            throw new InvalidOperationException("Matrix size mismatch after Francis shift.");
+        }
+        hSrc.CopyTo(hDst);
+
+        var uSrc = u.AsSpan();
+        var uDst = U.AsWritableSpan();
+        if (uSrc.Length != uDst.Length)
+        {
+            throw new InvalidOperationException("Unitary matrix size mismatch after Francis shift.");
+        }
+        uSrc.CopyTo(uDst);
     }
 
     /// <summary>

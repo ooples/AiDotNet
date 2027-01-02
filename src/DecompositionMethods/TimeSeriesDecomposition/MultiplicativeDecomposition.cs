@@ -71,7 +71,7 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
                 AddComponents(trend, seasonal, residual);
                 break;
             case MultiplicativeAlgorithmType.MultiplicativeExponentialSmoothing:
-                DecomposeMultiplicativeExponentialSmoothing();
+                DecomposeMultiplicativeExponentialSmoothing(series);
                 break;
             case MultiplicativeAlgorithmType.LogTransformedSTL:
                 DecomposeLogTransformedSTL(series);
@@ -90,61 +90,64 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// and products rather than differences and sums. This method uses three smoothing factors (alpha, beta, gamma) 
     /// that control how quickly the model adapts to changes in level, trend, and seasonality.
     /// </remarks>
-    private void DecomposeMultiplicativeExponentialSmoothing()
+    private void DecomposeMultiplicativeExponentialSmoothing(double[] series)
     {
-        int n = TimeSeries.Length;
-        Vector<T> trend = new Vector<T>(n);
-        Vector<T> seasonal = new Vector<T>(n);
-        Vector<T> residual = new Vector<T>(n);
+        int n = series.Length;
+        if (n == 0)
+        {
+            AddComponents(Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>());
+            return;
+        }
 
-        T alpha = NumOps.FromDouble(0.2); // Smoothing factor for level
-        T beta = NumOps.FromDouble(0.1);  // Smoothing factor for trend
-        T gamma = NumOps.FromDouble(0.3); // Smoothing factor for seasonal
+        double[] trend = new double[n];
+        double[] seasonal = new double[n];
+        double[] residual = new double[n];
 
-        T level = TimeSeries[0];
-        T trendComponent = NumOps.One;
+        const double alpha = 0.2; // Smoothing factor for level
+        const double beta = 0.1;  // Smoothing factor for trend
+        const double gamma = 0.3; // Smoothing factor for seasonal
+        const double oneMinusAlpha = 1.0 - alpha;
+        const double oneMinusBeta = 1.0 - beta;
+        const double oneMinusGamma = 1.0 - gamma;
+
+        int period = _options.SeasonalPeriod;
+        double level = series[0];
+        double trendComponent = 1.0;
 
         // Use a separate rotating buffer for seasonal factors
-        T[] seasonalFactors = new T[_options.SeasonalPeriod];
-        for (int i = 0; i < _options.SeasonalPeriod; i++)
+        double[] seasonalFactors = new double[period];
+        int initLen = Math.Min(period, n);
+        for (int i = 0; i < initLen; i++)
         {
-            seasonalFactors[i] = NumOps.Divide(TimeSeries[i], level);
+            seasonalFactors[i] = series[i] / level;
         }
 
         for (int t = 0; t < n; t++)
         {
-            T value = TimeSeries[t];
-            T lastLevel = level;
-            T lastTrend = trendComponent;
-            T lastSeasonal = seasonalFactors[t % _options.SeasonalPeriod];
+            double value = series[t];
+            double lastLevel = level;
+            double lastTrend = trendComponent;
+            int phase = t % period;
+            double lastSeasonal = seasonalFactors[phase];
 
             // Update level
-            level = NumOps.Add(
-                NumOps.Multiply(alpha, NumOps.Divide(value, lastSeasonal)),
-                NumOps.Multiply(NumOps.Subtract(NumOps.One, alpha), NumOps.Multiply(lastLevel, lastTrend))
-            );
+            level = alpha * (value / lastSeasonal) + oneMinusAlpha * (lastLevel * lastTrend);
 
             // Update trend
-            trendComponent = NumOps.Add(
-                NumOps.Multiply(beta, NumOps.Divide(level, lastLevel)),
-                NumOps.Multiply(NumOps.Subtract(NumOps.One, beta), lastTrend)
-            );
+            trendComponent = beta * (level / lastLevel) + oneMinusBeta * lastTrend;
 
             // Update seasonal factor
-            seasonalFactors[t % _options.SeasonalPeriod] = NumOps.Add(
-                NumOps.Multiply(gamma, NumOps.Divide(value, level)),
-                NumOps.Multiply(NumOps.Subtract(NumOps.One, gamma), lastSeasonal)
-            );
+            double updatedSeasonal = gamma * (value / level) + oneMinusGamma * lastSeasonal;
+            seasonalFactors[phase] = updatedSeasonal;
 
             // Store per-timestep seasonal for correct reconstruction: data = trend * seasonal * residual
-            trend[t] = NumOps.Multiply(level, trendComponent);
-            seasonal[t] = seasonalFactors[t % _options.SeasonalPeriod];
-            residual[t] = NumOps.Divide(value, NumOps.Multiply(trend[t], seasonal[t]));
+            double trendValue = level * trendComponent;
+            trend[t] = trendValue;
+            seasonal[t] = updatedSeasonal;
+            residual[t] = value / (trendValue * updatedSeasonal);
         }
 
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Seasonal, seasonal);
-        AddComponent(DecompositionComponentType.Residual, residual);
+        AddComponents(trend, seasonal, residual);
     }
 
     /// <summary>

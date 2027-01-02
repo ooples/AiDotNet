@@ -286,28 +286,93 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     private Vector<T> SolveTridiagonal(Vector<T> b)
     {
         int n = TMatrix.Rows;
-        Vector<T> x = new(n);
-        Vector<T> d = new(n);
-        Vector<T> temp = new(n);
+        if (n == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        if (b.Length != n)
+        {
+            throw new ArgumentException($"Vector length ({b.Length}) must match matrix dimension ({n}).", nameof(b));
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            return SolveTridiagonalDouble(b, n);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return SolveTridiagonalFloat(b, n);
+        }
+
+        return LinalgDispatch<T>.Solve(
+            Tensor<T>.FromMatrix(TMatrix),
+            Tensor<T>.FromVector(b, new[] { n, 1 })).Reshape(new[] { n }).ToVector();
+    }
+
+    private Vector<T> SolveTridiagonalDouble(Vector<T> b, int n)
+    {
+        var result = new Vector<T>(n);
+        var tMat = TMatrix;
+        var tSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref tMat).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+        bSpan.CopyTo(xSpan);
+
+        const int maxStackAllocSize = 256;
+        double[]? dArr = n > maxStackAllocSize ? new double[n] : null;
+        Span<double> d = dArr is not null ? dArr : stackalloc double[n];
 
         // Forward elimination
-        d[0] = TMatrix[0, 0];
-        x[0] = b[0];
+        d[0] = tSpan[0];
         for (int i = 1; i < n; i++)
         {
-            temp[i] = NumOps.Divide(TMatrix[i, i - 1], d[i - 1]);
-            d[i] = NumOps.Subtract(TMatrix[i, i], NumOps.Multiply(temp[i], TMatrix[i - 1, i]));
-            x[i] = NumOps.Subtract(b[i], NumOps.Multiply(temp[i], x[i - 1]));
+            double m = tSpan[i * n + (i - 1)] / d[i - 1];
+            d[i] = tSpan[i * n + i] - m * tSpan[(i - 1) * n + i];
+            xSpan[i] -= m * xSpan[i - 1];
         }
 
         // Back substitution
-        x[n - 1] = NumOps.Divide(x[n - 1], d[n - 1]);
+        xSpan[n - 1] /= d[n - 1];
         for (int i = n - 2; i >= 0; i--)
         {
-            x[i] = NumOps.Divide(NumOps.Subtract(x[i], NumOps.Multiply(TMatrix[i, i + 1], x[i + 1])), d[i]);
+            xSpan[i] = (xSpan[i] - tSpan[i * n + (i + 1)] * xSpan[i + 1]) / d[i];
         }
 
-        return x;
+        return result;
+    }
+
+    private Vector<T> SolveTridiagonalFloat(Vector<T> b, int n)
+    {
+        var result = new Vector<T>(n);
+        var tMat = TMatrix;
+        var tSpan = Unsafe.As<Matrix<T>, Matrix<float>>(ref tMat).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<float>>(ref b).AsSpan();
+        var xSpan = Unsafe.As<Vector<T>, Vector<float>>(ref result).AsWritableSpan();
+        bSpan.CopyTo(xSpan);
+
+        const int maxStackAllocSize = 256;
+        float[]? dArr = n > maxStackAllocSize ? new float[n] : null;
+        Span<float> d = dArr is not null ? dArr : stackalloc float[n];
+
+        // Forward elimination
+        d[0] = tSpan[0];
+        for (int i = 1; i < n; i++)
+        {
+            float m = tSpan[i * n + (i - 1)] / d[i - 1];
+            d[i] = tSpan[i * n + i] - m * tSpan[(i - 1) * n + i];
+            xSpan[i] -= m * xSpan[i - 1];
+        }
+
+        // Back substitution
+        xSpan[n - 1] /= d[n - 1];
+        for (int i = n - 2; i >= 0; i--)
+        {
+            xSpan[i] = (xSpan[i] - tSpan[i * n + (i + 1)] * xSpan[i + 1]) / d[i];
+        }
+
+        return result;
     }
 
     /// <summary>

@@ -68,7 +68,7 @@ public class AdditiveDecomposition<T> : TimeSeriesDecompositionBase<T>
                 AddComponents(trend, seasonal, residual);
                 break;
             case AdditiveDecompositionAlgorithmType.ExponentialSmoothing:
-                DecomposeExponentialSmoothing();
+                DecomposeExponentialSmoothing(series);
                 break;
             case AdditiveDecompositionAlgorithmType.STL:
                 DecomposeSTL();
@@ -85,11 +85,13 @@ public class AdditiveDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// <b>For Beginners:</b> Exponential Smoothing gives more weight to recent observations and less weight
     /// to older observations. It's like having a better memory of recent events compared to distant ones.
     /// </remarks>
-    private void DecomposeExponentialSmoothing()
+    private void DecomposeExponentialSmoothing(double[] series)
     {
         // Implementation of Exponential Smoothing decomposition
-        Vector<T> trend = CalculateTrendExponentialSmoothing();
-        Vector<T> seasonal = CalculateSeasonalExponentialSmoothing(trend);
+        double[] trendValues = CalculateTrendExponentialSmoothing(series);
+        double[] seasonalValues = CalculateSeasonalExponentialSmoothing(series, trendValues);
+        Vector<T> trend = ArimaEstimation.ToVector<T>(trendValues);
+        Vector<T> seasonal = ArimaEstimation.ToVector<T>(seasonalValues);
         Vector<T> residual = CalculateResidual(trend, seasonal);
 
         AddComponent(DecompositionComponentType.Trend, trend);
@@ -120,20 +122,22 @@ public class AdditiveDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// The alpha parameter (between 0 and 1) controls how quickly the influence of past observations
     /// decreases - higher values make the trend respond more quickly to recent changes.
     /// </remarks>
-    private Vector<T> CalculateTrendExponentialSmoothing()
+    private static double[] CalculateTrendExponentialSmoothing(double[] series)
     {
-        T _alpha = NumOps.FromDouble(0.2); // Smoothing factor
-        Vector<T> trend = new Vector<T>(TimeSeries.Length);
-        trend[0] = TimeSeries[0];
-
-        for (int i = 1; i < TimeSeries.Length; i++)
+        int n = series.Length;
+        double[] trend = new double[n];
+        if (n == 0)
         {
-            T prevSmoothed = trend[i - 1];
-            T observation = TimeSeries[i];
-            trend[i] = NumOps.Add(
-                NumOps.Multiply(_alpha, observation),
-                NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), prevSmoothed)
-            );
+            return trend;
+        }
+
+        const double alpha = 0.2; // Smoothing factor
+        const double oneMinusAlpha = 1.0 - alpha;
+        trend[0] = series[0];
+
+        for (int i = 1; i < n; i++)
+        {
+            trend[i] = alpha * series[i] + oneMinusAlpha * trend[i - 1];
         }
 
         return trend;
@@ -142,8 +146,9 @@ public class AdditiveDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// <summary>
     /// Calculates the seasonal component using exponential smoothing
     /// </summary>
+    /// <param name="series">The original series in double precision</param>
     /// <param name="trend">The trend component previously calculated</param>
-    /// <returns>A vector containing the seasonal component of the time series</returns>
+    /// <returns>An array containing the seasonal component of the time series</returns>
     /// <remarks>
     /// <b>For Beginners:</b> This method identifies repeating patterns in your data (like higher sales in December)
     /// using exponential smoothing. It works by:
@@ -158,29 +163,24 @@ public class AdditiveDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// This is useful for data where seasonal patterns might gradually evolve rather than
     /// staying exactly the same each year.
     /// </remarks>
-    private Vector<T> CalculateSeasonalExponentialSmoothing(Vector<T> trend)
+    private double[] CalculateSeasonalExponentialSmoothing(double[] series, double[] trend)
     {
-        T _gamma = NumOps.FromDouble(0.3); // Seasonal smoothing factor
-        int _seasonalPeriod = _options.SeasonalPeriod;
-        Vector<T> seasonal = new Vector<T>(TimeSeries.Length);
+        const double gamma = 0.3; // Seasonal smoothing factor
+        const double oneMinusGamma = 1.0 - gamma;
+        int seasonalPeriod = _options.SeasonalPeriod;
+        int n = series.Length;
+        double[] seasonal = new double[n];
 
         // Initialize seasonal components
-        for (int i = 0; i < _seasonalPeriod; i++)
+        int initLen = Math.Min(seasonalPeriod, n);
+        for (int i = 0; i < initLen; i++)
         {
-            seasonal[i] = NumOps.Subtract(TimeSeries[i], trend[i]);
+            seasonal[i] = series[i] - trend[i];
         }
 
-        for (int i = _seasonalPeriod; i < TimeSeries.Length; i++)
+        for (int i = seasonalPeriod; i < n; i++)
         {
-            int seasonIndex = i % _seasonalPeriod;
-            T observation = TimeSeries[i];
-            T levelTrend = trend[i];
-            T prevSeasonal = seasonal[i - _seasonalPeriod];
-
-            seasonal[i] = NumOps.Add(
-                NumOps.Multiply(_gamma, NumOps.Subtract(observation, levelTrend)),
-                NumOps.Multiply(NumOps.Subtract(NumOps.One, _gamma), prevSeasonal)
-            );
+            seasonal[i] = gamma * (series[i] - trend[i]) + oneMinusGamma * seasonal[i - seasonalPeriod];
         }
 
         return seasonal;

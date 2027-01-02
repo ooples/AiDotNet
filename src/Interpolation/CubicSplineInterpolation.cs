@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace AiDotNet.Interpolation;
 
 /// <summary>
@@ -136,70 +138,190 @@ public partial class CubicSplineInterpolation<T> : IInterpolation<T>
     private void CalculateCoefficients()
     {
         int n = _x.Length - 1;
-
-        // Calculate the width of each interval
-        Vector<T> h = new Vector<T>(n);
-        for (int i = 0; i < n; i++)
+        if (n <= 0)
         {
-            h[i] = _numOps.Subtract(_x[i + 1], _x[i]);
+            return;
         }
 
-        // Calculate the right-hand side of the tridiagonal system
-        Vector<T> alpha = new Vector<T>(n);
+        var engine = AiDotNetEngine.Current;
+        Tensor<T> xs = _x.AsTensor();
+        Tensor<T> ys = _y.AsTensor();
+
+        // Calculate interval widths h[i] = x[i+1] - x[i] and secant slopes (y[i+1] - y[i]) / h[i]
+        Tensor<T> h = engine.TensorSubtract(
+            engine.TensorSlice(xs, new[] { 1 }, new[] { n }),
+            engine.TensorSlice(xs, new[] { 0 }, new[] { n }));
+        Tensor<T> slopes = engine.TensorDivide(
+            engine.TensorSubtract(
+                engine.TensorSlice(ys, new[] { 1 }, new[] { n }),
+                engine.TensorSlice(ys, new[] { 0 }, new[] { n })),
+            h);
+
+        if (n == 1)
+        {
+            _c[0] = _numOps.Zero;
+            _c[1] = _numOps.Zero;
+        }
+        else
+        {
+            // Right-hand side of the tridiagonal system for interior knots i = 1..n-1
+            Tensor<T> alpha = engine.TensorMultiplyScalar(
+                engine.TensorSubtract(
+                    engine.TensorSlice(slopes, new[] { 1 }, new[] { n - 1 }),
+                    engine.TensorSlice(slopes, new[] { 0 }, new[] { n - 1 })),
+                _numOps.FromDouble(3));
+
+            if (typeof(T) == typeof(double))
+            {
+                SolveNaturalSplineDouble(h, alpha, n);
+            }
+            else if (typeof(T) == typeof(float))
+            {
+                SolveNaturalSplineFloat(h, alpha, n);
+            }
+            else
+            {
+                double[] xDoubles = ConversionsHelper.ToDoubles(_x.AsSpan());
+                double[] hDoubles = ConversionsHelper.ToDoubles(h.AsSpan());
+                double[] alphaDoubles = ConversionsHelper.ToDoubles(alpha.AsSpan());
+                double[] cDoubles = new double[n + 1];
+                SolveNaturalSplineDoubleSpan(xDoubles, hDoubles, alphaDoubles, cDoubles, n);
+                ConversionsHelper.FromDoubles(cDoubles, _c.AsWritableSpan());
+            }
+        }
+
+        // Calculate b and d coefficients from c coefficients:
+        // b[j] = slopes[j] - h[j] * (c[j+1] + 2 * c[j]) / 3
+        // d[j] = (c[j+1] - c[j]) / (3 * h[j])
+        Tensor<T> cTensor = _c.AsTensor();
+        Tensor<T> cLeft = engine.TensorSlice(cTensor, new[] { 0 }, new[] { n });
+        Tensor<T> cRight = engine.TensorSlice(cTensor, new[] { 1 }, new[] { n });
+        T two = _numOps.FromDouble(2);
+        T three = _numOps.FromDouble(3);
+
+        Tensor<T> bTensor = engine.TensorSubtract(
+            slopes,
+            engine.TensorDivideScalar(
+                engine.TensorMultiply(h, engine.TensorAdd(cRight, engine.TensorMultiplyScalar(cLeft, two))),
+                three));
+        Tensor<T> dTensor = engine.TensorDivide(
+            engine.TensorSubtract(cRight, cLeft),
+            engine.TensorMultiplyScalar(h, three));
+
+        var bSrc = bTensor.AsSpan();
+        var bDst = _b.AsWritableSpan();
+        if (bSrc.Length == bDst.Length)
+        {
+            bSrc.CopyTo(bDst);
+        }
+
+        var dSrc = dTensor.AsSpan();
+        var dDst = _d.AsWritableSpan();
+        if (dSrc.Length == dDst.Length)
+        {
+            dSrc.CopyTo(dDst);
+        }
+    }
+
+    private void SolveNaturalSplineDouble(Tensor<T> h, Tensor<T> alpha, int n)
+    {
+        var xVec = _x;
+        var cVec = _c;
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref xVec).AsSpan();
+        var hSpan = Unsafe.As<Tensor<T>, Tensor<double>>(ref h).AsSpan();
+        var alphaSpan = Unsafe.As<Tensor<T>, Tensor<double>>(ref alpha).AsSpan();
+        var cSpan = Unsafe.As<Vector<T>, Vector<double>>(ref cVec).AsWritableSpan();
+        SolveNaturalSplineDoubleSpan(xSpan, hSpan, alphaSpan, cSpan, n);
+    }
+
+    private static void SolveNaturalSplineDoubleSpan(
+        ReadOnlySpan<double> x,
+        ReadOnlySpan<double> h,
+        ReadOnlySpan<double> alpha,
+        Span<double> c,
+        int n)
+    {
+        const int maxStackAllocSize = 256;
+        double[]? muArr = n + 1 > maxStackAllocSize ? new double[n + 1] : null;
+        double[]? zArr = n + 1 > maxStackAllocSize ? new double[n + 1] : null;
+        Span<double> mu = muArr is not null ? muArr : stackalloc double[n + 1];
+        Span<double> z = zArr is not null ? zArr : stackalloc double[n + 1];
+
+        mu[0] = 0.0;
+        z[0] = 0.0;
+
         for (int i = 1; i < n; i++)
         {
-            alpha[i] = _numOps.Multiply(
-                _numOps.FromDouble(3),
-                _numOps.Subtract(
-                    _numOps.Divide(_numOps.Subtract(_y[i + 1], _y[i]), h[i]),
-                    _numOps.Divide(_numOps.Subtract(_y[i], _y[i - 1]), h[i - 1])
-                )
-            );
+            double li = 2.0 * (x[i + 1] - x[i - 1]) - mu[i - 1] * h[i - 1];
+            mu[i] = h[i] / li;
+            z[i] = (alpha[i - 1] - z[i - 1] * h[i - 1]) / li;
         }
 
-        // Solve the tridiagonal system using the Thomas algorithm
-        Vector<T> l = new Vector<T>(n + 1);
-        Vector<T> mu = new Vector<T>(n + 1);
-        Vector<T> z = new Vector<T>(n + 1);
+        z[n] = 0.0;
+        c[n] = 0.0;
 
-        // Initialize the first row
-        l[0] = _numOps.One;
-        mu[0] = _numOps.Zero;
-        z[0] = _numOps.Zero;
-
-        // Forward elimination
-        for (int i = 1; i < n; i++)
-        {
-            l[i] = _numOps.Subtract(
-                _numOps.Multiply(_numOps.FromDouble(2), _numOps.Subtract(_x[i + 1], _x[i - 1])),
-                _numOps.Multiply(mu[i - 1], h[i - 1])
-            );
-            mu[i] = _numOps.Divide(h[i], l[i]);
-            z[i] = _numOps.Divide(
-                _numOps.Subtract(alpha[i], _numOps.Multiply(z[i - 1], h[i - 1])),
-                l[i]
-            );
-        }
-
-        // Set the boundary conditions for natural spline
-        l[n] = _numOps.One;
-        z[n] = _numOps.Zero;
-        _c[n] = _numOps.Zero;
-
-        // Back substitution to find the c coefficients
         for (int j = n - 1; j >= 0; j--)
         {
-            _c[j] = _numOps.Subtract(z[j], _numOps.Multiply(mu[j], _c[j + 1]));
-
-            // Calculate b and d coefficients from c coefficients
-            // Standard formulas: b[j] = (y[j+1] - y[j])/h[j] - h[j]*(c[j+1] + 2*c[j])/3
-            //                    d[j] = (c[j+1] - c[j])/(3*h[j])
-            _b[j] = _numOps.Subtract(
-                _numOps.Divide(_numOps.Subtract(_y[j + 1], _y[j]), h[j]),
-                _numOps.Divide(_numOps.Multiply(h[j], _numOps.Add(_c[j + 1], _numOps.Multiply(_numOps.FromDouble(2), _c[j]))), _numOps.FromDouble(3))
-            );
-            _d[j] = _numOps.Divide(_numOps.Subtract(_c[j + 1], _c[j]), _numOps.Multiply(_numOps.FromDouble(3), h[j]));
+            c[j] = z[j] - mu[j] * c[j + 1];
         }
+    }
+
+    private void SolveNaturalSplineFloat(Tensor<T> h, Tensor<T> alpha, int n)
+    {
+        var xVec = _x;
+        var cVec = _c;
+        var xSpan = Unsafe.As<Vector<T>, Vector<float>>(ref xVec).AsSpan();
+        var hSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref h).AsSpan();
+        var alphaSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref alpha).AsSpan();
+        var cSpan = Unsafe.As<Vector<T>, Vector<float>>(ref cVec).AsWritableSpan();
+
+        const int maxStackAllocSize = 256;
+        float[]? muArr = n + 1 > maxStackAllocSize ? new float[n + 1] : null;
+        float[]? zArr = n + 1 > maxStackAllocSize ? new float[n + 1] : null;
+        Span<float> mu = muArr is not null ? muArr : stackalloc float[n + 1];
+        Span<float> z = zArr is not null ? zArr : stackalloc float[n + 1];
+
+        mu[0] = 0.0f;
+        z[0] = 0.0f;
+
+        for (int i = 1; i < n; i++)
+        {
+            float li = 2.0f * (xSpan[i + 1] - xSpan[i - 1]) - mu[i - 1] * hSpan[i - 1];
+            mu[i] = hSpan[i] / li;
+            z[i] = (alphaSpan[i - 1] - z[i - 1] * hSpan[i - 1]) / li;
+        }
+
+        z[n] = 0.0f;
+        cSpan[n] = 0.0f;
+
+        for (int j = n - 1; j >= 0; j--)
+        {
+            cSpan[j] = z[j] - mu[j] * cSpan[j + 1];
+        }
+    }
+
+    /// <summary>
+    /// Evaluates each segment i at the corresponding point <paramref name="queryX"/>[i] in one vectorized pass.
+    /// </summary>
+    internal Tensor<T> EvaluateAtIntervalPoints(Tensor<T> queryX)
+    {
+        var engine = AiDotNetEngine.Current;
+        int n = _x.Length - 1;
+        Tensor<T> xLeft = engine.TensorSlice(_x.AsTensor(), new[] { 0 }, new[] { n });
+        Tensor<T> aSeg = engine.TensorSlice(_a.AsTensor(), new[] { 0 }, new[] { n });
+        Tensor<T> bSeg = _b.AsTensor();
+        Tensor<T> cSeg = engine.TensorSlice(_c.AsTensor(), new[] { 0 }, new[] { n });
+        Tensor<T> dSeg = _d.AsTensor();
+
+        Tensor<T> dx = engine.TensorSubtract(queryX, xLeft);
+        Tensor<T> dx2 = engine.TensorMultiply(dx, dx);
+        Tensor<T> dx3 = engine.TensorMultiply(dx2, dx);
+
+        return engine.TensorAdd(
+            engine.TensorAdd(
+                engine.TensorAdd(aSeg, engine.TensorMultiply(bSeg, dx)),
+                engine.TensorMultiply(cSeg, dx2)),
+            engine.TensorMultiply(dSeg, dx3));
     }
 
     /// <summary>

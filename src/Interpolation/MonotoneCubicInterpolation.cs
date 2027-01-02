@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace AiDotNet.Interpolation;
 
 /// <summary>
@@ -146,60 +148,177 @@ public partial class MonotoneCubicInterpolation<T> : IInterpolation<T>
     private void CalculateSlopes()
     {
         int n = _x.Length;
-
-        // Calculate secant slopes (delta_k = (y_{k+1} - y_k) / (x_{k+1} - x_k))
-        Vector<T> delta = new Vector<T>(n - 1);
-        for (int i = 0; i < n - 1; i++)
+        if (n < 2)
         {
-            delta[i] = _numOps.Divide(
-                _numOps.Subtract(_y[i + 1], _y[i]),
-                _numOps.Subtract(_x[i + 1], _x[i])
-            );
+            return;
         }
+
+        var engine = AiDotNetEngine.Current;
+        Tensor<T> xs = _x.AsTensor();
+        Tensor<T> ys = _y.AsTensor();
+
+        // Calculate secant slopes: delta[k] = (y[k+1] - y[k]) / (x[k+1] - x[k])
+        Tensor<T> dx = engine.TensorSubtract(
+            engine.TensorSlice(xs, new[] { 1 }, new[] { n - 1 }),
+            engine.TensorSlice(xs, new[] { 0 }, new[] { n - 1 }));
+        Tensor<T> dy = engine.TensorSubtract(
+            engine.TensorSlice(ys, new[] { 1 }, new[] { n - 1 }),
+            engine.TensorSlice(ys, new[] { 0 }, new[] { n - 1 }));
+        Tensor<T> delta = engine.TensorDivide(dy, dx);
 
         // Step 1: Initialize slopes using central differences or one-sided differences
-        _m[0] = delta[0];
-        _m[n - 1] = delta[n - 2];
-
-        for (int i = 1; i < n - 1; i++)
+        Tensor<T> mInit;
+        if (n == 2)
         {
-            // Check if adjacent secants have opposite signs (local extremum)
-            T product = _numOps.Multiply(delta[i - 1], delta[i]);
-            // Local extremum gets zero slope for monotonicity; otherwise use arithmetic mean of adjacent secants
-            _m[i] = _numOps.LessThanOrEquals(product, _numOps.Zero)
-                ? _numOps.Zero
-                : _numOps.Divide(_numOps.Add(delta[i - 1], delta[i]), _numOps.FromDouble(2));
+            mInit = engine.TensorConcatenate(new[] { delta, delta }, 0);
+        }
+        else
+        {
+            Tensor<T> dLeft = engine.TensorSlice(delta, new[] { 0 }, new[] { n - 2 });
+            Tensor<T> dRight = engine.TensorSlice(delta, new[] { 1 }, new[] { n - 2 });
+            Tensor<T> product = engine.TensorMultiply(dLeft, dRight);
+            Tensor<T> sameSign = engine.TensorGreaterThan(product, _numOps.Zero);
+            Tensor<T> mean = engine.TensorDivideScalar(engine.TensorAdd(dLeft, dRight), _numOps.FromDouble(2));
+            Tensor<T> interior = engine.TensorWhere(sameSign, mean, engine.TensorZerosLike(mean));
+            mInit = engine.TensorConcatenate(new[]
+            {
+                engine.TensorSlice(delta, new[] { 0 }, new[] { 1 }),
+                interior,
+                engine.TensorSlice(delta, new[] { n - 2 }, new[] { 1 })
+            }, 0);
         }
 
-        // Step 2: Apply Fritsch-Carlson monotonicity constraint
-        // For each interval, ensure alpha^2 + beta^2 <= 9 where
-        // alpha = m[i] / delta[i], beta = m[i+1] / delta[i]
-        for (int i = 0; i < n - 1; i++)
+        var mSrc = mInit.AsSpan();
+        var mDst = _m.AsWritableSpan();
+        if (mSrc.Length == mDst.Length)
         {
-            // Skip if secant is zero (flat section)
-            if (_numOps.Equals(delta[i], _numOps.Zero))
+            mSrc.CopyTo(mDst);
+        }
+
+        // Step 2: Apply Fritsch-Carlson monotonicity constraint sequentially over intervals
+        if (typeof(T) == typeof(double))
+        {
+            var mVec = _m;
+            var deltaSpan = Unsafe.As<Tensor<T>, Tensor<double>>(ref delta).AsSpan();
+            var mSpan = Unsafe.As<Vector<T>, Vector<double>>(ref mVec).AsWritableSpan();
+            ApplyFritschCarlsonDoubleSpan(deltaSpan, mSpan);
+        }
+        else if (typeof(T) == typeof(float))
+        {
+            var mVec = _m;
+            var deltaSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref delta).AsSpan();
+            var mSpan = Unsafe.As<Vector<T>, Vector<float>>(ref mVec).AsWritableSpan();
+            ApplyFritschCarlsonFloatSpan(deltaSpan, mSpan);
+        }
+        else
+        {
+            double[] deltaDoubles = ConversionsHelper.ToDoubles(delta.AsSpan());
+            double[] mDoubles = ConversionsHelper.ToDoubles(_m.AsSpan());
+            ApplyFritschCarlsonDoubleSpan(deltaDoubles, mDoubles);
+            ConversionsHelper.FromDoubles(mDoubles, _m.AsWritableSpan());
+        }
+    }
+
+    private static void ApplyFritschCarlsonDoubleSpan(ReadOnlySpan<double> delta, Span<double> m)
+    {
+        for (int i = 0; i < delta.Length; i++)
+        {
+            double d = delta[i];
+            if (d == 0.0)
             {
-                _m[i] = _numOps.Zero;
-                _m[i + 1] = _numOps.Zero;
+                m[i] = 0.0;
+                m[i + 1] = 0.0;
                 continue;
             }
 
-            T alpha = _numOps.Divide(_m[i], delta[i]);
-            T beta = _numOps.Divide(_m[i + 1], delta[i]);
+            double alpha = m[i] / d;
+            double beta = m[i + 1] / d;
+            double sum = alpha * alpha + beta * beta;
 
-            // Check constraint: alpha^2 + beta^2 <= 9
-            T alpha2 = _numOps.Multiply(alpha, alpha);
-            T beta2 = _numOps.Multiply(beta, beta);
-            T sum = _numOps.Add(alpha2, beta2);
-
-            if (_numOps.GreaterThan(sum, _numOps.FromDouble(9)))
+            if (sum > 9.0)
             {
-                // Scale down slopes to satisfy constraint
-                T tau = _numOps.Divide(_numOps.FromDouble(3), _numOps.Sqrt(sum));
-                _m[i] = _numOps.Multiply(tau, _numOps.Multiply(alpha, delta[i]));
-                _m[i + 1] = _numOps.Multiply(tau, _numOps.Multiply(beta, delta[i]));
+                double tau = 3.0 / Math.Sqrt(sum);
+                m[i] = tau * alpha * d;
+                m[i + 1] = tau * beta * d;
             }
         }
+    }
+
+    private static void ApplyFritschCarlsonFloatSpan(ReadOnlySpan<float> delta, Span<float> m)
+    {
+        for (int i = 0; i < delta.Length; i++)
+        {
+            float d = delta[i];
+            if (d == 0.0f)
+            {
+                m[i] = 0.0f;
+                m[i + 1] = 0.0f;
+                continue;
+            }
+
+            float alpha = m[i] / d;
+            float beta = m[i + 1] / d;
+            float sum = alpha * alpha + beta * beta;
+
+            if (sum > 9.0f)
+            {
+                float tau = 3.0f / (float)Math.Sqrt(sum);
+                m[i] = tau * alpha * d;
+                m[i + 1] = tau * beta * d;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Evaluates each segment i at the corresponding point <paramref name="queryX"/>[i] in one vectorized pass.
+    /// </summary>
+    internal Tensor<T> EvaluateAtIntervalPoints(Tensor<T> queryX)
+    {
+        var engine = AiDotNetEngine.Current;
+        int segCount = _x.Length - 1;
+        Tensor<T> xs = _x.AsTensor();
+        Tensor<T> ys = _y.AsTensor();
+        Tensor<T> ms = _m.AsTensor();
+
+        Tensor<T> x0 = engine.TensorSlice(xs, new[] { 0 }, new[] { segCount });
+        Tensor<T> x1 = engine.TensorSlice(xs, new[] { 1 }, new[] { segCount });
+        Tensor<T> y0 = engine.TensorSlice(ys, new[] { 0 }, new[] { segCount });
+        Tensor<T> y1 = engine.TensorSlice(ys, new[] { 1 }, new[] { segCount });
+        Tensor<T> m0 = engine.TensorSlice(ms, new[] { 0 }, new[] { segCount });
+        Tensor<T> m1 = engine.TensorSlice(ms, new[] { 1 }, new[] { segCount });
+
+        Tensor<T> h = engine.TensorSubtract(x1, x0);
+        Tensor<T> t = engine.TensorDivide(engine.TensorSubtract(queryX, x0), h);
+        Tensor<T> t2 = engine.TensorMultiply(t, t);
+        Tensor<T> t3 = engine.TensorMultiply(t2, t);
+
+        T two = _numOps.FromDouble(2);
+        T negTwo = _numOps.FromDouble(-2);
+        T three = _numOps.FromDouble(3);
+        T negThree = _numOps.FromDouble(-3);
+
+        // h00 = 2t^3 - 3t^2 + 1
+        Tensor<T> h00 = engine.TensorAddScalar(
+            engine.TensorAdd(engine.TensorMultiplyScalar(t3, two), engine.TensorMultiplyScalar(t2, negThree)),
+            _numOps.One);
+        // h10 = t^3 - 2t^2 + t
+        Tensor<T> h10 = engine.TensorAdd(
+            engine.TensorAdd(t3, engine.TensorMultiplyScalar(t2, negTwo)),
+            t);
+        // h01 = -2t^3 + 3t^2
+        Tensor<T> h01 = engine.TensorAdd(
+            engine.TensorMultiplyScalar(t3, negTwo),
+            engine.TensorMultiplyScalar(t2, three));
+        // h11 = t^3 - t^2
+        Tensor<T> h11 = engine.TensorSubtract(t3, t2);
+
+        return engine.TensorAdd(
+            engine.TensorAdd(
+                engine.TensorMultiply(h00, y0),
+                engine.TensorMultiply(h10, engine.TensorMultiply(h, m0))),
+            engine.TensorAdd(
+                engine.TensorMultiply(h01, y1),
+                engine.TensorMultiply(h11, engine.TensorMultiply(h, m1))));
     }
 
     /// <summary>
