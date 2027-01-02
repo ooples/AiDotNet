@@ -36,14 +36,19 @@ public class MaskBCELoss<T>
     {
         if (predicted.Length != target.Length)
             throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
 
         var engine = AiDotNetEngine.Current;
-        var p = engine.TensorClip(predicted, _numOps.FromDouble(_eps), _numOps.FromDouble(1.0 - _eps));
-        var one = new Tensor<T>(predicted.Shape.ToArray());
+        var flatShape = new[] { predicted.Length };
+        var predFlat = engine.Reshape(predicted.IsContiguous ? predicted : predicted.Contiguous(), flatShape);
+        var targFlat = engine.Reshape(target.IsContiguous ? target : target.Contiguous(), flatShape);
+        var p = engine.TensorClip(predFlat, _numOps.FromDouble(_eps), _numOps.FromDouble(1.0 - _eps));
+        var one = new Tensor<T>(flatShape);
         one.Fill(_numOps.One);
-        var oneMinusT = engine.TensorSubtract(one, target);
+        var oneMinusT = engine.TensorSubtract(one, targFlat);
         var oneMinusP = engine.TensorSubtract(one, p);
-        var term1 = engine.TensorMultiply(target, engine.TensorLog(p));
+        var term1 = engine.TensorMultiply(targFlat, engine.TensorLog(p));
         var term2 = engine.TensorMultiply(oneMinusT, engine.TensorLog(oneMinusP));
         var negLoss = engine.TensorAdd(term1, term2);
         var total = engine.TensorSum(negLoss);
@@ -84,9 +89,16 @@ public class MaskDiceLoss<T>
     public T Compute(Tensor<T> predicted, Tensor<T> target)
     {
         var engine = AiDotNetEngine.Current;
-        double intersection = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(predicted, target)));
-        double predSum = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(predicted, predicted)));
-        double targetSum = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(target, target)));
+        if (predicted.Length != target.Length)
+            throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
+        var flatShape = new[] { predicted.Length };
+        var predFlat = engine.Reshape(predicted.IsContiguous ? predicted : predicted.Contiguous(), flatShape);
+        var targFlat = engine.Reshape(target.IsContiguous ? target : target.Contiguous(), flatShape);
+        double intersection = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(predFlat, targFlat)));
+        double predSum = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(predFlat, predFlat)));
+        double targetSum = _numOps.ToDouble(engine.TensorSum(engine.TensorMultiply(targFlat, targFlat)));
 
         double dice = (2 * intersection + _smooth) / (predSum + targetSum + _smooth);
 
@@ -129,14 +141,21 @@ public class MaskFocalLoss<T>
     public T Compute(Tensor<T> predicted, Tensor<T> target)
     {
         var engine = AiDotNetEngine.Current;
-        var p = engine.TensorClip(predicted, _numOps.FromDouble(_eps), _numOps.FromDouble(1.0 - _eps));
-        var one = new Tensor<T>(predicted.Shape.ToArray());
+        if (predicted.Length != target.Length)
+            throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
+        var flatShape = new[] { predicted.Length };
+        var predFlat = engine.Reshape(predicted.IsContiguous ? predicted : predicted.Contiguous(), flatShape);
+        var targFlat = engine.Reshape(target.IsContiguous ? target : target.Contiguous(), flatShape);
+        var p = engine.TensorClip(predFlat, _numOps.FromDouble(_eps), _numOps.FromDouble(1.0 - _eps));
+        var one = new Tensor<T>(flatShape);
         one.Fill(_numOps.One);
-        var oneMinusT = engine.TensorSubtract(one, target);
+        var oneMinusT = engine.TensorSubtract(one, targFlat);
         var oneMinusP = engine.TensorSubtract(one, p);
-        var pt = engine.TensorAdd(engine.TensorMultiply(target, p), engine.TensorMultiply(oneMinusT, oneMinusP));
+        var pt = engine.TensorAdd(engine.TensorMultiply(targFlat, p), engine.TensorMultiply(oneMinusT, oneMinusP));
         var alphaT = engine.TensorAdd(
-            engine.TensorMultiplyScalar(target, _numOps.FromDouble(_alpha)),
+            engine.TensorMultiplyScalar(targFlat, _numOps.FromDouble(_alpha)),
             engine.TensorMultiplyScalar(oneMinusT, _numOps.FromDouble(1.0 - _alpha)));
         var oneMinusPt = engine.TensorSubtract(one, pt);
         var focalWeight = engine.TensorPower(oneMinusPt, _numOps.FromDouble(_gamma));

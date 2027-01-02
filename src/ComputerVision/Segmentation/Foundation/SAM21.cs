@@ -201,8 +201,8 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
     {
         EnsureImageSet();
         int k = points.Shape[0];
-        var ptsArr = points.Cast<double>().ToArray();
-        var lblArr = labels.Cast<double>().ToArray();
+        var ptsArr = (points.IsContiguous ? points : points.Contiguous()).Cast<double>().ToArray();
+        var lblArr = (labels.IsContiguous ? labels : labels.Contiguous()).Cast<double>().ToArray();
         var prompt = Runtime.PointPrompt(Enumerable.Range(0, k).Select(i => (ptsArr[i * 2], ptsArr[i * 2 + 1])).ToList(),
             Enumerable.Range(0, k).Select(i => (int)Math.Round(lblArr[i])).ToList(), _originalHeight, _originalWidth);
         var (logits, iou, low) = Predict(prompt.Points, prompt.Labels, null, multimask: true);
@@ -213,7 +213,7 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         EnsureImageSet();
-        var boxArr = box.Cast<double>().ToArray();
+        var boxArr = (box.IsContiguous ? box : box.Contiguous()).Cast<double>().ToArray();
         var prompt = Runtime.BoxPrompt(boxArr.Take(4).ToList(), _originalHeight, _originalWidth);
         var (logits, iou, low) = Predict(prompt.Points, prompt.Labels, null, multimask: false);
         return Result(logits, iou, low);

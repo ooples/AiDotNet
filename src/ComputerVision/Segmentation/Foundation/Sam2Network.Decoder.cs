@@ -59,7 +59,7 @@ internal sealed partial class Sam2Network<T>
             int count = k + (pad ? 1 : 0);
             if (labels.LazySource is null)
             {
-                var labelValues = labels.Cast<double>().ToArray();
+                var labelValues = (labels.IsContiguous ? labels : labels.Contiguous()).Cast<double>().ToArray();
                 for (int idx = 0; idx < labelValues.Length; idx++)
                 {
                     int label = (int)Math.Round(labelValues[idx]);
