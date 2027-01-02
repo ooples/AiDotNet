@@ -291,13 +291,16 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
 
     private void InitializeWeightMatrix(Matrix<T> weights, double stdDev)
     {
-        for (int i = 0; i < weights.Rows; i++)
+        int total = weights.Rows * weights.Columns;
+        if (total == 0) return;
+
+        var values = new double[total];
+        for (int i = 0; i < total; i++)
         {
-            for (int j = 0; j < weights.Columns; j++)
-            {
-                weights[i, j] = NumOps.FromDouble(SampleGaussian(0, stdDev));
-            }
+            values[i] = SampleGaussian(0, stdDev);
         }
+
+        new Tensor<double>(values, new[] { total }).Cast<T>().AsSpan().CopyTo(weights.AsWritableSpan());
     }
 
     private double SampleGaussian(double mean, double stdDev)

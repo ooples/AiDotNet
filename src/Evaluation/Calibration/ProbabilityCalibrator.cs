@@ -386,11 +386,11 @@ public class ProbabilityCalibrator<T>
             return;
         }
 
-        var scoreKeys = new double[n];
+        var scoreKeys = new Tensor<T>(scores, new[] { scores.Length }).Cast<double>().ToArray();
+        var labelDoubles = new Tensor<T>(labels, new[] { labels.Length }).Cast<double>().ToArray();
         var order = new int[n];
         for (int i = 0; i < n; i++)
         {
-            scoreKeys[i] = NumOps.ToDouble(scores[i]);
             order[i] = i;
         }
 
@@ -408,7 +408,7 @@ public class ProbabilityCalibrator<T>
 
         for (int i = 0; i < n; i++)
         {
-            double curY = NumOps.ToDouble(labels[order[i]]);
+            double curY = labelDoubles[order[i]];
             int curW = 1;
             while (top > 0 && blockY[top - 1] > curY)
             {
@@ -424,11 +424,15 @@ public class ProbabilityCalibrator<T>
         }
 
         // Create calibration points (stored as T)
+        var fittedValues = AiDotNetEngine.Current
+            .TensorSlice(new Tensor<double>(blockY, new[] { n }), new[] { 0 }, new[] { top })
+            .Cast<T>()
+            .ToArray();
         _isotonicPoints = new List<(T x, T y)>(n);
         int idx = 0;
         for (int b = 0; b < top; b++)
         {
-            T fittedVal = NumOps.FromDouble(blockY[b]);
+            T fittedVal = fittedValues[b];
             int count = blockW[b];
             for (int k = 0; k < count; k++)
             {

@@ -70,10 +70,11 @@ public class StratifiedKFoldStrategy<T> : ICrossValidationStrategy<T>
         // This avoids merging distinct classes that happen to round to the same integer
         var classSamples = new Dictionary<double, List<int>>();
         const double tolerance = 1e-10;
+        var labelDoubles = new Tensor<T>(labelsArray, new[] { dataSize }).Cast<double>().ToArray();
 
         for (int i = 0; i < dataSize; i++)
         {
-            double labelValue = NumOps.ToDouble(labelsArray[i]);
+            double labelValue = labelDoubles[i];
 
             if (!classSamples.TryGetValue(labelValue, out var list))
             {
