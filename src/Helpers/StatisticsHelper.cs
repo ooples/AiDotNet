@@ -2629,13 +2629,17 @@ public static class StatisticsHelper<T>
         var rng = RandomHelper.CreateSecureRandom();
         var estimates = new List<(T Shape, T Scale)>();
 
+        var valuesTensor = AsTensor(values);
+        var indices = new int[values.Length];
+
         for (int i = 0; i < bootstrapSamples; i++)
         {
-            var bootstrapSample = new Vector<T>(values.Length);
             for (int j = 0; j < values.Length; j++)
             {
-                bootstrapSample[j] = values[rng.Next(values.Length)];
+                indices[j] = rng.Next(values.Length);
             }
+
+            var bootstrapSample = Engine.TensorIndexSelect(valuesTensor, new Tensor<int>(indices, new[] { values.Length }), 0).ToVector();
 
             // A resample can hold one value only, or have no fit; it says nothing about the parameters.
             if (HasWeibullSpread(bootstrapSample, out _, out _)) estimates.Add(EstimateWeibullParameters(bootstrapSample));
@@ -2791,12 +2795,20 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateGoodnessOfFit(Vector<T> values, Func<T, T> pdfFunction)
     {
-        T logLikelihood = _numOps.Zero;
-        foreach (var value in values)
+        if (values.Length == 0)
         {
-            logLikelihood = _numOps.Add(logLikelihood, _numOps.Log(pdfFunction(value)));
+            return _numOps.Zero;
         }
 
+        var pdfValues = new T[values.Length];
+        var span = values.AsSpan();
+        for (int i = 0; i < span.Length; i++)
+        {
+            pdfValues[i] = pdfFunction(span[i]);
+        }
+
+        var pdfTensor = new Tensor<T>(pdfValues, new[] { pdfValues.Length });
+        T logLikelihood = Engine.TensorSum(Engine.TensorLog(pdfTensor));
         return _numOps.Negate(logLikelihood);
     }
 
@@ -2934,53 +2946,44 @@ public static class StatisticsHelper<T>
     private static DistributionFitResult<T> FitWeibullDistribution(Vector<T> values)
     {
         // Initial guess for k and lambda
-        T k = _numOps.One;
-        T lambda = StatisticsHelper<T>.CalculateMean(values);
+        double kDouble = 1.0;
+        double lambdaDouble = _numOps.ToDouble(StatisticsHelper<T>.CalculateMean(values));
+
+        var lnX = Engine.TensorLog(AsTensor(values).Cast<double>());
+        double sumLnX = Engine.TensorSum(lnX);
+        double n = values.Length;
 
         const int maxIterations = 100;
-        T epsilon = _numOps.FromDouble(1e-6);
+        const double epsilon = 1e-6;
 
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
-            T sumXk = _numOps.Zero;
-            T sumXkLnX = _numOps.Zero;
-            T sumLnX = _numOps.Zero;
-
-            foreach (var x in values)
-            {
-                T xk = _numOps.Power(x, k);
-                sumXk = _numOps.Add(sumXk, xk);
-                sumXkLnX = _numOps.Add(sumXkLnX, _numOps.Multiply(xk, _numOps.Log(x)));
-                sumLnX = _numOps.Add(sumLnX, _numOps.Log(x));
-            }
-
-            T n = _numOps.FromDouble(values.Length);
-            T kInverse = _numOps.Divide(_numOps.One, k);
+            var xk = Engine.TensorExp(Engine.TensorMultiplyScalar(lnX, kDouble));
+            double sumXk = Engine.TensorSum(xk);
+            double sumXkLnX = Engine.TensorSum(Engine.TensorMultiply(xk, lnX));
 
             // Update lambda
-            lambda = _numOps.Power(_numOps.Divide(sumXk, n), kInverse);
+            lambdaDouble = Math.Pow(sumXk / n, 1.0 / kDouble);
 
             // Calculate the gradient and Hessian for k
-            T gradient = _numOps.Add(
-                _numOps.Divide(_numOps.One, k),
-                _numOps.Divide(sumLnX, n)
-            );
-            gradient = _numOps.Subtract(gradient, _numOps.Divide(sumXkLnX, sumXk));
-
-            T hessian = _numOps.Negate(_numOps.Divide(_numOps.One, _numOps.Square(k)));
+            double gradient = (1.0 / kDouble) + (sumLnX / n) - (sumXkLnX / sumXk);
+            double hessian = -1.0 / (kDouble * kDouble);
 
             // Update k using Newton-Raphson method
-            T kNew = _numOps.Subtract(k, _numOps.Divide(gradient, hessian));
+            double kNew = kDouble - (gradient / hessian);
 
             // Check for convergence
-            if (_numOps.LessThan(_numOps.Abs(_numOps.Subtract(kNew, k)), epsilon))
+            if (Math.Abs(kNew - kDouble) < epsilon)
             {
-                k = kNew;
+                kDouble = kNew;
                 break;
             }
 
-            k = kNew;
+            kDouble = kNew;
         }
+
+        T k = _numOps.FromDouble(kDouble);
+        T lambda = _numOps.FromDouble(lambdaDouble);
 
         T goodnessOfFit = CalculateGoodnessOfFit(values, x => CalculateWeibullPDF(k, lambda, x));
 
@@ -3691,15 +3694,16 @@ public static class StatisticsHelper<T>
         var bootstrapMeans = new List<T>();
 
         var random = RandomHelper.CreateSecureRandom();
+        var predictedTensor = AsTensor(predicted);
+        var indices = new int[n];
         for (int i = 0; i < bootstrapSamples; i++)
         {
-            var sample = new Vector<T>(n);
             for (int j = 0; j < n; j++)
             {
-                int index = random.Next(n);
-                sample[j] = predicted[index];
+                indices[j] = random.Next(n);
             }
-            bootstrapMeans.Add(sample.Average());
+            var sample = Engine.TensorIndexSelect(predictedTensor, new Tensor<int>(indices, new[] { n }), 0);
+            bootstrapMeans.Add(Engine.TensorMean(sample));
         }
 
         bootstrapMeans.Sort();
@@ -4866,24 +4870,27 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T PowerIteration(Matrix<T> matrix, int maxIterations, T tolerance)
     {
-        Vector<T> v = Vector<T>.CreateRandom(matrix.Rows);
-        T eigenvalue = _numOps.Zero;
+        var matDouble = Tensor<T>.FromMatrix(matrix).Cast<double>();
+        var v = Vector<double>.CreateRandom(matrix.Rows).AsTensor().Reshape(new[] { matrix.Rows, 1 });
+        double eigenvalue = 0.0;
+        double tol = _numOps.ToDouble(tolerance);
 
         for (int i = 0; i < maxIterations; i++)
         {
-            Vector<T> Av = matrix * v;
-            T newEigenvalue = v.DotProduct(Av);
+            var av = Engine.TensorMatMul(matDouble, v);
+            double newEigenvalue = Engine.TensorSum(Engine.TensorMultiply(v, av));
 
-            if (_numOps.LessThan(_numOps.Abs(_numOps.Subtract(newEigenvalue, eigenvalue)), tolerance))
+            if (Math.Abs(newEigenvalue - eigenvalue) < tol)
             {
-                return newEigenvalue;
+                return _numOps.FromDouble(newEigenvalue);
             }
 
             eigenvalue = newEigenvalue;
-            v = Av.Normalize();
+            double norm = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(av, av)));
+            v = norm > 0.0 ? Engine.TensorDivideScalar(av, norm) : av;
         }
 
-        return eigenvalue;
+        return _numOps.FromDouble(eigenvalue);
     }
 
     /// <summary>
@@ -5521,20 +5528,19 @@ public static class StatisticsHelper<T>
         var standardError = _numOps.Sqrt(sigma2);
 
         var random = RandomHelper.CreateSecureRandom();
-        var samples = new List<T>(numSamples);
+        double meanPredicted = _numOps.ToDouble(Engine.TensorMean(AsTensor(predicted)));
+        double stdErr = _numOps.ToDouble(standardError);
 
-        for (int i = 0; i < numSamples; i++)
+        var noiseData = new double[numSamples * n];
+        for (int idx = 0; idx < noiseData.Length; idx++)
         {
-            var sample = _numOps.Zero;
-            for (int j = 0; j < n; j++)
-            {
-                var noise = _numOps.Multiply(standardError, _numOps.FromDouble(random.NextGaussian()));
-                sample = _numOps.Add(sample, _numOps.Add(predicted[j], noise));
-            }
-            samples.Add(_numOps.Divide(sample, _numOps.FromDouble(n)));
+            noiseData[idx] = random.NextGaussian();
         }
 
-        return samples;
+        var noiseTensor = new Tensor<double>(noiseData, new[] { numSamples, n });
+        var meanNoise = Engine.ReduceMean(noiseTensor, new[] { 1 }, keepDims: false);
+        var sampleTensor = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(meanNoise, stdErr), meanPredicted).Cast<T>();
+        return sampleTensor.ToArray().ToList();
     }
 
     /// <summary>
@@ -5668,9 +5674,9 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static Vector<T> GenerateThresholds(Vector<T> predictedValues)
     {
-        var uniqueValues = new HashSet<T>(predictedValues);
-        var sortedValues = uniqueValues.OrderByDescending(v => _numOps.ToDouble(v)).ToList();
-        return new Vector<T>(sortedValues);
+        var uniqueValues = new HashSet<double>(ToDoubles(predictedValues));
+        var sortedValues = uniqueValues.OrderByDescending(v => v).ToArray();
+        return new Tensor<double>(sortedValues, new[] { sortedValues.Length }).Cast<T>().ToVector();
     }
 
     /// <summary>
@@ -5708,7 +5714,12 @@ public static class StatisticsHelper<T>
                 throw new ArgumentException("Actual and predicted vectors must have the same size.");
 
             var (fprAt, tprAt) = RocRatesPerThreshold(AsTensor(actualValues), AsTensor(predictedValues), AsTensor(thresholds));
-            points.AddRange(fprAt.ToVector().Zip(tprAt.ToVector(), (f, t) => (_numOps.ToDouble(f), _numOps.ToDouble(t))));
+            var fprArr = fprAt.Cast<double>().ToArray();
+            var tprArr = tprAt.Cast<double>().ToArray();
+            for (int i = 0; i < fprArr.Length; i++)
+            {
+                points.Add((fprArr[i], tprArr[i]));
+            }
         }
 
         points.Add((1.0, 1.0));
@@ -5720,8 +5731,8 @@ public static class StatisticsHelper<T>
             .OrderBy(p => p.fpr)
             .ToList();
 
-        var fpr = new Vector<T>(upperEnvelope.Select(p => _numOps.FromDouble(p.fpr)));
-        var tpr = new Vector<T>(upperEnvelope.Select(p => _numOps.FromDouble(p.tpr)));
+        var fpr = new Tensor<double>(upperEnvelope.Select(p => p.fpr).ToArray(), new[] { upperEnvelope.Count }).Cast<T>().ToVector();
+        var tpr = new Tensor<double>(upperEnvelope.Select(p => p.tpr).ToArray(), new[] { upperEnvelope.Count }).Cast<T>().ToVector();
 
         return (fpr, tpr);
     }
@@ -6752,21 +6763,67 @@ public static class StatisticsHelper<T>
     /// different clustering algorithms or parameter settings.
     /// </para>
     /// </remarks>
+    private static double[] ComputeRowEuclideanDistances(Tensor<double> dataTensor, int index)
+    {
+        var row = Engine.TensorNarrow(dataTensor, 0, index, 1);
+        var diff = Engine.TensorSubtract(dataTensor, Engine.TensorBroadcastTo(row, dataTensor._shape));
+        var sqDist = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
+        return Engine.TensorSqrt(sqDist).ToArray();
+    }
+
     public static T CalculateSilhouetteScore(Matrix<T> data, Vector<T> labels)
     {
         int n = data.Rows;
-        var uniqueLabels = labels.Distinct().ToList();
-        var silhouetteScores = new List<T>();
+        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        var labelDoubles = ToDoubles(labels);
+        var uniqueLabels = labelDoubles.Distinct().ToArray();
+        double totalSilhouette = 0.0;
 
         for (int i = 0; i < n; i++)
         {
-            T a = CalculateAverageIntraClusterDistance(data, labels, i);
-            T b = CalculateMinAverageInterClusterDistance(data, labels, i);
-            T silhouette = _numOps.Divide(_numOps.Subtract(b, a), MathHelper.Max(a, b));
-            silhouetteScores.Add(silhouette);
+            var distances = ComputeRowEuclideanDistances(dataTensor, i);
+            double myLabel = labelDoubles[i];
+
+            double intraSum = 0.0;
+            int intraCount = 0;
+            for (int j = 0; j < n; j++)
+            {
+                if (j == i) continue;
+                if (labelDoubles[j] == myLabel)
+                {
+                    intraSum += distances[j];
+                    intraCount++;
+                }
+            }
+            double a = intraCount > 0 ? intraSum / intraCount : 0.0;
+
+            double b = double.MaxValue;
+            for (int u = 0; u < uniqueLabels.Length; u++)
+            {
+                double otherLabel = uniqueLabels[u];
+                if (otherLabel == myLabel) continue;
+                double interSum = 0.0;
+                int interCount = 0;
+                for (int j = 0; j < n; j++)
+                {
+                    if (labelDoubles[j] == otherLabel)
+                    {
+                        interSum += distances[j];
+                        interCount++;
+                    }
+                }
+                if (interCount > 0)
+                {
+                    double avgDist = interSum / interCount;
+                    if (avgDist < b) b = avgDist;
+                }
+            }
+
+            double denom = Math.Max(a, b);
+            totalSilhouette += (b - a) / denom;
         }
 
-        return _numOps.Divide(silhouetteScores.Aggregate(_numOps.Zero, _numOps.Add), _numOps.FromDouble(n));
+        return _numOps.FromDouble(totalSilhouette / n);
     }
 
     /// <summary>
@@ -6791,20 +6848,24 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculateAverageIntraClusterDistance(Matrix<T> data, Vector<T> labels, int index)
     {
-        T sum = _numOps.Zero;
-        int count = 0;
-        T label = labels[index];
+        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        var distances = ComputeRowEuclideanDistances(dataTensor, index);
+        var labelDoubles = ToDoubles(labels);
+        double label = labelDoubles[index];
 
+        double sum = 0.0;
+        int count = 0;
         for (int i = 0; i < data.Rows; i++)
         {
-            if (i != index && _numOps.Equals(labels[i], label))
+            if (i == index) continue;
+            if (labelDoubles[i] == label)
             {
-                sum = _numOps.Add(sum, EuclideanDistance(data.GetRow(index), data.GetRow(i)));
+                sum += distances[i];
                 count++;
             }
         }
 
-        return count > 0 ? _numOps.Divide(sum, _numOps.FromDouble(count)) : _numOps.Zero;
+        return count > 0 ? _numOps.FromDouble(sum / count) : _numOps.Zero;
     }
 
     /// <summary>
@@ -6829,20 +6890,37 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculateMinAverageInterClusterDistance(Matrix<T> data, Vector<T> labels, int index)
     {
-        var uniqueLabels = labels.Distinct().ToList();
-        T minDistance = _numOps.MaxValue;
-        T label = labels[index];
+        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        var distances = ComputeRowEuclideanDistances(dataTensor, index);
+        var labelDoubles = ToDoubles(labels);
+        var uniqueLabels = labelDoubles.Distinct().ToArray();
+        double label = labelDoubles[index];
+        double minDistance = double.MaxValue;
+        bool found = false;
 
-        foreach (T otherLabel in uniqueLabels)
+        for (int u = 0; u < uniqueLabels.Length; u++)
         {
-            if (!_numOps.Equals(otherLabel, label))
+            double otherLabel = uniqueLabels[u];
+            if (otherLabel == label) continue;
+            double sum = 0.0;
+            int count = 0;
+            for (int i = 0; i < data.Rows; i++)
             {
-                T avgDistance = CalculateAverageDistanceToCluster(data, labels, index, otherLabel);
-                minDistance = MathHelper.Min(minDistance, avgDistance);
+                if (labelDoubles[i] == otherLabel)
+                {
+                    sum += distances[i];
+                    count++;
+                }
+            }
+            if (count > 0)
+            {
+                double avgDistance = sum / count;
+                if (avgDistance < minDistance) minDistance = avgDistance;
+                found = true;
             }
         }
 
-        return minDistance;
+        return found ? _numOps.FromDouble(minDistance) : _numOps.MaxValue;
     }
 
     /// <summary>
@@ -6868,19 +6946,23 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculateAverageDistanceToCluster(Matrix<T> data, Vector<T> labels, int index, T clusterLabel)
     {
-        T sum = _numOps.Zero;
-        int count = 0;
+        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        var distances = ComputeRowEuclideanDistances(dataTensor, index);
+        var labelDoubles = ToDoubles(labels);
+        double targetLabel = _numOps.ToDouble(clusterLabel);
 
+        double sum = 0.0;
+        int count = 0;
         for (int i = 0; i < data.Rows; i++)
         {
-            if (_numOps.Equals(labels[i], clusterLabel))
+            if (labelDoubles[i] == targetLabel)
             {
-                sum = _numOps.Add(sum, EuclideanDistance(data.GetRow(index), data.GetRow(i)));
+                sum += distances[i];
                 count++;
             }
         }
 
-        return count > 0 ? _numOps.Divide(sum, _numOps.FromDouble(count)) : _numOps.MaxValue;
+        return count > 0 ? _numOps.FromDouble(sum / count) : _numOps.MaxValue;
     }
 
     /// <summary>
@@ -6940,25 +7022,29 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static Dictionary<string, Vector<T>> CalculateCentroids(Matrix<T> data, Vector<T> labels)
     {
-        var centroids = new Dictionary<string, Vector<T>>();
-        var counts = new Dictionary<string, int>();
+        var dataTensor = Tensor<T>.FromMatrix(data);
+        var labelArray = labels.ToArray();
+        var groupedIndices = new Dictionary<string, List<int>>();
 
         for (int i = 0; i < data.Rows; i++)
         {
-            string label = labels[i]?.ToString() ?? string.Empty;
-            if (!centroids.ContainsKey(label))
+            string label = labelArray[i]?.ToString() ?? string.Empty;
+            if (groupedIndices.TryGetValue(label, out var list))
             {
-                centroids[label] = new Vector<T>(data.Columns);
-                counts[label] = 0;
+                list.Add(i);
             }
-
-            centroids[label] = centroids[label].Add(data.GetRow(i));
-            counts[label]++;
+            else
+            {
+                groupedIndices[label] = new List<int> { i };
+            }
         }
 
-        foreach (var label in centroids.Keys.ToList())
+        var centroids = new Dictionary<string, Vector<T>>(groupedIndices.Count);
+        foreach (var kvp in groupedIndices)
         {
-            centroids[label] = centroids[label].Divide(_numOps.FromDouble(counts[label]));
+            var indices = kvp.Value.ToArray();
+            var clusterRows = Engine.TensorIndexSelect(dataTensor, new Tensor<int>(indices, new[] { indices.Length }), 0);
+            centroids[kvp.Key] = Engine.ReduceMean(clusterRows, new[] { 0 }, keepDims: false).ToVector();
         }
 
         return centroids;
@@ -7058,16 +7144,34 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculateWithinClusterVariance(Matrix<T> data, Vector<T> labels, Dictionary<string, Vector<T>> centroids)
     {
-        T variance = _numOps.Zero;
+        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        var labelArray = labels.ToArray();
+        var groupedIndices = new Dictionary<string, List<int>>();
 
         for (int i = 0; i < data.Rows; i++)
         {
-            string label = labels[i]?.ToString() ?? string.Empty;
-            T distance = EuclideanDistance(data.GetRow(i), centroids[label]);
-            variance = _numOps.Add(variance, _numOps.Multiply(distance, distance));
+            string label = labelArray[i]?.ToString() ?? string.Empty;
+            if (groupedIndices.TryGetValue(label, out var list))
+            {
+                list.Add(i);
+            }
+            else
+            {
+                groupedIndices[label] = new List<int> { i };
+            }
         }
 
-        return variance;
+        double variance = 0.0;
+        foreach (var kvp in groupedIndices)
+        {
+            var indices = kvp.Value.ToArray();
+            var clusterRows = Engine.TensorIndexSelect(dataTensor, new Tensor<int>(indices, new[] { indices.Length }), 0);
+            var centroidRow = AsTensor(centroids[kvp.Key]).Cast<double>().Reshape(new[] { 1, data.Columns });
+            var diff = Engine.TensorSubtract(clusterRows, Engine.TensorBroadcastTo(centroidRow, clusterRows._shape));
+            variance += Engine.TensorSum(Engine.TensorMultiply(diff, diff));
+        }
+
+        return _numOps.FromDouble(variance);
     }
 
     /// <summary>
@@ -7176,45 +7280,43 @@ public static class StatisticsHelper<T>
         var colSums = new Dictionary<T, int>(EqualityComparer<T>.Default);
 #pragma warning restore CS8714
 
+        var arr1 = labels1.ToArray();
+        var arr2 = labels2.ToArray();
+
         for (int i = 0; i < n; i++)
         {
-            T label1 = labels1[i];
-            T label2 = labels2[i];
+            T label1 = arr1[i];
+            T label2 = arr2[i];
 
             var key = (label1, label2);
-            if (!contingencyTable.TryGetValue(key, out var cellCount))
-                cellCount = 0;
-            contingencyTable[key] = cellCount + 1;
-
-            if (!rowSums.TryGetValue(label1, out var rowCount))
-                rowCount = 0;
-            rowSums[label1] = rowCount + 1;
-
-            if (!colSums.TryGetValue(label2, out var colCount))
-                colCount = 0;
-            colSums[label2] = colCount + 1;
+            contingencyTable[key] = contingencyTable.TryGetValue(key, out var cellCount) ? cellCount + 1 : 1;
+            rowSums[label1] = rowSums.TryGetValue(label1, out var rowCount) ? rowCount + 1 : 1;
+            colSums[label2] = colSums.TryGetValue(label2, out var colCount) ? colCount + 1 : 1;
         }
 
         // Calculate sum of combinations for contingency table entries
-        T sumCombinations = _numOps.Zero;
+        double sumCombinationsDouble = 0.0;
         foreach (var count in contingencyTable.Values.Where(c => c > 1))
         {
-            sumCombinations = _numOps.Add(sumCombinations, _numOps.FromDouble((long)count * (count - 1) / 2.0));
+            sumCombinationsDouble += (long)count * (count - 1) / 2.0;
         }
+        T sumCombinations = _numOps.FromDouble(sumCombinationsDouble);
 
         // Calculate sum of combinations for row sums (a_i)
-        T sumRowCombinations = _numOps.Zero;
+        double sumRowCombinationsDouble = 0.0;
         foreach (var count in rowSums.Values.Where(c => c > 1))
         {
-            sumRowCombinations = _numOps.Add(sumRowCombinations, _numOps.FromDouble((long)count * (count - 1) / 2.0));
+            sumRowCombinationsDouble += (long)count * (count - 1) / 2.0;
         }
+        T sumRowCombinations = _numOps.FromDouble(sumRowCombinationsDouble);
 
         // Calculate sum of combinations for column sums (b_j)
-        T sumColCombinations = _numOps.Zero;
+        double sumColCombinationsDouble = 0.0;
         foreach (var count in colSums.Values.Where(c => c > 1))
         {
-            sumColCombinations = _numOps.Add(sumColCombinations, _numOps.FromDouble((long)count * (count - 1) / 2.0));
+            sumColCombinationsDouble += (long)count * (count - 1) / 2.0;
         }
+        T sumColCombinations = _numOps.FromDouble(sumColCombinationsDouble);
 
         // Total number of pairs
         T totalCombinations = _numOps.FromDouble((long)n * (n - 1) / 2.0);
@@ -7267,19 +7369,29 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T CalculateAverageDistance(Matrix<T> data, Vector<T> labels, string label, Vector<T> centroid)
     {
-        T sum = _numOps.Zero;
-        int count = 0;
-
+        var labelArray = labels.ToArray();
+        var matchingIndices = new List<int>();
         for (int i = 0; i < data.Rows; i++)
         {
-            if ((labels[i]?.ToString() ?? string.Empty) == label)
+            if ((labelArray[i]?.ToString() ?? string.Empty) == label)
             {
-                sum = _numOps.Add(sum, EuclideanDistance(data.GetRow(i), centroid));
-                count++;
+                matchingIndices.Add(i);
             }
         }
 
-        return count > 0 ? _numOps.Divide(sum, _numOps.FromDouble(count)) : _numOps.Zero;
+        if (matchingIndices.Count == 0)
+        {
+            return _numOps.Zero;
+        }
+
+        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        var indices = matchingIndices.ToArray();
+        var clusterRows = Engine.TensorIndexSelect(dataTensor, new Tensor<int>(indices, new[] { indices.Length }), 0);
+        var centroidRow = AsTensor(centroid).Cast<double>().Reshape(new[] { 1, data.Columns });
+        var diff = Engine.TensorSubtract(clusterRows, Engine.TensorBroadcastTo(centroidRow, clusterRows._shape));
+        var sqDist = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
+        var distances = Engine.TensorSqrt(sqDist);
+        return _numOps.FromDouble(Engine.TensorMean(distances));
     }
 
     /// <summary>
@@ -7604,27 +7716,29 @@ public static class StatisticsHelper<T>
         // computes this over every actual/predicted pair, and serializing a model forces those statistics, so
         // a 70,000-row fit tried to allocate ~20 GB and failed with "Error getting value from
         // 'PredictionInterval'" when the model was saved.
-        var previous = new T[m + 1];
-        var current = new T[m + 1];
+        var s1 = ToDoubles(series1);
+        var s2 = ToDoubles(series2);
+        var previous = new double[m + 1];
+        var current = new double[m + 1];
         for (int j = 0; j <= m; j++)
-            previous[j] = _numOps.MaxValue;
+            previous[j] = double.MaxValue;
 
-        previous[0] = _numOps.Zero;
+        previous[0] = 0.0;
 
         for (int i = 1; i <= n; i++)
         {
-            current[0] = _numOps.MaxValue;
-            var x = series1[i - 1];
+            current[0] = double.MaxValue;
+            double x = s1[i - 1];
             for (int j = 1; j <= m; j++)
             {
-                var cost = _numOps.Abs(_numOps.Subtract(x, series2[j - 1]));
-                current[j] = _numOps.Add(cost, MathHelper.Min(previous[j], MathHelper.Min(current[j - 1], previous[j - 1])));
+                double cost = Math.Abs(x - s2[j - 1]);
+                current[j] = cost + Math.Min(previous[j], Math.Min(current[j - 1], previous[j - 1]));
             }
 
             (previous, current) = (current, previous);
         }
 
-        return previous[m];
+        return _numOps.FromDouble(previous[m]);
     }
 
     /// <summary>
@@ -7742,30 +7856,30 @@ public static class StatisticsHelper<T>
                 $"Maximum lag ({maxLag}) must be less than series length ({n}).");
         }
 
-        var pacf = new T[maxLag + 1];
-        pacf[0] = _numOps.One;
+        var pacf = new double[maxLag + 1];
+        pacf[0] = 1.0;
 
         // Compute ACF on the full series once (correct Durbin-Levinson approach)
-        var acf = CalculateAutoCorrelationFunction(series, maxLag);
+        var acf = ToDoubles(CalculateAutoCorrelationFunction(series, maxLag));
 
-        var phi = new T[maxLag + 1, maxLag + 1];
+        var phi = new double[maxLag + 1, maxLag + 1];
 
         for (int k = 1; k <= maxLag; k++)
         {
             // Durbin-Levinson recursion
-            var numerator = acf[k];
+            double numerator = acf[k];
             for (int j = 1; j < k; j++)
             {
-                numerator = _numOps.Subtract(numerator, _numOps.Multiply(phi[k - 1, j], acf[k - j]));
+                numerator -= phi[k - 1, j] * acf[k - j];
             }
 
-            var denominator = _numOps.One;
+            double denominator = 1.0;
             for (int j = 1; j < k; j++)
             {
-                denominator = _numOps.Subtract(denominator, _numOps.Multiply(phi[k - 1, j], acf[j]));
+                denominator -= phi[k - 1, j] * acf[j];
             }
 
-            phi[k, k] = _numOps.Divide(numerator, denominator);
+            phi[k, k] = numerator / denominator;
             pacf[k] = phi[k, k];
 
             // Update phi coefficients for next iteration
@@ -7773,12 +7887,12 @@ public static class StatisticsHelper<T>
             {
                 for (int j = 1; j < k; j++)
                 {
-                    phi[k, j] = _numOps.Subtract(phi[k - 1, j], _numOps.Multiply(phi[k, k], phi[k - 1, k - j]));
+                    phi[k, j] = phi[k - 1, j] - (phi[k, k] * phi[k - 1, k - j]);
                 }
             }
         }
 
-        return new Vector<T>(pacf);
+        return new Tensor<double>(pacf, new[] { maxLag + 1 }).Cast<T>().ToVector();
     }
 
     #region Zero-Allocation SIMD Host Fast Paths (PERF-77)
