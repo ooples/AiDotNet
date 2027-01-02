@@ -12256,7 +12256,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>The training forward through every layer but the last: the input of a fused readout.</summary>
-    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input) => ForwardForTrainingPrefix(input, Layers.Count - 1);
+    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input) =>
+        ForwardForTrainingPrefix(PrepareDefaultTrainingForwardInput(input), Layers.Count - 1);
 
     /// <summary>
     /// The training forward through the first <paramref name="prefixCount"/> layers, gradient-checkpointed when

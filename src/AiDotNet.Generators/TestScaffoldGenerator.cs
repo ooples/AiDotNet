@@ -18567,11 +18567,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 }
             }
 
-            // ECAPATDNNSpeaker and the x-vector models take time-major [B, frames, mels] features: the mel
-            // axis is their first convolution's channel count, fixed by the weights, so the variable length
-            // is axis 1.
+            // ECAPATDNNSpeaker, x-vector models, and mel-spectrogram audio transformers (AudioMAE, BEATs, EAT)
+            // take time-major [B, frames, mels] features: the mel axis is fixed by the model configuration/weights,
+            // so the variable length is axis 1 (frames).
             if (model.ClassName is "ECAPATDNNSpeaker" or "CAMPlusPlus" or "SpeakerEmbeddingExtractor" or "SpeakerVerifier"
-                or "SpeakerDiarizer")
+                or "SpeakerDiarizer" or "AudioMAE" or "BEATs" or "EAT")
             {
                 sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
