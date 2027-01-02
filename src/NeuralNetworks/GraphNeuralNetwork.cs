@@ -792,6 +792,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
     private bool IsIdentity(Tensor<T> graph)
     {
         if (graph.Rank != 2 || graph.Shape[0] != graph.Shape[1]) return false;
+        if (graph.Shape[0] == 0) return true;
         var eye = Engine.TensorEye<T>(graph.Shape[0]);
         return Engine.TensorCountNonzero(Engine.TensorEquals(graph, eye)) == graph.Length;
     }
