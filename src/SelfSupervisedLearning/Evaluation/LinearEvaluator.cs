@@ -93,14 +93,16 @@ public class LinearEvaluator<T>
         var rng = RandomHelper.Shared;
         var scale = Math.Sqrt(2.0 / inputDim);
 
-        var initialWeights = new T[inputDim * numClasses];
-
-        for (int i = 0; i < initialWeights.Length; i++)
+        var rawWeights = new double[inputDim * numClasses];
+        for (int i = 0; i < rawWeights.Length; i++)
         {
-            initialWeights[i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
+            rawWeights[i] = (rng.NextDouble() * 2 - 1) * scale;
         }
 
-        _weights = new Tensor<T>(initialWeights, new[] { inputDim, numClasses });
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            _weights = new Tensor<double>(rawWeights, new[] { inputDim, numClasses }).Cast<T>();
+        }
         _bias = new Tensor<T>(new[] { numClasses });
     }
 
@@ -313,21 +315,37 @@ public class LinearEvaluator<T>
 
     private int ComputeTopKCorrect(Tensor<T> logits, int[] labels, int k)
     {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var batchSize = logits.Shape[0];
+        var cols = logits.Shape[1];
+        var values = logits.Contiguous().Cast<double>().ToArray();
+        var classOrder = new int[_numClasses];
+        int take = Math.Min(k, _numClasses);
         int correct = 0;
 
         for (int b = 0; b < batchSize; b++)
         {
-            // Get indices of top-k predictions
-            var indexed = Enumerable.Range(0, _numClasses)
-                .Select(c => (classIdx: c, logit: logits[b, c]))
-                .OrderByDescending(x => NumOps.ToDouble(x.logit))
-                .Take(k)
-                .Select(x => x.classIdx)
-                .ToHashSet();
+            int rowOffset = b * cols;
+            for (int c = 0; c < _numClasses; c++)
+            {
+                classOrder[c] = c;
+            }
 
-            if (indexed.Contains(labels[b]))
-                correct++;
+            Array.Sort(classOrder, (a, c) =>
+            {
+                int cmp = values[rowOffset + c].CompareTo(values[rowOffset + a]);
+                return cmp != 0 ? cmp : a.CompareTo(c);
+            });
+
+            int target = labels[b];
+            for (int j = 0; j < take; j++)
+            {
+                if (classOrder[j] == target)
+                {
+                    correct++;
+                    break;
+                }
+            }
         }
 
         return correct;

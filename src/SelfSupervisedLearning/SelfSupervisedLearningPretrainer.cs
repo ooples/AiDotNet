@@ -29,24 +29,35 @@ internal static class SelfSupervisedLearningPretrainer
         int d = data.Length / n;
         int b = Math.Max(1, Math.Min(batchSize, n));
 
-        var epochLosses = new List<double>(epochs);
+        var engine = AiDotNetEngine.Current;
+        var zero = numOps.Zero;
+        var epochLossValues = new List<T>(epochs);
         int steps = 0;
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
-            double epochLoss = 0;
-            int batches = 0;
+            var batchLosses = new List<T>();
             for (int start = 0; start < n; start += b)
             {
                 int count = Math.Min(b, n - start);
                 var batch = Slice(data, start, count, d, numOps);
                 var stepResult = method.TrainStep(batch);
-                epochLoss += numOps.ToDouble(stepResult.Loss);
-                batches++;
+                batchLosses.Add(stepResult.Loss);
                 steps++;
             }
 
-            epochLosses.Add(batches > 0 ? epochLoss / batches : 0.0);
+            T meanLoss = batchLosses.Count > 0
+                ? engine.TensorMean(Tensor<T>.FromVector(new Vector<T>(batchLosses)))
+                : zero;
+            epochLossValues.Add(meanLoss);
+        }
+
+        List<double> epochLosses;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            epochLosses = epochLossValues.Count > 0
+                ? new List<double>(Tensor<T>.FromVector(new Vector<T>(epochLossValues)).Cast<double>().ToArray())
+                : new List<double>();
         }
 
         // Collapse check: spread of the encoder's representations across a batch.

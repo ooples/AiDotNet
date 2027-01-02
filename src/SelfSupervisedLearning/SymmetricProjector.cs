@@ -297,15 +297,18 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
 
     private static Tensor<T> InitializeWeight(int fanIn, int fanOut, Random rng)
     {
-        var weights = new Tensor<T>(new[] { fanIn, fanOut });
         var scale = Math.Sqrt(2.0 / fanIn); // He initialization
+        var raw = new double[fanIn * fanOut];
 
-        for (int i = 0; i < weights.Length; i++)
+        for (int i = 0; i < raw.Length; i++)
         {
-            weights[i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
+            raw[i] = (rng.NextDouble() * 2 - 1) * scale;
         }
 
-        return weights;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            return new Tensor<double>(raw, new[] { fanIn, fanOut }).Cast<T>();
+        }
     }
 
     private static Tensor<T> InitializeOnes(int size)
