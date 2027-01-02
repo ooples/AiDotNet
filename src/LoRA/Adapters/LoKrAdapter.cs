@@ -153,8 +153,7 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
                 "Try a different rank value or use dimensions that are more easily factorizable.");
         }
 
-        // Initialize matrices
-        _matrixA = new Tensor<T>([_dimsA.m, _dimsA.n]);
+        // Initialize matrix B at zero (matrix A is initialized with Gaussian values below)
         _matrixB = new Tensor<T>([_dimsB.p, _dimsB.q]);
 
         // Default alpha to rank if not specified

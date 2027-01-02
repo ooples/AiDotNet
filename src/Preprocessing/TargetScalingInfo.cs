@@ -98,14 +98,14 @@ public sealed class TargetStandardScaler<T, TOutput> : IDataTransformer<T, TOutp
             case Tensor<T> t when t.Rank == 1:
             {
                 var m = new Matrix<T>(t.Shape[0], 1);
-                t.Data.Span.CopyTo(m.AsWritableSpan());
+                (t.IsContiguous ? t : t.Contiguous()).AsSpan().CopyTo(m.AsWritableSpan());
                 return m;
             }
 
             case Tensor<T> t when t.Rank == 2:
             {
                 var m = new Matrix<T>(t.Shape[0], t.Shape[1]);
-                t.Data.Span.CopyTo(m.AsWritableSpan());
+                (t.IsContiguous ? t : t.Contiguous()).AsSpan().CopyTo(m.AsWritableSpan());
                 return m;
             }
 

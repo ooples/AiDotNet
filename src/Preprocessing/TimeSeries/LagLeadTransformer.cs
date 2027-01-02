@@ -141,6 +141,8 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
             }
         }
 
+        output.MarkModified();
+
         return output;
     }
 

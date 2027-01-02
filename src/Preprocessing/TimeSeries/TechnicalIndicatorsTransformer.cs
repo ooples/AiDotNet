@@ -231,6 +231,7 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(outDoubles, output.AsWritableSpan());
+        output.MarkModified();
 
         // Apply forward fill if needed
         if (Options.EdgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
@@ -558,7 +559,7 @@ public class TechnicalIndicatorsTransformer<T> : TimeSeriesTransformerBase<T>
         }
         else
         {
-            var dataDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(data.AsSpan());
+            var dataDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>((data.IsContiguous ? data : data.Contiguous()).AsSpan());
             int stride = data.Rank > 1 ? features : 1;
             for (int f = 0; f < features; f++)
             {

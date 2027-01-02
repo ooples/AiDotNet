@@ -546,67 +546,6 @@ public partial class LoftQAdapter<T> : LoRAAdapterBase<T>
     }
 
     /// <summary>
-    /// Quantizes a single value to 4-bit.
-    /// </summary>
-    private byte QuantizeValue(T value, T scale, T zeroPoint)
-    {
-        if (_quantizationType == QuantizationType.NF4)
-        {
-            return QuantizeNF4(value, scale, zeroPoint);
-        }
-        else
-        {
-            return QuantizeINT4(value, scale, zeroPoint);
-        }
-    }
-
-    /// <summary>
-    /// Quantizes a value using 4-bit integer quantization.
-    /// </summary>
-    private byte QuantizeINT4(T value, T scale, T zeroPoint)
-    {
-        // Guard against zero or near-zero scale to avoid division by zero
-        double scaleDouble = Convert.ToDouble(scale);
-        if (Math.Abs(scaleDouble) < 1e-8)
-        {
-            // If range is zero, all values in block are same - map to middle of quantization range
-            return 7;
-        }
-
-        T normalized = NumOps.Divide(NumOps.Subtract(value, zeroPoint), scale);
-        double scaledValue = Convert.ToDouble(normalized);
-        int quantized = (int)Math.Round(scaledValue);
-        quantized = Math.Max(0, Math.Min(15, quantized));
-        return (byte)quantized;
-    }
-
-    /// <summary>
-    /// Quantizes a value using 4-bit Normal Float quantization.
-    /// </summary>
-    private byte QuantizeNF4(T value, T scale, T zeroPoint)
-    {
-        T range = NumOps.Multiply(scale, NumOps.FromDouble(15.0));
-        T normalized = NumOps.Divide(NumOps.Subtract(value, zeroPoint), range);
-        double normalizedValue = Convert.ToDouble(normalized);
-        normalizedValue = Math.Max(-1.0, Math.Min(1.0, normalizedValue));
-
-        // Find closest NF4 table entry
-        int closestIdx = 0;
-        double minDistance = Math.Abs(normalizedValue - _nf4Table[0]);
-        for (int i = 1; i < _nf4Table.Length; i++)
-        {
-            double distance = Math.Abs(normalizedValue - _nf4Table[i]);
-            if (distance < minDistance)
-            {
-                minDistance = distance;
-                closestIdx = i;
-            }
-        }
-
-        return (byte)closestIdx;
-    }
-
-    /// <summary>
     /// Dequantizes the stored 4-bit weights back to full precision.
     /// </summary>
     private Matrix<T> DequantizeWeights()

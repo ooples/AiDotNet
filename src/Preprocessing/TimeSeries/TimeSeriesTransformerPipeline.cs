@@ -409,7 +409,7 @@ public class TimeSeriesTransformerPipeline<T> : ITimeSeriesFeatureExtractor<T>
 
             // Align to the end (truncate from beginning if needed)
             int startT = outTimeSteps - minTimeSteps;
-            var outSpan = output.AsSpan();
+            var outSpan = (output.IsContiguous ? output : output.Contiguous()).AsSpan();
 
             for (int t = 0; t < minTimeSteps; t++)
             {
@@ -419,6 +419,8 @@ public class TimeSeriesTransformerPipeline<T> : ITimeSeriesFeatureExtractor<T>
 
             featureOffset += outFeatures;
         }
+
+        result.MarkModified();
 
         return result;
     }

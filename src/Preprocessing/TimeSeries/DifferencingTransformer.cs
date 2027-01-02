@@ -1247,7 +1247,9 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
             double prev1Value = double.NaN;
             double prev2Value = double.NaN;
             double seasonValue = double.NaN;
-            bool hasSeason = _seasonalPeriod < bufferLen;
+            bool hasSeason = (_enabledFeatures & DifferencingFeatures.SeasonalDifference) != 0
+                && _seasonalPeriod > 0
+                && _seasonalPeriod < bufferLen;
 
             if (needsLags && bufferLen > 0)
             {
