@@ -28,6 +28,8 @@ public class MobileNetV2Options : ModelHyperparameterOptions
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         WidthMultiplier = other.WidthMultiplier;
         NumClasses = other.NumClasses;
         InputHeight = other.InputHeight;

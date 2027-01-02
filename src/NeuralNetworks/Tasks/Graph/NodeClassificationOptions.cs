@@ -41,6 +41,8 @@ public class NodeClassificationOptions : GraphModelOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         HiddenDim = other.HiddenDim;
         NumLayers = other.NumLayers;
         DropoutRate = other.DropoutRate;

@@ -36,6 +36,8 @@ public class GraphIsomorphismNetworkOptions : GraphEncoderOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         MlpHiddenDim = other.MlpHiddenDim;
         NumLayers = other.NumLayers;
         LearnEpsilon = other.LearnEpsilon;

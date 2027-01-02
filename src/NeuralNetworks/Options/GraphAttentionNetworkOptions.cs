@@ -35,6 +35,8 @@ public class GraphAttentionNetworkOptions : GraphEncoderOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         NumHeads = other.NumHeads;
         NumLayers = other.NumLayers;
         DropoutRate = other.DropoutRate;

@@ -141,6 +141,8 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
         // written from the local declarations alone misses it, and a clone then initializes from a
         // different random stream than the instance it was cloned from.
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         LearningRate = other.LearningRate;
         DiscountFactor = other.DiscountFactor;
         LossFunction = other.LossFunction;

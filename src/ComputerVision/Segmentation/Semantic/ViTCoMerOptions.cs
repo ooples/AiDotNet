@@ -32,6 +32,8 @@ public class ViTCoMerOptions : SegmentationModelOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;

@@ -33,6 +33,8 @@ public class VoxelCNNOptions : VoxelModelOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         VoxelResolution = other.VoxelResolution;
         NumConvBlocks = other.NumConvBlocks;
         BaseFilters = other.BaseFilters;

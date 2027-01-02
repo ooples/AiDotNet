@@ -35,6 +35,8 @@ public class ABCNetOptions<T> : NeuralNetworkOptions
         // Inherited from ModelOptions: a clone that drops it initializes and trains differently
         // from the configuration it was copied from.
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         InputHeight = other.InputHeight;
         InputWidth = other.InputWidth;
         InputChannels = other.InputChannels;

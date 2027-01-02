@@ -50,7 +50,9 @@ public class ConcertoOptions : PointTransformerV3EncoderOptions
         VisibilityDepthToleranceMeters = other.VisibilityDepthToleranceMeters;
         LearningRate = other.LearningRate;
         PretrainingEpochs = other.PretrainingEpochs;
-    }
+            EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
+}
 
     /// <summary>
     /// Momentum for the exponential-moving-average update of the teacher encoder.

@@ -64,6 +64,8 @@ public class SpeechEmotionRecognizerOptions : ModelHyperparameterOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         SampleRate = other.SampleRate;
         NumMels = other.NumMels;
         NFft = other.NFft;

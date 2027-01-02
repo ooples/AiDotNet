@@ -55,6 +55,8 @@ public class DynaQOptions<T> : ReinforcementLearningOptions<T>
         WarmupSteps = other.WarmupSteps;
         MaxGradientNorm = other.MaxGradientNorm;
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
     }
 
     /// <summary>

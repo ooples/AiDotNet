@@ -40,6 +40,8 @@ public class LinkPredictionOptions : GraphModelOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         HiddenDim = other.HiddenDim;
         EmbeddingDim = other.EmbeddingDim;
         NumLayers = other.NumLayers;

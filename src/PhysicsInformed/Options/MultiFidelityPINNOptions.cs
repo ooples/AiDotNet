@@ -37,6 +37,8 @@ public class MultiFidelityPINNOptions : PhysicsInformedOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         NumCollocationPoints = other.NumCollocationPoints;
         LowFidelityWeight = other.LowFidelityWeight;
         HighFidelityWeight = other.HighFidelityWeight;

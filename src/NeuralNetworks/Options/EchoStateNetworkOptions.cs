@@ -35,6 +35,8 @@ public class EchoStateNetworkOptions : ReservoirOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         SpectralRadius = other.SpectralRadius;
         Sparsity = other.Sparsity;
         LeakingRate = other.LeakingRate;

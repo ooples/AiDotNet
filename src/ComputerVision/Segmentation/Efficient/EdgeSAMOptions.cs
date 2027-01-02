@@ -30,6 +30,8 @@ public class EdgeSAMOptions : SegmentationModelOptions
         FocalGamma = other.FocalGamma;
         FocalAlpha = other.FocalAlpha;
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;

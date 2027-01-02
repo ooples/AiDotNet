@@ -36,6 +36,8 @@ public class PhysicsInformedNeuralNetworkOptions : PhysicsInformedOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         NumCollocationPoints = other.NumCollocationPoints;
         DataWeight = other.DataWeight;
         PdeWeight = other.PdeWeight;
