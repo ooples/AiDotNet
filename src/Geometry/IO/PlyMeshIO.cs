@@ -5,8 +5,6 @@ using System.IO;
 using System.Text;
 using AiDotNet.Geometry.Data;
 using AiDotNet.PointCloud.Data;
-using AiDotNet.Tensors.Helpers;
-using AiDotNet.Tensors.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Geometry.IO;
@@ -96,7 +94,6 @@ public static class PlyMeshIO
 
     private static TriangleMeshData<T> LoadMesh<T>(Stream stream, bool computeNormalsIfMissing)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         var header = ReadHeader(stream);
         var vertexElement = FindElement(header.Elements, "vertex");
         if (vertexElement == null)
@@ -106,13 +103,13 @@ public static class PlyMeshIO
 
         var vertexProperties = vertexElement.Properties;
         var vertexFlags = AnalyzeVertexProperties(vertexProperties);
-        var positions = new List<T>(vertexElement.Count * 3);
-        var normals = vertexFlags.HasNormals ? new List<T>(vertexElement.Count * 3) : new List<T>();
-        var colors = vertexFlags.ColorChannels > 0 ? new List<T>(vertexElement.Count * vertexFlags.ColorChannels) : new List<T>();
-        var uvs = vertexFlags.HasUvs ? new List<T>(vertexElement.Count * 2) : new List<T>();
+        var positions = new List<double>(vertexElement.Count * 3);
+        var normals = vertexFlags.HasNormals ? new List<double>(vertexElement.Count * 3) : new List<double>();
+        var colors = vertexFlags.ColorChannels > 0 ? new List<double>(vertexElement.Count * vertexFlags.ColorChannels) : new List<double>();
+        var uvs = vertexFlags.HasUvs ? new List<double>(vertexElement.Count * 2) : new List<double>();
 
         var faceIndices = new List<int>();
-        var faceNormals = new List<T>();
+        var faceNormals = new List<double>();
 
         if (header.Format == PlyFormat.Ascii)
         {
@@ -121,11 +118,11 @@ public static class PlyMeshIO
             {
                 if (string.Equals(element.Name, "vertex", StringComparison.Ordinal))
                 {
-                    ReadAsciiVertices(reader, element, vertexFlags, numOps, positions, normals, colors, uvs);
+                    ReadAsciiVertices(reader, element, vertexFlags, positions, normals, colors, uvs);
                 }
                 else if (string.Equals(element.Name, "face", StringComparison.Ordinal))
                 {
-                    ReadAsciiFaces(reader, element, faceIndices, faceNormals, numOps);
+                    ReadAsciiFaces(reader, element, faceIndices, faceNormals);
                 }
                 else
                 {
@@ -140,11 +137,11 @@ public static class PlyMeshIO
             {
                 if (string.Equals(element.Name, "vertex", StringComparison.Ordinal))
                 {
-                    ReadBinaryVertices(reader, element, vertexFlags, numOps, positions, normals, colors, uvs);
+                    ReadBinaryVertices(reader, element, vertexFlags, positions, normals, colors, uvs);
                 }
                 else if (string.Equals(element.Name, "face", StringComparison.Ordinal))
                 {
-                    ReadBinaryFaces(reader, element, faceIndices, faceNormals, numOps);
+                    ReadBinaryFaces(reader, element, faceIndices, faceNormals);
                 }
                 else
                 {
@@ -157,13 +154,13 @@ public static class PlyMeshIO
             throw new NotSupportedException("Binary big endian PLY is not supported.");
         }
 
-        var verticesTensor = new Tensor<T>(positions.ToArray(), new[] { positions.Count / 3, 3 });
+        var verticesTensor = CreateTensor<T>(positions.ToArray(), new[] { positions.Count / 3, 3 });
         var facesTensor = new Tensor<int>(faceIndices.ToArray(), new[] { faceIndices.Count / 3, 3 });
 
-        Tensor<T>? vertexNormals = vertexFlags.HasNormals ? new Tensor<T>(normals.ToArray(), new[] { normals.Count / 3, 3 }) : null;
-        Tensor<T>? vertexColors = vertexFlags.ColorChannels > 0 ? new Tensor<T>(colors.ToArray(), new[] { colors.Count / vertexFlags.ColorChannels, vertexFlags.ColorChannels }) : null;
-        Tensor<T>? vertexUvs = vertexFlags.HasUvs ? new Tensor<T>(uvs.ToArray(), new[] { uvs.Count / 2, 2 }) : null;
-        Tensor<T>? faceNormalsTensor = faceNormals.Count > 0 ? new Tensor<T>(faceNormals.ToArray(), new[] { faceNormals.Count / 3, 3 }) : null;
+        Tensor<T>? vertexNormals = vertexFlags.HasNormals ? CreateTensor<T>(normals.ToArray(), new[] { normals.Count / 3, 3 }) : null;
+        Tensor<T>? vertexColors = vertexFlags.ColorChannels > 0 ? CreateTensor<T>(colors.ToArray(), new[] { colors.Count / vertexFlags.ColorChannels, vertexFlags.ColorChannels }) : null;
+        Tensor<T>? vertexUvs = vertexFlags.HasUvs ? CreateTensor<T>(uvs.ToArray(), new[] { uvs.Count / 2, 2 }) : null;
+        Tensor<T>? faceNormalsTensor = faceNormals.Count > 0 ? CreateTensor<T>(faceNormals.ToArray(), new[] { faceNormals.Count / 3, 3 }) : null;
 
         var mesh = new TriangleMeshData<T>(verticesTensor, facesTensor, vertexNormals, vertexColors, vertexUvs, faceNormalsTensor);
         if (computeNormalsIfMissing && vertexNormals == null)
@@ -175,7 +172,6 @@ public static class PlyMeshIO
     }
     private static PointCloudData<T> LoadPointCloud<T>(Stream stream)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         var header = ReadHeader(stream);
         var vertexElement = FindElement(header.Elements, "vertex");
         if (vertexElement == null)
@@ -184,10 +180,10 @@ public static class PlyMeshIO
         }
 
         var vertexFlags = AnalyzeVertexProperties(vertexElement.Properties);
-        var positions = new List<T>(vertexElement.Count * 3);
-        var normals = vertexFlags.HasNormals ? new List<T>(vertexElement.Count * 3) : new List<T>();
-        var colors = vertexFlags.ColorChannels > 0 ? new List<T>(vertexElement.Count * vertexFlags.ColorChannels) : new List<T>();
-        var uvs = vertexFlags.HasUvs ? new List<T>(vertexElement.Count * 2) : new List<T>();
+        var positions = new List<double>(vertexElement.Count * 3);
+        var normals = vertexFlags.HasNormals ? new List<double>(vertexElement.Count * 3) : new List<double>();
+        var colors = vertexFlags.ColorChannels > 0 ? new List<double>(vertexElement.Count * vertexFlags.ColorChannels) : new List<double>();
+        var uvs = vertexFlags.HasUvs ? new List<double>(vertexElement.Count * 2) : new List<double>();
 
         if (header.Format == PlyFormat.Ascii)
         {
@@ -196,7 +192,7 @@ public static class PlyMeshIO
             {
                 if (string.Equals(element.Name, "vertex", StringComparison.Ordinal))
                 {
-                    ReadAsciiVertices(reader, element, vertexFlags, numOps, positions, normals, colors, uvs);
+                    ReadAsciiVertices(reader, element, vertexFlags, positions, normals, colors, uvs);
                 }
                 else
                 {
@@ -211,7 +207,7 @@ public static class PlyMeshIO
             {
                 if (string.Equals(element.Name, "vertex", StringComparison.Ordinal))
                 {
-                    ReadBinaryVertices(reader, element, vertexFlags, numOps, positions, normals, colors, uvs);
+                    ReadBinaryVertices(reader, element, vertexFlags, positions, normals, colors, uvs);
                 }
                 else
                 {
@@ -229,7 +225,7 @@ public static class PlyMeshIO
             + (vertexFlags.HasNormals ? 3 : 0)
             + (vertexFlags.HasUvs ? 2 : 0);
 
-        var data = new T[pointCount * featureDim];
+        var data = new double[pointCount * featureDim];
 
         for (int i = 0; i < pointCount; i++)
         {
@@ -267,16 +263,14 @@ public static class PlyMeshIO
             }
         }
 
-        var tensor = new Tensor<T>(data, new[] { pointCount, featureDim });
+        var tensor = CreateTensor<T>(data, new[] { pointCount, featureDim });
         return new PointCloudData<T>(tensor);
     }
 
     private static void SaveMesh<T>(TriangleMeshData<T> mesh, Stream stream, bool binary)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         var hasNormals = mesh.VertexNormals != null;
         var hasUvs = mesh.VertexUVs != null;
-        var hasColors = mesh.VertexColors != null;
         int colorChannels = 0;
         if (mesh.VertexColors != null)
         {
@@ -288,12 +282,12 @@ public static class PlyMeshIO
         if (binary)
         {
             using var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
-            WriteMeshBinary(mesh, writer, numOps, hasNormals, hasUvs, colorChannels);
+            WriteMeshBinary(mesh, writer, hasNormals, hasUvs, colorChannels);
         }
         else
         {
             using var writer = new StreamWriter(stream, Encoding.ASCII, 1024, leaveOpen: true);
-            WriteMeshAscii(mesh, writer, numOps, hasNormals, hasUvs, colorChannels);
+            WriteMeshAscii(mesh, writer, hasNormals, hasUvs, colorChannels);
         }
     }
 
@@ -305,7 +299,6 @@ public static class PlyMeshIO
         bool includeNormals,
         bool includeUvs)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         int featureDim = pointCloud.NumFeatures;
         if (featureDim < 3)
         {
@@ -353,13 +346,27 @@ public static class PlyMeshIO
         if (binary)
         {
             using var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
-            WritePointCloudBinary(pointCloud, writer, numOps, includeNormals, includeUvs, colorChannels, colorOffset, normalOffset, uvOffset);
+            WritePointCloudBinary(pointCloud, writer, includeNormals, includeUvs, colorChannels, colorOffset, normalOffset, uvOffset);
         }
         else
         {
             using var writer = new StreamWriter(stream, Encoding.ASCII, 1024, leaveOpen: true);
-            WritePointCloudAscii(pointCloud, writer, numOps, includeNormals, includeUvs, colorChannels, colorOffset, normalOffset, uvOffset);
+            WritePointCloudAscii(pointCloud, writer, includeNormals, includeUvs, colorChannels, colorOffset, normalOffset, uvOffset);
         }
+    }
+
+    private static Tensor<T> CreateTensor<T>(double[] values, int[] shape)
+    {
+        return values.Length == 0
+            ? new Tensor<T>(shape)
+            : new Tensor<double>(values, shape).Cast<T>();
+    }
+
+    private static ReadOnlySpan<double> ToDoubleSpan<T>(Tensor<T> tensor)
+    {
+        return tensor.Length == 0
+            ? ReadOnlySpan<double>.Empty
+            : tensor.Contiguous().Cast<double>().Data.Span;
     }
 
     private static PlyHeader ReadHeader(Stream stream)
@@ -542,15 +549,14 @@ public static class PlyMeshIO
     {
         return HasProperty(properties, first) && HasProperty(properties, second) && HasProperty(properties, third);
     }
-    private static void ReadAsciiVertices<T>(
+    private static void ReadAsciiVertices(
         StreamReader reader,
         PlyElement element,
         VertexPropertyFlags flags,
-        INumericOperations<T> numOps,
-        List<T> positions,
-        List<T> normals,
-        List<T> colors,
-        List<T> uvs)
+        List<double> positions,
+        List<double> normals,
+        List<double> colors,
+        List<double> uvs)
     {
         for (int i = 0; i < element.Count; i++)
         {
@@ -632,45 +638,44 @@ public static class PlyMeshIO
                 }
             }
 
-            positions.Add(numOps.FromDouble(x));
-            positions.Add(numOps.FromDouble(y));
-            positions.Add(numOps.FromDouble(z));
+            positions.Add(x);
+            positions.Add(y);
+            positions.Add(z);
 
             if (flags.HasNormals)
             {
-                normals.Add(numOps.FromDouble(nx));
-                normals.Add(numOps.FromDouble(ny));
-                normals.Add(numOps.FromDouble(nz));
+                normals.Add(nx);
+                normals.Add(ny);
+                normals.Add(nz);
             }
 
             if (flags.ColorChannels > 0)
             {
-                colors.Add(numOps.FromDouble(r));
-                colors.Add(numOps.FromDouble(g));
-                colors.Add(numOps.FromDouble(b));
+                colors.Add(r);
+                colors.Add(g);
+                colors.Add(b);
                 if (flags.ColorChannels == 4)
                 {
-                    colors.Add(numOps.FromDouble(a));
+                    colors.Add(a);
                 }
             }
 
             if (flags.HasUvs)
             {
-                uvs.Add(numOps.FromDouble(u));
-                uvs.Add(numOps.FromDouble(v));
+                uvs.Add(u);
+                uvs.Add(v);
             }
         }
     }
 
-    private static void ReadBinaryVertices<T>(
+    private static void ReadBinaryVertices(
         BinaryReader reader,
         PlyElement element,
         VertexPropertyFlags flags,
-        INumericOperations<T> numOps,
-        List<T> positions,
-        List<T> normals,
-        List<T> colors,
-        List<T> uvs)
+        List<double> positions,
+        List<double> normals,
+        List<double> colors,
+        List<double> uvs)
     {
         for (int i = 0; i < element.Count; i++)
         {
@@ -747,42 +752,41 @@ public static class PlyMeshIO
                 }
             }
 
-            positions.Add(numOps.FromDouble(x));
-            positions.Add(numOps.FromDouble(y));
-            positions.Add(numOps.FromDouble(z));
+            positions.Add(x);
+            positions.Add(y);
+            positions.Add(z);
 
             if (flags.HasNormals)
             {
-                normals.Add(numOps.FromDouble(nx));
-                normals.Add(numOps.FromDouble(ny));
-                normals.Add(numOps.FromDouble(nz));
+                normals.Add(nx);
+                normals.Add(ny);
+                normals.Add(nz);
             }
 
             if (flags.ColorChannels > 0)
             {
-                colors.Add(numOps.FromDouble(r));
-                colors.Add(numOps.FromDouble(g));
-                colors.Add(numOps.FromDouble(b));
+                colors.Add(r);
+                colors.Add(g);
+                colors.Add(b);
                 if (flags.ColorChannels == 4)
                 {
-                    colors.Add(numOps.FromDouble(a));
+                    colors.Add(a);
                 }
             }
 
             if (flags.HasUvs)
             {
-                uvs.Add(numOps.FromDouble(u));
-                uvs.Add(numOps.FromDouble(v));
+                uvs.Add(u);
+                uvs.Add(v);
             }
         }
     }
 
-    private static void ReadAsciiFaces<T>(
+    private static void ReadAsciiFaces(
         StreamReader reader,
         PlyElement element,
         List<int> indices,
-        List<T> faceNormals,
-        INumericOperations<T> numOps)
+        List<double> faceNormals)
     {
         var propertyNames = element.Properties;
         var indexProperty = FindFaceIndexProperty(propertyNames);
@@ -840,17 +844,16 @@ public static class PlyMeshIO
 
             if (polygon.Count >= 3)
             {
-                TriangulateFace(polygon, indices, faceNormals, hasNormals, numOps, nx, ny, nz);
+                TriangulateFace(polygon, indices, faceNormals, hasNormals, nx, ny, nz);
             }
         }
     }
 
-    private static void ReadBinaryFaces<T>(
+    private static void ReadBinaryFaces(
         BinaryReader reader,
         PlyElement element,
         List<int> indices,
-        List<T> faceNormals,
-        INumericOperations<T> numOps)
+        List<double> faceNormals)
     {
         var propertyNames = element.Properties;
         var indexProperty = FindFaceIndexProperty(propertyNames);
@@ -903,7 +906,7 @@ public static class PlyMeshIO
 
             if (polygon.Count >= 3)
             {
-                TriangulateFace(polygon, indices, faceNormals, hasNormals, numOps, nx, ny, nz);
+                TriangulateFace(polygon, indices, faceNormals, hasNormals, nx, ny, nz);
             }
         }
     }
@@ -1022,20 +1025,15 @@ public static class PlyMeshIO
         };
     }
 
-    private static void TriangulateFace<T>(
+    private static void TriangulateFace(
         List<int> polygon,
         List<int> indices,
-        List<T> faceNormals,
+        List<double> faceNormals,
         bool hasNormals,
-        INumericOperations<T> numOps,
         double nx,
         double ny,
         double nz)
     {
-        // Every fan triangle shares the polygon's normal, so it is converted once.
-        T normalX = numOps.FromDouble(nx);
-        T normalY = numOps.FromDouble(ny);
-        T normalZ = numOps.FromDouble(nz);
         int first = polygon[0];
         for (int i = 1; i < polygon.Count - 1; i++)
         {
@@ -1045,9 +1043,9 @@ public static class PlyMeshIO
 
             if (hasNormals)
             {
-                faceNormals.Add(normalX);
-                faceNormals.Add(normalY);
-                faceNormals.Add(normalZ);
+                faceNormals.Add(nx);
+                faceNormals.Add(ny);
+                faceNormals.Add(nz);
             }
         }
     }
@@ -1151,31 +1149,30 @@ public static class PlyMeshIO
     private static void WriteMeshAscii<T>(
         TriangleMeshData<T> mesh,
         StreamWriter writer,
-        INumericOperations<T> numOps,
         bool includeNormals,
         bool includeUvs,
         int colorChannels)
     {
-        var vertices = mesh.Vertices.Data.Span;
-        var normals = includeNormals && mesh.VertexNormals != null ? mesh.VertexNormals.Data.Span : default;
-        var uvs = includeUvs && mesh.VertexUVs != null ? mesh.VertexUVs.Data.Span : default;
-        var colors = colorChannels > 0 && mesh.VertexColors != null ? mesh.VertexColors.Data.Span : default;
+        var vertices = ToDoubleSpan(mesh.Vertices);
+        var normals = includeNormals && mesh.VertexNormals != null ? ToDoubleSpan(mesh.VertexNormals) : ReadOnlySpan<double>.Empty;
+        var uvs = includeUvs && mesh.VertexUVs != null ? ToDoubleSpan(mesh.VertexUVs) : ReadOnlySpan<double>.Empty;
+        var colors = colorChannels > 0 && mesh.VertexColors != null ? ToDoubleSpan(mesh.VertexColors) : ReadOnlySpan<double>.Empty;
 
         for (int i = 0; i < mesh.NumVertices; i++)
         {
             int offset = i * 3;
             writer.Write(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2}",
-                numOps.ToDouble(vertices[offset]),
-                numOps.ToDouble(vertices[offset + 1]),
-                numOps.ToDouble(vertices[offset + 2])));
+                vertices[offset],
+                vertices[offset + 1],
+                vertices[offset + 2]));
 
             if (includeNormals && normals.Length > 0)
             {
                 int normalOffset = i * 3;
                 writer.Write(string.Format(CultureInfo.InvariantCulture, " {0} {1} {2}",
-                    numOps.ToDouble(normals[normalOffset]),
-                    numOps.ToDouble(normals[normalOffset + 1]),
-                    numOps.ToDouble(normals[normalOffset + 2])));
+                    normals[normalOffset],
+                    normals[normalOffset + 1],
+                    normals[normalOffset + 2]));
             }
 
             if (colorChannels > 0 && colors.Length > 0)
@@ -1184,7 +1181,7 @@ public static class PlyMeshIO
                 for (int c = 0; c < colorChannels; c++)
                 {
                     writer.Write(string.Format(CultureInfo.InvariantCulture, " {0}",
-                        ConvertColorToByte(numOps.ToDouble(colors[colorOffset + c]))));
+                        ConvertColorToByte(colors[colorOffset + c])));
                 }
             }
 
@@ -1192,42 +1189,41 @@ public static class PlyMeshIO
             {
                 int uvOffset = i * 2;
                 writer.Write(string.Format(CultureInfo.InvariantCulture, " {0} {1}",
-                    numOps.ToDouble(uvs[uvOffset]),
-                    numOps.ToDouble(uvs[uvOffset + 1])));
+                    uvs[uvOffset],
+                    uvs[uvOffset + 1]));
             }
 
             writer.WriteLine();
         }
 
-        WriteFacesAscii(mesh, writer, numOps);
+        WriteFacesAscii(mesh, writer);
     }
 
     private static void WriteMeshBinary<T>(
         TriangleMeshData<T> mesh,
         BinaryWriter writer,
-        INumericOperations<T> numOps,
         bool includeNormals,
         bool includeUvs,
         int colorChannels)
     {
-        var vertices = mesh.Vertices.Data.Span;
-        var normals = includeNormals && mesh.VertexNormals != null ? mesh.VertexNormals.Data.Span : default;
-        var uvs = includeUvs && mesh.VertexUVs != null ? mesh.VertexUVs.Data.Span : default;
-        var colors = colorChannels > 0 && mesh.VertexColors != null ? mesh.VertexColors.Data.Span : default;
+        var vertices = ToDoubleSpan(mesh.Vertices);
+        var normals = includeNormals && mesh.VertexNormals != null ? ToDoubleSpan(mesh.VertexNormals) : ReadOnlySpan<double>.Empty;
+        var uvs = includeUvs && mesh.VertexUVs != null ? ToDoubleSpan(mesh.VertexUVs) : ReadOnlySpan<double>.Empty;
+        var colors = colorChannels > 0 && mesh.VertexColors != null ? ToDoubleSpan(mesh.VertexColors) : ReadOnlySpan<double>.Empty;
 
         for (int i = 0; i < mesh.NumVertices; i++)
         {
             int offset = i * 3;
-            writer.Write((float)numOps.ToDouble(vertices[offset]));
-            writer.Write((float)numOps.ToDouble(vertices[offset + 1]));
-            writer.Write((float)numOps.ToDouble(vertices[offset + 2]));
+            writer.Write((float)vertices[offset]);
+            writer.Write((float)vertices[offset + 1]);
+            writer.Write((float)vertices[offset + 2]);
 
             if (includeNormals && normals.Length > 0)
             {
                 int normalOffset = i * 3;
-                writer.Write((float)numOps.ToDouble(normals[normalOffset]));
-                writer.Write((float)numOps.ToDouble(normals[normalOffset + 1]));
-                writer.Write((float)numOps.ToDouble(normals[normalOffset + 2]));
+                writer.Write((float)normals[normalOffset]);
+                writer.Write((float)normals[normalOffset + 1]);
+                writer.Write((float)normals[normalOffset + 2]);
             }
 
             if (colorChannels > 0 && colors.Length > 0)
@@ -1235,25 +1231,25 @@ public static class PlyMeshIO
                 int colorOffset = i * colorChannels;
                 for (int c = 0; c < colorChannels; c++)
                 {
-                    writer.Write(ConvertColorToByte(numOps.ToDouble(colors[colorOffset + c])));
+                    writer.Write(ConvertColorToByte(colors[colorOffset + c]));
                 }
             }
 
             if (includeUvs && uvs.Length > 0)
             {
                 int uvOffset = i * 2;
-                writer.Write((float)numOps.ToDouble(uvs[uvOffset]));
-                writer.Write((float)numOps.ToDouble(uvs[uvOffset + 1]));
+                writer.Write((float)uvs[uvOffset]);
+                writer.Write((float)uvs[uvOffset + 1]);
             }
         }
 
-        WriteFacesBinary(mesh, writer, numOps);
+        WriteFacesBinary(mesh, writer);
     }
 
-    private static void WriteFacesAscii<T>(TriangleMeshData<T> mesh, StreamWriter writer, INumericOperations<T> numOps)
+    private static void WriteFacesAscii<T>(TriangleMeshData<T> mesh, StreamWriter writer)
     {
         var faces = mesh.Faces.Data.Span;
-        var faceNormals = mesh.FaceNormals;
+        var faceNormals = mesh.FaceNormals != null ? ToDoubleSpan(mesh.FaceNormals) : ReadOnlySpan<double>.Empty;
         for (int i = 0; i < mesh.NumFaces; i++)
         {
             int faceOffset = i * 3;
@@ -1262,22 +1258,22 @@ public static class PlyMeshIO
             int i2 = faces[faceOffset + 2];
             writer.Write($"3 {i0} {i1} {i2}");
 
-            if (faceNormals != null)
+            if (faceNormals.Length > 0)
             {
                 int normalOffset = i * 3;
                 writer.Write(string.Format(CultureInfo.InvariantCulture, " {0} {1} {2}",
-                    numOps.ToDouble(faceNormals.Data.Span[normalOffset]),
-                    numOps.ToDouble(faceNormals.Data.Span[normalOffset + 1]),
-                    numOps.ToDouble(faceNormals.Data.Span[normalOffset + 2])));
+                    faceNormals[normalOffset],
+                    faceNormals[normalOffset + 1],
+                    faceNormals[normalOffset + 2]));
             }
             writer.WriteLine();
         }
     }
 
-    private static void WriteFacesBinary<T>(TriangleMeshData<T> mesh, BinaryWriter writer, INumericOperations<T> numOps)
+    private static void WriteFacesBinary<T>(TriangleMeshData<T> mesh, BinaryWriter writer)
     {
         var faces = mesh.Faces.Data.Span;
-        var faceNormals = mesh.FaceNormals;
+        var faceNormals = mesh.FaceNormals != null ? ToDoubleSpan(mesh.FaceNormals) : ReadOnlySpan<double>.Empty;
         for (int i = 0; i < mesh.NumFaces; i++)
         {
             int faceOffset = i * 3;
@@ -1286,12 +1282,12 @@ public static class PlyMeshIO
             writer.Write(faces[faceOffset + 1]);
             writer.Write(faces[faceOffset + 2]);
 
-            if (faceNormals != null)
+            if (faceNormals.Length > 0)
             {
                 int normalOffset = i * 3;
-                writer.Write((float)numOps.ToDouble(faceNormals.Data.Span[normalOffset]));
-                writer.Write((float)numOps.ToDouble(faceNormals.Data.Span[normalOffset + 1]));
-                writer.Write((float)numOps.ToDouble(faceNormals.Data.Span[normalOffset + 2]));
+                writer.Write((float)faceNormals[normalOffset]);
+                writer.Write((float)faceNormals[normalOffset + 1]);
+                writer.Write((float)faceNormals[normalOffset + 2]);
             }
         }
     }
@@ -1299,7 +1295,6 @@ public static class PlyMeshIO
     private static void WritePointCloudAscii<T>(
         PointCloudData<T> pointCloud,
         StreamWriter writer,
-        INumericOperations<T> numOps,
         bool includeNormals,
         bool includeUvs,
         int colorChannels,
@@ -1308,37 +1303,37 @@ public static class PlyMeshIO
         int uvOffset)
     {
         int featureDim = pointCloud.NumFeatures;
-        var data = pointCloud.Points.Data.Span;
+        var data = ToDoubleSpan(pointCloud.Points);
         for (int i = 0; i < pointCloud.NumPoints; i++)
         {
             int offset = i * featureDim;
             writer.Write(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2}",
-                numOps.ToDouble(data[offset]),
-                numOps.ToDouble(data[offset + 1]),
-                numOps.ToDouble(data[offset + 2])));
+                data[offset],
+                data[offset + 1],
+                data[offset + 2]));
 
             if (colorChannels > 0 && colorOffset >= 0)
             {
                 for (int c = 0; c < colorChannels; c++)
                 {
                     writer.Write(string.Format(CultureInfo.InvariantCulture, " {0}",
-                        ConvertColorToByte(numOps.ToDouble(data[offset + colorOffset + c]))));
+                        ConvertColorToByte(data[offset + colorOffset + c])));
                 }
             }
 
             if (includeNormals && normalOffset >= 0)
             {
                 writer.Write(string.Format(CultureInfo.InvariantCulture, " {0} {1} {2}",
-                    numOps.ToDouble(data[offset + normalOffset]),
-                    numOps.ToDouble(data[offset + normalOffset + 1]),
-                    numOps.ToDouble(data[offset + normalOffset + 2])));
+                    data[offset + normalOffset],
+                    data[offset + normalOffset + 1],
+                    data[offset + normalOffset + 2]));
             }
 
             if (includeUvs && uvOffset >= 0)
             {
                 writer.Write(string.Format(CultureInfo.InvariantCulture, " {0} {1}",
-                    numOps.ToDouble(data[offset + uvOffset]),
-                    numOps.ToDouble(data[offset + uvOffset + 1])));
+                    data[offset + uvOffset],
+                    data[offset + uvOffset + 1]));
             }
 
             writer.WriteLine();
@@ -1348,7 +1343,6 @@ public static class PlyMeshIO
     private static void WritePointCloudBinary<T>(
         PointCloudData<T> pointCloud,
         BinaryWriter writer,
-        INumericOperations<T> numOps,
         bool includeNormals,
         bool includeUvs,
         int colorChannels,
@@ -1357,33 +1351,33 @@ public static class PlyMeshIO
         int uvOffset)
     {
         int featureDim = pointCloud.NumFeatures;
-        var data = pointCloud.Points.Data.Span;
+        var data = ToDoubleSpan(pointCloud.Points);
         for (int i = 0; i < pointCloud.NumPoints; i++)
         {
             int offset = i * featureDim;
-            writer.Write((float)numOps.ToDouble(data[offset]));
-            writer.Write((float)numOps.ToDouble(data[offset + 1]));
-            writer.Write((float)numOps.ToDouble(data[offset + 2]));
+            writer.Write((float)data[offset]);
+            writer.Write((float)data[offset + 1]);
+            writer.Write((float)data[offset + 2]);
 
             if (colorChannels > 0 && colorOffset >= 0)
             {
                 for (int c = 0; c < colorChannels; c++)
                 {
-                    writer.Write(ConvertColorToByte(numOps.ToDouble(data[offset + colorOffset + c])));
+                    writer.Write(ConvertColorToByte(data[offset + colorOffset + c]));
                 }
             }
 
             if (includeNormals && normalOffset >= 0)
             {
-                writer.Write((float)numOps.ToDouble(data[offset + normalOffset]));
-                writer.Write((float)numOps.ToDouble(data[offset + normalOffset + 1]));
-                writer.Write((float)numOps.ToDouble(data[offset + normalOffset + 2]));
+                writer.Write((float)data[offset + normalOffset]);
+                writer.Write((float)data[offset + normalOffset + 1]);
+                writer.Write((float)data[offset + normalOffset + 2]);
             }
 
             if (includeUvs && uvOffset >= 0)
             {
-                writer.Write((float)numOps.ToDouble(data[offset + uvOffset]));
-                writer.Write((float)numOps.ToDouble(data[offset + uvOffset + 1]));
+                writer.Write((float)data[offset + uvOffset]);
+                writer.Write((float)data[offset + uvOffset + 1]);
             }
         }
     }

@@ -78,12 +78,17 @@ public static class MeshOperations<T>
         int numFaces = mesh.NumFaces;
         var random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
 
+        ReadOnlySpan<double> vertices = mesh.Vertices.Length == 0
+            ? ReadOnlySpan<double>.Empty
+            : mesh.Vertices.Contiguous().Cast<double>().Data.Span;
+        var faces = mesh.Faces.Contiguous().Data.Span;
+
         var areas = new double[numFaces];
         double totalArea = 0;
 
         for (int f = 0; f < numFaces; f++)
         {
-            areas[f] = ComputeFaceArea(mesh, f);
+            areas[f] = ComputeFaceArea(vertices, faces, f);
             totalArea += areas[f];
         }
 
@@ -95,10 +100,13 @@ public static class MeshOperations<T>
             cdf[f] = cumulative;
         }
 
-        Tensor<T>? faceNormals = includeNormals ? ComputeFaceNormals(mesh) : null;
+        Tensor<T>? faceNormalsTensor = includeNormals ? ComputeFaceNormals(mesh) : null;
+        ReadOnlySpan<double> faceNormals = faceNormalsTensor != null && faceNormalsTensor.Length > 0
+            ? faceNormalsTensor.Contiguous().Cast<double>().Data.Span
+            : ReadOnlySpan<double>.Empty;
 
         int numFeatures = includeNormals ? 6 : 3;
-        var pointData = new T[numSamples * numFeatures];
+        var pointData = new double[numSamples * numFeatures];
 
         for (int i = 0; i < numSamples; i++)
         {
@@ -119,34 +127,37 @@ public static class MeshOperations<T>
             }
             double w = 1 - u - v;
 
-            int v0 = mesh.Faces[faceIdx, 0];
-            int v1 = mesh.Faces[faceIdx, 1];
-            int v2 = mesh.Faces[faceIdx, 2];
+            int faceOffset = faceIdx * 3;
+            int v0Offset = faces[faceOffset] * 3;
+            int v1Offset = faces[faceOffset + 1] * 3;
+            int v2Offset = faces[faceOffset + 2] * 3;
 
-            double px = w * NumOps.ToDouble(mesh.Vertices[v0, 0]) +
-                       u * NumOps.ToDouble(mesh.Vertices[v1, 0]) +
-                       v * NumOps.ToDouble(mesh.Vertices[v2, 0]);
-            double py = w * NumOps.ToDouble(mesh.Vertices[v0, 1]) +
-                       u * NumOps.ToDouble(mesh.Vertices[v1, 1]) +
-                       v * NumOps.ToDouble(mesh.Vertices[v2, 1]);
-            double pz = w * NumOps.ToDouble(mesh.Vertices[v0, 2]) +
-                       u * NumOps.ToDouble(mesh.Vertices[v1, 2]) +
-                       v * NumOps.ToDouble(mesh.Vertices[v2, 2]);
+            double px = w * vertices[v0Offset] +
+                       u * vertices[v1Offset] +
+                       v * vertices[v2Offset];
+            double py = w * vertices[v0Offset + 1] +
+                       u * vertices[v1Offset + 1] +
+                       v * vertices[v2Offset + 1];
+            double pz = w * vertices[v0Offset + 2] +
+                       u * vertices[v1Offset + 2] +
+                       v * vertices[v2Offset + 2];
 
             int baseIdx = i * numFeatures;
-            pointData[baseIdx] = NumOps.FromDouble(px);
-            pointData[baseIdx + 1] = NumOps.FromDouble(py);
-            pointData[baseIdx + 2] = NumOps.FromDouble(pz);
+            pointData[baseIdx] = px;
+            pointData[baseIdx + 1] = py;
+            pointData[baseIdx + 2] = pz;
 
-            if (includeNormals && faceNormals != null)
+            if (includeNormals && faceNormals.Length > 0)
             {
-                pointData[baseIdx + 3] = faceNormals[faceIdx, 0];
-                pointData[baseIdx + 4] = faceNormals[faceIdx, 1];
-                pointData[baseIdx + 5] = faceNormals[faceIdx, 2];
+                pointData[baseIdx + 3] = faceNormals[faceOffset];
+                pointData[baseIdx + 4] = faceNormals[faceOffset + 1];
+                pointData[baseIdx + 5] = faceNormals[faceOffset + 2];
             }
         }
 
-        var tensor = new Tensor<T>(pointData, [numSamples, numFeatures]);
+        var tensor = pointData.Length == 0
+            ? new Tensor<T>([numSamples, numFeatures])
+            : new Tensor<double>(pointData, [numSamples, numFeatures]).Cast<T>();
         return new PointCloudData<T>(tensor);
     }
 
@@ -204,23 +215,24 @@ public static class MeshOperations<T>
             BoundingBoxMax: boundsMax);
     }
 
-    private static double ComputeFaceArea(TriangleMeshData<T> mesh, int faceIdx)
+    private static double ComputeFaceArea(ReadOnlySpan<double> vertices, ReadOnlySpan<int> faces, int faceIdx)
     {
-        int v0 = mesh.Faces[faceIdx, 0];
-        int v1 = mesh.Faces[faceIdx, 1];
-        int v2 = mesh.Faces[faceIdx, 2];
+        int faceOffset = faceIdx * 3;
+        int v0Offset = faces[faceOffset] * 3;
+        int v1Offset = faces[faceOffset + 1] * 3;
+        int v2Offset = faces[faceOffset + 2] * 3;
 
-        double x0 = NumOps.ToDouble(mesh.Vertices[v0, 0]);
-        double y0 = NumOps.ToDouble(mesh.Vertices[v0, 1]);
-        double z0 = NumOps.ToDouble(mesh.Vertices[v0, 2]);
+        double x0 = vertices[v0Offset];
+        double y0 = vertices[v0Offset + 1];
+        double z0 = vertices[v0Offset + 2];
 
-        double x1 = NumOps.ToDouble(mesh.Vertices[v1, 0]);
-        double y1 = NumOps.ToDouble(mesh.Vertices[v1, 1]);
-        double z1 = NumOps.ToDouble(mesh.Vertices[v1, 2]);
+        double x1 = vertices[v1Offset];
+        double y1 = vertices[v1Offset + 1];
+        double z1 = vertices[v1Offset + 2];
 
-        double x2 = NumOps.ToDouble(mesh.Vertices[v2, 0]);
-        double y2 = NumOps.ToDouble(mesh.Vertices[v2, 1]);
-        double z2 = NumOps.ToDouble(mesh.Vertices[v2, 2]);
+        double x2 = vertices[v2Offset];
+        double y2 = vertices[v2Offset + 1];
+        double z2 = vertices[v2Offset + 2];
 
         double e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
         double e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
