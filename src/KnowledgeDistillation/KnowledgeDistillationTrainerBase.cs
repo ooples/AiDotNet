@@ -208,8 +208,8 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
 
         for (int r = 0; r < batchSize; r++)
         {
-            studentOutputsList[r].AsSpan().CopyTo(studentBatchSpan.Slice(r * outputDim, outputDim));
-            teacherOutputsList[r].AsSpan().CopyTo(teacherBatchSpan.Slice(r * outputDim, outputDim));
+            CopyRowChecked(studentOutputsList[r].AsSpan(), studentBatchSpan.Slice(r * outputDim, outputDim));
+            CopyRowChecked(teacherOutputsList[r].AsSpan(), teacherBatchSpan.Slice(r * outputDim, outputDim));
         }
 
         // Convert labels to matrix if provided - use ConversionsHelper for generic TOutput support
@@ -227,7 +227,7 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                         $"Label at index {r} is null");
                 }
                 var labelVec = ConversionsHelper.ConvertToVector<T, TOutput>(labelSpan[r]);
-                labelVec.AsSpan().CopyTo(labelsBatchSpan.Slice(r * outputDim, outputDim));
+                CopyRowChecked(labelVec.AsSpan(), labelsBatchSpan.Slice(r * outputDim, outputDim));
             }
         }
 
@@ -386,8 +386,8 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
 
                     for (int r = 0; r < valSize; r++)
                     {
-                        valStudentOutputs[r].AsSpan().CopyTo(valStudentSpan.Slice(r * valOutputDim, valOutputDim));
-                        valTeacherOutputs[r].AsSpan().CopyTo(valTeacherSpan.Slice(r * valOutputDim, valOutputDim));
+                        CopyRowChecked(valStudentOutputs[r].AsSpan(), valStudentSpan.Slice(r * valOutputDim, valOutputDim));
+                        CopyRowChecked(valTeacherOutputs[r].AsSpan(), valTeacherSpan.Slice(r * valOutputDim, valOutputDim));
                     }
 
                     // Convert labels to matrix using ConversionsHelper
@@ -405,7 +405,7 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                                     $"Validation label at index {r} is null");
                             }
                             var labelVec = ConversionsHelper.ConvertToVector<T, TOutput>(valLabelSpan[r]);
-                            labelVec.AsSpan().CopyTo(valLabelsMatrixSpan.Slice(r * valOutputDim, valOutputDim));
+                            CopyRowChecked(labelVec.AsSpan(), valLabelsMatrixSpan.Slice(r * valOutputDim, valOutputDim));
                         }
                     }
 
@@ -927,5 +927,15 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         }
 
         return Engine.TensorMean(Tensor<T>.FromVector(new Vector<T>(layerLosses)));
+    }
+
+    private static void CopyRowChecked(ReadOnlySpan<T> source, Span<T> destination)
+    {
+        if (source.Length != destination.Length)
+        {
+            throw new ArgumentException(
+                $"Output row has {source.Length} elements; expected {destination.Length}.");
+        }
+        source.CopyTo(destination);
     }
 }

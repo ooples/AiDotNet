@@ -786,67 +786,165 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
         double initWeight = 1.0 / m;
         weights.AsSpan().Fill(initWeight);
 
-        double[] gramFlat;
-        double[] xty;
-        if (n == 0)
+        // Bound the Gram matrix allocation to <= 8 MB (1024 x 1024 doubles).
+        // For wider meta-feature matrices (e.g., IncludeOriginalFeatures with thousands of columns),
+        // fall back to a residual-based coordinate descent path using O(n + m) scratch memory.
+        const int MaxGramColumns = 1024;
+        if (m <= MaxGramColumns)
         {
-            gramFlat = new double[m * m];
-            xty = new double[m];
-        }
-        else
-        {
-            var xt = X.Transpose();
-            var gram = Engine.MatrixMultiply(xt, X);
-            var xtyVec = Engine.MatrixVectorMultiply(xt, y);
-            gramFlat = Array.ConvertAll(RegressionEngineOps.FlattenRowMajor(gram).ToArray(), NumOps.ToDouble);
-            xty = Array.ConvertAll(xtyVec.ToArray(), NumOps.ToDouble);
-        }
-
-        // Coordinate descent using precomputed Gram matrix G = X^T X and X^T y
-        for (int iter = 0; iter < _options.MetaLearnerMaxIterations; iter++)
-        {
-            double maxChange = 0.0;
-
-            for (int j = 0; j < m; j++)
+            ReadOnlySpan<double> gramFlat;
+            ReadOnlySpan<double> xty;
+            Tensor<double>? gramTensor = null;
+            Tensor<double>? xtyTensor = null;
+            if (n == 0)
             {
-                int rowOffset = j * m;
-                double dotOther = 0.0;
-                for (int k = 0; k < m; k++)
+                gramFlat = new double[m * m];
+                xty = new double[m];
+            }
+            else
+            {
+                var xt = X.Transpose();
+                var gram = Engine.MatrixMultiply(xt, X);
+                var xtyVec = Engine.MatrixVectorMultiply(xt, y);
+                gramTensor = Tensor<T>.FromMatrix(gram).Cast<double>();
+                xtyTensor = Tensor<T>.FromVector(xtyVec).Cast<double>();
+                gramFlat = gramTensor.AsSpan();
+                xty = xtyTensor.AsSpan();
+            }
+
+            // Coordinate descent using precomputed Gram matrix G = X^T X and X^T y
+            for (int iter = 0; iter < _options.MetaLearnerMaxIterations; iter++)
+            {
+                double maxChange = 0.0;
+
+                for (int j = 0; j < m; j++)
                 {
-                    if (k != j)
+                    int rowOffset = j * m;
+                    double dotOther = 0.0;
+                    for (int k = 0; k < m; k++)
                     {
-                        dotOther += gramFlat[rowOffset + k] * weights[k];
+                        if (k != j)
+                        {
+                            dotOther += gramFlat[rowOffset + k] * weights[k];
+                        }
+                    }
+
+                    double rho = xty[j] - dotOther;
+                    double sumXjSq = gramFlat[rowOffset + j];
+
+                    double newWeight;
+                    if (sumXjSq == 0.0)
+                    {
+                        newWeight = 0.0;
+                    }
+                    else if (rho < negLambdaN)
+                    {
+                        newWeight = (rho + lambdaN) / sumXjSq;
+                    }
+                    else if (rho > lambdaN)
+                    {
+                        newWeight = (rho - lambdaN) / sumXjSq;
+                    }
+                    else
+                    {
+                        newWeight = 0.0;
+                    }
+
+                    double change = Math.Abs(newWeight - weights[j]);
+                    if (change > maxChange)
+                    {
+                        maxChange = change;
+                    }
+                    weights[j] = newWeight;
+                }
+
+                if (maxChange < tolerance)
+                {
+                    break;
+                }
+            }
+        }
+        else if (n > 0)
+        {
+            // Residual-based coordinate descent: maintains r = y - Xw in O(n * m) input-proportional memory
+            // rather than constructing an O(m^2) Gram matrix.
+            var xDoubleTensor = Tensor<T>.FromMatrix(X).Cast<double>();
+            var yDoubleTensor = Tensor<T>.FromVector(y).Cast<double>();
+            var xSpan = xDoubleTensor.AsSpan();
+            var ySpan = yDoubleTensor.AsSpan();
+            var residual = new double[n];
+            var colNormSq = new double[m];
+
+            for (int i = 0; i < n; i++)
+            {
+                double pred = 0.0;
+                int rowOffset = i * m;
+                for (int j = 0; j < m; j++)
+                {
+                    double xij = xSpan[rowOffset + j];
+                    pred += xij * weights[j];
+                    colNormSq[j] += xij * xij;
+                }
+                residual[i] = ySpan[i] - pred;
+            }
+
+            for (int iter = 0; iter < _options.MetaLearnerMaxIterations; iter++)
+            {
+                double maxChange = 0.0;
+
+                for (int j = 0; j < m; j++)
+                {
+                    double sumXjSq = colNormSq[j];
+                    double oldWeight = weights[j];
+                    double newWeight;
+                    if (sumXjSq == 0.0)
+                    {
+                        newWeight = 0.0;
+                    }
+                    else
+                    {
+                        double dotResidual = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            dotResidual += xSpan[i * m + j] * residual[i];
+                        }
+
+                        double rho = dotResidual + sumXjSq * oldWeight;
+                        if (rho < negLambdaN)
+                        {
+                            newWeight = (rho + lambdaN) / sumXjSq;
+                        }
+                        else if (rho > lambdaN)
+                        {
+                            newWeight = (rho - lambdaN) / sumXjSq;
+                        }
+                        else
+                        {
+                            newWeight = 0.0;
+                        }
+                    }
+
+                    double delta = newWeight - oldWeight;
+                    if (delta != 0.0)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            residual[i] -= delta * xSpan[i * m + j];
+                        }
+                        weights[j] = newWeight;
+                    }
+
+                    double change = Math.Abs(delta);
+                    if (change > maxChange)
+                    {
+                        maxChange = change;
                     }
                 }
 
-                double rho = xty[j] - dotOther;
-                double sumXjSq = gramFlat[rowOffset + j];
-
-                double newWeight;
-                if (rho < negLambdaN)
+                if (maxChange < tolerance)
                 {
-                    newWeight = (rho + lambdaN) / sumXjSq;
+                    break;
                 }
-                else if (rho > lambdaN)
-                {
-                    newWeight = (rho - lambdaN) / sumXjSq;
-                }
-                else
-                {
-                    newWeight = 0.0;
-                }
-
-                double change = Math.Abs(newWeight - weights[j]);
-                if (change > maxChange)
-                {
-                    maxChange = change;
-                }
-                weights[j] = newWeight;
-            }
-
-            if (maxChange < tolerance)
-            {
-                break;
             }
         }
 

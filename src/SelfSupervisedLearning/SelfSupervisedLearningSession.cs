@@ -441,8 +441,10 @@ public class SelfSupervisedLearningSession<T>
         var numTrain = _cachedTrainingFeatures.Shape[0];
         var dim = validationFeatures.Shape[1];
 
-        var valDouble = Engine.TensorSlice(validationFeatures, new[] { 0, 0 }, new[] { numVal, dim }).Cast<double>();
-        var trainDouble = Engine.TensorSlice(_cachedTrainingFeatures, new[] { 0, 0 }, new[] { numTrain, dim }).Cast<double>();
+        // Cap per-chunk workspace to ~2 MiB of doubles (256K elements) so validation over large
+        // cached feature banks stays memory-bounded instead of materializing full [numTrain, dim] buffers.
+        const int MaxChunkElements = 256 * 1024;
+        int chunkRows = Math.Max(1, Math.Min(numTrain, MaxChunkElements / Math.Max(1, dim)));
 
         int correctCount = 0;
         var distances = new (double distance, int label)[numTrain];
@@ -450,14 +452,21 @@ public class SelfSupervisedLearningSession<T>
 
         for (int v = 0; v < numVal; v++)
         {
-            // Compute squared Euclidean distances to all training samples
-            var vRow = Engine.TensorSlice(valDouble, new[] { v, 0 }, new[] { 1, dim });
-            var diff = Engine.TensorSubtract(vRow, trainDouble);
-            var distRow = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false).ToArray();
+            var vRow = Engine.TensorSlice(validationFeatures, new[] { v, 0 }, new[] { 1, dim }).Cast<double>();
 
-            for (int t = 0; t < numTrain; t++)
+            // Compute squared Euclidean distances to training samples in bounded row chunks
+            for (int start = 0; start < numTrain; start += chunkRows)
             {
-                distances[t] = (distRow[t], _cachedTrainingLabels[t]);
+                int count = Math.Min(chunkRows, numTrain - start);
+                var trainChunk = Engine.TensorSlice(_cachedTrainingFeatures, new[] { start, 0 }, new[] { count, dim }).Cast<double>();
+                var diff = Engine.TensorSubtract(vRow, trainChunk);
+                var distChunk = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false).AsSpan();
+
+                for (int t = 0; t < count; t++)
+                {
+                    int trainIdx = start + t;
+                    distances[trainIdx] = (distChunk[t], _cachedTrainingLabels[trainIdx]);
+                }
             }
 
             // Find k nearest neighbors

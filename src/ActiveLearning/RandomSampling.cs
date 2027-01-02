@@ -119,24 +119,29 @@ public class RandomSampling<T> : IActiveLearningStrategy<T>
         // Random sampling assigns pseudo-random scores derived from the pool data itself.
         // This ensures consistency: the same pool always produces the same scores,
         // so SelectSamples(k=1) result appears in SelectSamples(k=5) result.
-        // The randomness comes from hashing each sample's data values.
-        var poolDoubles = unlabeledPool.Cast<double>().AsSpan();
+        // The randomness comes from hashing up to 8 features per sample.
         var rawScores = new double[numSamples];
         int featureDim = unlabeledPool.Length / numSamples;
         int featuresToHash = Math.Min(featureDim, 8);
+        var hashedDoubles = featuresToHash > 0
+            ? AiDotNetEngine.Current.TensorSlice(
+                unlabeledPool.Reshape(new[] { numSamples, featureDim }),
+                new[] { 0, 0 },
+                new[] { numSamples, featuresToHash }).Cast<double>().AsSpan()
+            : ReadOnlySpan<double>.Empty;
         for (int i = 0; i < numSamples; i++)
         {
             // Hash the sample's features, salted by this instance's seed, to produce a deterministic
             // pseudo-random score. The salt is what makes two seeds rank the pool differently.
             uint hash = unchecked((uint)(i * 2654435761L) ^ _salt); // Knuth multiplicative hash seed
             hash = unchecked((uint)(hash * 2654435761L));
-            int rowOffset = i * featureDim;
+            int rowOffset = i * featuresToHash;
             for (int f = 0; f < featuresToHash; f++)
             {
                 int flatIdx = rowOffset + f;
-                if (flatIdx < poolDoubles.Length)
+                if (flatIdx < hashedDoubles.Length)
                 {
-                    long bits = BitConverter.DoubleToInt64Bits(poolDoubles[flatIdx]);
+                    long bits = BitConverter.DoubleToInt64Bits(hashedDoubles[flatIdx]);
                     hash ^= (uint)(bits >> 32) ^ (uint)bits;
                     hash = (uint)(hash * 2654435761L);
                 }

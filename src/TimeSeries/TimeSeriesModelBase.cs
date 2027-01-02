@@ -2151,6 +2151,13 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             {
                 // Deserialize evaluation metrics
                 int metricsCount = reader.ReadInt32();
+                const int minimumMetricBytes = 1 + sizeof(double);
+                long remainingMetricBytes = reader.BaseStream.Length - reader.BaseStream.Position;
+                if (metricsCount < 0 || metricsCount > remainingMetricBytes / minimumMetricBytes)
+                {
+                    throw new InvalidDataException(
+                        $"Time-series checkpoint declares invalid metric count {metricsCount}.");
+                }
                 LastEvaluationMetrics.Clear();
                 var metricKeys = new string[metricsCount];
                 var metricRaw = new double[metricsCount];
