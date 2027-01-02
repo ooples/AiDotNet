@@ -541,15 +541,15 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         double stop = Convert.ToDouble(tolerance);
         double step = _options.InitialStepSize > 0 ? _options.InitialStepSize : 1.0;
 
-        var current = new double[n];
-        for (int i = 0; i < n; i++) current[i] = Convert.ToDouble(initialParameters[i]);
+        var current = new Vector<double>(ConversionsHelper.ToDoubles<T>(initialParameters.AsSpan()));
 
         // The coordinate directions to begin with; Powell's rule replaces them as it learns.
-        var directions = new double[n][];
+        var directions = new Vector<double>[n];
         for (int i = 0; i < n; i++)
         {
-            directions[i] = new double[n];
-            directions[i][i] = 1.0;
+            var dir = new double[n];
+            dir[i] = 1.0;
+            directions[i] = new Vector<double>(dir);
         }
 
         double currentValue = Convert.ToDouble(search.BestValue);
@@ -557,7 +557,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         for (int sweep = 0; sweep < maxIterations; sweep++)
         {
             double startValue = currentValue;
-            var startPoint = (double[])current.Clone();
+            var startPoint = current.Clone();
 
             int bestIndex = 0;
             double bestImprovement = 0.0;
@@ -565,7 +565,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
             for (int index = 0; index < n; index++)
             {
                 double before = currentValue;
-                currentValue = PowellLineMinimize(search, current, directions[index], step, n);
+                currentValue = PowellLineMinimize(search, current, directions[index], step);
 
                 double improvement = before - currentValue;
                 if (improvement > bestImprovement)
@@ -582,19 +582,11 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
             }
 
             // The displacement of the whole sweep is the candidate new direction.
-            var overall = new double[n];
-            double length = 0.0;
-
-            for (int i = 0; i < n; i++)
-            {
-                overall[i] = current[i] - startPoint[i];
-                length += overall[i] * overall[i];
-            }
-
-            length = Math.Sqrt(length);
+            var overall = (Vector<double>)Engine.Subtract(current, startPoint);
+            double length = Math.Sqrt(Engine.DotProduct(overall, overall));
             if (length <= 1e-14) break;
 
-            for (int i = 0; i < n; i++) overall[i] /= length;
+            overall = (Vector<double>)Engine.Multiply(overall, 1.0 / length);
 
             // Brent's test (Numerical Recipes, section 10.5). Powell's original rule replaces a
             // direction every sweep, and the set duly becomes linearly dependent - after which the
@@ -602,11 +594,10 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
             // Rosenbrock, that stalls at f = 3.98. The test below only accepts the new direction
             // when the sweep's progress genuinely came from a NEW direction rather than mostly
             // from one of the existing ones.
+            var extrapolatedDouble = (Vector<double>)Engine.Subtract(
+                (Vector<double>)Engine.Multiply(current, 2.0), startPoint);
             var extrapolated = new Vector<T>(n);
-            for (int i = 0; i < n; i++)
-            {
-                extrapolated[i] = NumOps.FromDouble(2.0 * current[i] - startPoint[i]);
-            }
+            ConversionsHelper.FromDoubles<T>(extrapolatedDouble.AsSpan(), extrapolated.AsWritableSpan());
 
             double extrapolatedValue = Convert.ToDouble(search.Evaluate(extrapolated));
 
@@ -621,7 +612,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
                     directions[bestIndex] = directions[n - 1];
                     directions[n - 1] = overall;
 
-                    currentValue = PowellLineMinimize(search, current, overall, step, n);
+                    currentValue = PowellLineMinimize(search, current, overall, step);
                 }
             }
         }
@@ -634,16 +625,13 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     /// point in place and returning the value it reached.
     /// </summary>
     private double PowellLineMinimize(
-        DerivativeFreeSearch search, double[] current, double[] direction, double step, int n)
+        DerivativeFreeSearch search, Vector<double> current, Vector<double> direction, double step)
     {
         double At(double distance)
         {
-            var point = new Vector<T>(n);
-            for (int i = 0; i < n; i++)
-            {
-                point[i] = NumOps.FromDouble(current[i] + distance * direction[i]);
-            }
-
+            var probe = (Vector<double>)Engine.Add(current, (Vector<double>)Engine.Multiply(direction, distance));
+            var point = new Vector<T>(probe.Length);
+            ConversionsHelper.FromDoubles<T>(probe.AsSpan(), point.AsWritableSpan());
             return Convert.ToDouble(search.Evaluate(point));
         }
 
@@ -672,7 +660,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         if (bothUphill)
         {
             double bracket = Math.Abs(step);
-            return GoldenSection(At, current, direction, -bracket, bracket, here, n);
+            return GoldenSection(At, current, direction, -bracket, bracket, here);
         }
 
         for (int expansion = 0; expansion < 40 && farValue < nearValue; expansion++)
@@ -689,20 +677,19 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         double left = Math.Min(Math.Min(0.0, near), far);
         double right = Math.Max(Math.Max(0.0, near), far);
 
-        return GoldenSection(At, current, direction, left, right, here, n);
+        return GoldenSection(At, current, direction, left, right, here);
     }
 
     /// <summary>
     /// Golden-section search on a bracketed interval, moving the point only if it improves.
     /// </summary>
-    private static double GoldenSection(
+    private double GoldenSection(
         Func<double, double> at,
-        double[] current,
-        double[] direction,
+        Vector<double> current,
+        Vector<double> direction,
         double left,
         double right,
-        double here,
-        int n)
+        double here)
     {
         const double goldenRatio = 0.6180339887498949;
 
@@ -738,7 +725,8 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         // bad bracket can otherwise walk the point uphill.
         if (chosenValue >= here) return here;
 
-        for (int i = 0; i < n; i++) current[i] += chosen * direction[i];
+        var updated = (Vector<double>)Engine.Add(current, (Vector<double>)Engine.Multiply(direction, chosen));
+        updated.AsSpan().CopyTo(current.AsWritableSpan());
         return chosenValue;
     }
 

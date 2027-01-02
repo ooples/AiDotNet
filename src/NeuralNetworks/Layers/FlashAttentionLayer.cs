@@ -306,11 +306,10 @@ public partial class FlashAttentionLayer<T> : LayerBase<T>, IShapeContract
 
     private void InitializeWeightTensor(Tensor<T> weights, T scale)
     {
-        var span = weights.Data.Span;
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-        }
+        double scaleD = NumOps.ToDouble(scale);
+        var random = Random;
+        ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => (random.NextDouble() - 0.5) * scaleD);
+        weights.MarkModified();
     }
 
     /// <summary>

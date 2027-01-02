@@ -640,9 +640,15 @@ public partial class MagnetoDecoderLayer<T> : LayerBase<T>, IShapeContract
     {
         if (input.Rank != 1)
             throw new ArgumentException($"MagnetoDecoderLayer expects token ids of shape [S]; got rank {input.Rank}.", nameof(input));
-        var ids = new int[input.Shape[0]];
+        double[] rawIds;
+        using (new NoGradScope<T>())
+        {
+            var contiguous = input.IsContiguous ? input : input.Contiguous();
+            rawIds = ConversionsHelper.ToDoubles<T>(contiguous.AsSpan());
+        }
+        var ids = new int[rawIds.Length];
         for (int i = 0; i < ids.Length; i++)
-            ids[i] = Math.Min(Math.Max((int)Math.Round(NumOps.ToDouble(input[i])), 0), _vocabSize - 1);
+            ids[i] = Math.Min(Math.Max((int)Math.Round(rawIds[i]), 0), _vocabSize - 1);
         return Forward(ids, null, 0);
     }
 

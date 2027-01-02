@@ -87,11 +87,33 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             return;
         }
 
+        if (p == 0)
+        {
+            _giniReductions = Array.Empty<double>();
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
+        _giniReductions = new double[p];
+        if (n == 0)
+        {
+            int emptySelect = Math.Min(_nFeaturesToSelect, p);
+            _selectedIndices = Enumerable.Range(0, emptySelect).ToArray();
+            IsFitted = true;
+            return;
+        }
+
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        double[] yFlat = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+
         // Compute overall Gini impurity
+        var labels = new int[n];
         var classCounts = new Dictionary<int, int>();
         for (int i = 0; i < n; i++)
         {
-            int label = (int)Math.Round(NumOps.ToDouble(target[i]));
+            int label = (int)Math.Round(yFlat[i]);
+            labels[i] = label;
             if (!classCounts.ContainsKey(label))
                 classCounts[label] = 0;
             classCounts[label]++;
@@ -107,34 +129,62 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         int nClasses = classCounts.Count;
         var classes = classCounts.Keys.OrderBy(x => x).ToArray();
         var classIndex = classes.Select((c, i) => (c, i)).ToDictionary(x => x.c, x => x.i);
+        var rowClassIdx = new int[n];
+        for (int i = 0; i < n; i++)
+            rowClassIdx[i] = classIndex[labels[i]];
 
-        _giniReductions = new double[p];
+        var binCounts = new int[_nBins];
+        var binClassCounts = new int[_nBins, nClasses];
 
         for (int j = 0; j < p; j++)
         {
             // Bin the feature
-            double minVal = double.MaxValue, maxVal = double.MinValue;
+            double minVal = double.PositiveInfinity, maxVal = double.NegativeInfinity;
+            bool hasValid = false;
             for (int i = 0; i < n; i++)
             {
-                double val = NumOps.ToDouble(data[i, j]);
-                minVal = Math.Min(minVal, val);
-                maxVal = Math.Max(maxVal, val);
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                hasValid = true;
+                if (val < minVal) minVal = val;
+                if (val > maxVal) maxVal = val;
+            }
+
+            if (!hasValid)
+            {
+                _giniReductions[j] = 0.0;
+                continue;
             }
 
             double range = maxVal - minVal;
-            if (range < 1e-10) range = 1;
+            if (double.IsNaN(range) || double.IsInfinity(range))
+            {
+                _giniReductions[j] = 0.0;
+                continue;
+            }
+            if (range < 1e-10) range = 1.0;
 
-            var binCounts = new int[_nBins];
-            var binClassCounts = new int[_nBins, nClasses];
+            Array.Clear(binCounts, 0, _nBins);
+            Array.Clear(binClassCounts, 0, binClassCounts.Length);
+            int validCount = 0;
 
             for (int i = 0; i < n; i++)
             {
-                double val = NumOps.ToDouble(data[i, j]);
-                int bin = Math.Min((int)(((val - minVal) / range) * _nBins), _nBins - 1);
-                int classIdx = classIndex[(int)Math.Round(NumOps.ToDouble(target[i]))];
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                int bin = (int)(((val - minVal) / range) * _nBins);
+                if (bin < 0) bin = 0;
+                else if (bin >= _nBins) bin = _nBins - 1;
 
                 binCounts[bin]++;
-                binClassCounts[bin, classIdx]++;
+                binClassCounts[bin, rowClassIdx[i]]++;
+                validCount++;
+            }
+
+            if (validCount == 0)
+            {
+                _giniReductions[j] = 0.0;
+                continue;
             }
 
             // Weighted Gini impurity after split
@@ -150,7 +200,7 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
                     binGini -= prob * prob;
                 }
 
-                weightedGini += ((double)binCounts[b] / n) * binGini;
+                weightedGini += ((double)binCounts[b] / validCount) * binGini;
             }
 
             // Gini reduction (higher is better)
@@ -183,6 +233,14 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
         if (_selectedIndices is null)
             throw new InvalidOperationException("GiniIndex has not been fitted.");
 
+        for (int j = 0; j < _selectedIndices.Length; j++)
+        {
+            if ((uint)_selectedIndices[j] >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(
+                    nameof(data),
+                    $"Selected column index {_selectedIndices[j]} is out of range for input with {data.Columns} columns.");
+        }
+
         if (data.Rows > 0 && _selectedIndices.Length > 0 &&
             Engine.GetType() == typeof(CpuEngine) &&
             !GraphMode.IsActive &&
@@ -192,15 +250,7 @@ public class GiniIndex<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             return SelectColumnsFastCpu(data, _selectedIndices);
         }
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
-
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(result);
+        return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
 
     private void FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)

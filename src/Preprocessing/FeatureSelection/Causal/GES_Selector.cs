@@ -86,13 +86,23 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
             return;
         }
 
+        if (n == 0 || p == 0)
+        {
+            _causalScores = new double[p];
+            int emptySelect = Math.Min(_nFeaturesToSelect, p);
+            _selectedIndices = Enumerable.Range(0, emptySelect).ToArray();
+            IsFitted = true;
+            return;
+        }
+
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        double[] y = ConversionsHelper.ToDoubles<T>(target.AsSpan());
         var X = new double[n, p];
-        var y = new double[n];
         for (int i = 0; i < n; i++)
         {
-            y[i] = NumOps.ToDouble(target[i]);
+            int rowOff = i * p;
             for (int j = 0; j < p; j++)
-                X[i, j] = NumOps.ToDouble(data[i, j]);
+                X[i, j] = xFlat[rowOff + j];
         }
 
         // Initialize empty graph (adjacency matrix for edges to target)

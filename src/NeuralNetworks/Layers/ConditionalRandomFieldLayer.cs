@@ -377,9 +377,8 @@ public partial class ConditionalRandomFieldLayer<T> : LayerBase<T>, IShapeContra
     /// <summary>Writes (random − 0.5)·scale into every element of an owned tensor, in place.</summary>
     private void FillCenteredUniform(Tensor<T> tensor, double scale, Random random)
     {
-        var span = tensor.Data.Span;
-        for (int i = 0; i < span.Length; i++)
-            span[i] = NumOps.FromDouble((random.NextDouble() - 0.5) * scale);
+        ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () => (random.NextDouble() - 0.5) * scale);
+        tensor.MarkModified();
     }
 
     /// <summary>

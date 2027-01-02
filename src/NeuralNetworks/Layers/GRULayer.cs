@@ -863,14 +863,9 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         // The rng is supplied by the caller (seeded from the layer's
         // RandomSeed when available) so weight init is deterministic.
         var t = AllocateLazyWeight([rows, cols]);
-        T half = NumOps.FromDouble(0.5);
-        for (int i = 0; i < t.Length; i++)
-        {
-            T r = NumOps.FromDouble(rng.NextDouble());
-            T shifted = NumOps.Subtract(r, half);
-            T scaled = NumOps.Multiply(shifted, scale);
-            t.SetFlat(i, scaled);
-        }
+        double scaleD = NumOps.ToDouble(scale);
+        ConversionsHelper.FillFromSamples(t.AsWritableSpan(), () => (rng.NextDouble() - 0.5) * scaleD);
+        t.MarkModified();
         return t;
     }
 

@@ -84,52 +84,76 @@ public class EntropyBasedSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         _entropyScores = new double[p];
-        double maxPossibleEntropy = Math.Log(_nBins);
-
-        for (int j = 0; j < p; j++)
+        if (p == 0)
         {
-            // Get feature values
-            var values = new double[n];
-            double minVal = double.MaxValue;
-            double maxVal = double.MinValue;
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
 
-            for (int i = 0; i < n; i++)
-            {
-                values[i] = NumOps.ToDouble(data[i, j]);
-                minVal = Math.Min(minVal, values[i]);
-                maxVal = Math.Max(maxVal, values[i]);
-            }
-
-            // Discretize into bins
+        double maxPossibleEntropy = Math.Log(_nBins);
+        if (n > 0)
+        {
+            double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
             var binCounts = new int[_nBins];
-            double range = maxVal - minVal;
+            int lastBin = _nBins - 1;
 
-            if (range < 1e-10)
+            for (int j = 0; j < p; j++)
             {
-                // Constant feature
-                _entropyScores[j] = 0;
-                continue;
-            }
+                double minVal = double.PositiveInfinity;
+                double maxVal = double.NegativeInfinity;
+                bool hasValid = false;
 
-            for (int i = 0; i < n; i++)
-            {
-                int bin = (int)((values[i] - minVal) / range * (_nBins - 1));
-                bin = Math.Min(bin, _nBins - 1);
-                binCounts[bin]++;
-            }
-
-            // Compute entropy
-            double entropy = 0;
-            for (int b = 0; b < _nBins; b++)
-            {
-                if (binCounts[b] > 0)
+                for (int i = 0; i < n; i++)
                 {
-                    double prob = (double)binCounts[b] / n;
-                    entropy -= prob * Math.Log(prob);
+                    double val = xFlat[i * p + j];
+                    if (double.IsNaN(val)) continue;
+                    hasValid = true;
+                    if (val < minVal) minVal = val;
+                    if (val > maxVal) maxVal = val;
                 }
-            }
 
-            _entropyScores[j] = entropy;
+                // Discretize into bins
+                double range = maxVal - minVal;
+                if (!hasValid || range < 1e-10 || double.IsNaN(range) || double.IsInfinity(range))
+                {
+                    // Constant feature
+                    _entropyScores[j] = 0;
+                    continue;
+                }
+
+                Array.Clear(binCounts, 0, _nBins);
+                int validCount = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    double val = xFlat[i * p + j];
+                    if (double.IsNaN(val)) continue;
+                    int bin = (int)((val - minVal) / range * lastBin);
+                    if (bin < 0) bin = 0;
+                    else if (bin > lastBin) bin = lastBin;
+                    binCounts[bin]++;
+                    validCount++;
+                }
+
+                if (validCount == 0)
+                {
+                    _entropyScores[j] = 0;
+                    continue;
+                }
+
+                // Compute entropy
+                double entropy = 0;
+                for (int b = 0; b < _nBins; b++)
+                {
+                    if (binCounts[b] > 0)
+                    {
+                        double prob = (double)binCounts[b] / validCount;
+                        entropy -= prob * Math.Log(prob);
+                    }
+                }
+
+                _entropyScores[j] = entropy;
+            }
         }
 
         // Filter by minimum entropy ratio
@@ -153,6 +177,14 @@ public class EntropyBasedSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (_selectedIndices is null)
             throw new InvalidOperationException("EntropyBasedSelection has not been fitted.");
 
+        for (int j = 0; j < _selectedIndices.Length; j++)
+        {
+            if ((uint)_selectedIndices[j] >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(
+                    nameof(data),
+                    $"Selected column index {_selectedIndices[j]} is out of range for input with {data.Columns} columns.");
+        }
+
         if (data.Rows > 0 && _selectedIndices.Length > 0 &&
             Engine.GetType() == typeof(CpuEngine) &&
             !GraphMode.IsActive &&
@@ -162,15 +194,7 @@ public class EntropyBasedSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return SelectColumnsFastCpu(data, _selectedIndices);
         }
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
-
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(result);
+        return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
 
     private void FitFastCpu(Matrix<T> data, int n, int p)

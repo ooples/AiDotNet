@@ -101,36 +101,47 @@ public class ThompsonSamplingSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         var rand = AiDotNet.Helpers.FitSeed.Start(_randomState, out int usedSeed);
         UsedSeed = usedSeed;
 
-        var X = new double[n, p];
-        var y = new double[n];
-        for (int i = 0; i < n; i++)
+        if (p == 0)
         {
-            y[i] = NumOps.ToDouble(target[i]);
-            for (int j = 0; j < p; j++)
-                X[i, j] = NumOps.ToDouble(data[i, j]);
+            _alphas = Array.Empty<double>();
+            _betas = Array.Empty<double>();
+            _posteriorMeans = Array.Empty<double>();
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
         }
 
         // Precompute feature-target correlations as true reward probabilities
-        double targetMean = y.Average();
-        double targetVar = y.Sum(v => (v - targetMean) * (v - targetMean));
         var baseCorrelations = new double[p];
-
-        for (int j = 0; j < p; j++)
+        if (n > 0)
         {
-            var col = new double[n];
-            for (int i = 0; i < n; i++)
-                col[i] = X[i, j];
+            double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+            double[] yFlat = ConversionsHelper.ToDoubles<T>(target.AsSpan());
 
-            double mean = col.Average();
-            double cov = 0, varX = 0;
-            for (int i = 0; i < n; i++)
+            using (new NoGradScope<double>())
             {
-                cov += (col[i] - mean) * (y[i] - targetMean);
-                varX += (col[i] - mean) * (col[i] - mean);
-            }
+                var xTensor = new Tensor<double>(xFlat, new[] { n, p });
+                var yTensor = new Tensor<double>(yFlat, new[] { n, 1 });
 
-            double denom = Math.Sqrt(varX * targetVar);
-            baseCorrelations[j] = denom > 1e-10 ? Math.Abs(cov / denom) : 0;
+                var xMean = Engine.ReduceMean(xTensor, new[] { 0 }, keepDims: true);
+                var xCentered = Engine.TensorSubtract(xTensor, Engine.TensorBroadcastTo(xMean, new[] { n, p }));
+                var yMean = Engine.ReduceMean(yTensor, new[] { 0 }, keepDims: true);
+                var yCentered = Engine.TensorSubtract(yTensor, Engine.TensorBroadcastTo(yMean, new[] { n, 1 }));
+
+                var covTensor = Engine.TensorMatMul(Engine.TensorTranspose(xCentered), yCentered);
+                var varXTensor = Engine.ReduceSum(Engine.TensorMultiply(xCentered, xCentered), new[] { 0 }, keepDims: false);
+                var varYTensor = Engine.ReduceSum(Engine.TensorMultiply(yCentered, yCentered), new[] { 0 }, keepDims: false);
+
+                var covSpan = covTensor.AsSpan();
+                var varXSpan = varXTensor.AsSpan();
+                double targetVar = varYTensor.AsSpan()[0];
+
+                for (int j = 0; j < p; j++)
+                {
+                    double denom = Math.Sqrt(varXSpan[j] * targetVar);
+                    baseCorrelations[j] = denom > 1e-10 ? Math.Abs(covSpan[j] / denom) : 0.0;
+                }
+            }
         }
 
         // Initialize Beta distribution parameters (uniform prior: alpha=1, beta=1)

@@ -304,7 +304,8 @@ public partial class DocFormerEncoderLayer<T> : LayerBase<T>, IShapeContract
     {
         var tensor = new Tensor<T>(shape);
         double bound = Math.Sqrt(6.0 / (shape[0] + shape[1]));
-        for (int i = 0; i < tensor.Length; i++) tensor[i] = NumOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () => ((random.NextDouble() * 2) - 1) * bound);
+        tensor.MarkModified();
         return tensor;
     }
 

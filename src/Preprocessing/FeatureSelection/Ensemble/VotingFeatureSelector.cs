@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,40 +69,48 @@ public class VotingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int n = data.Rows;
         int p = data.Columns;
 
-        var X = new double[n, p];
-        var y = new double[n];
-        for (int i = 0; i < n; i++)
+        if (p == 0)
         {
-            y[i] = NumOps.ToDouble(target[i]);
-            for (int j = 0; j < p; j++)
-                X[i, j] = NumOps.ToDouble(data[i, j]);
+            _voteCounts = Array.Empty<int>();
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
         }
 
         _voteCounts = new int[p];
+        if (n == 0)
+        {
+            int emptySelect = Math.Min(_nFeaturesToSelect, p);
+            _selectedIndices = Enumerable.Range(0, emptySelect).ToArray();
+            IsFitted = true;
+            return;
+        }
+
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        double[] y = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+
         int votesPerMethod = Math.Min(_votesPerMethod, p);
 
-        // Method 1: Correlation
-        var corrScores = ComputeCorrelation(X, y, n, p);
+        // Method 1 & 2: Correlation and Variance (vectorized in double precision)
+        ComputeCorrelationAndVariance(xFlat, y, n, p, out double[] corrScores, out double[] varScores);
         foreach (int j in TopK(corrScores, votesPerMethod))
             _voteCounts[j]++;
 
-        // Method 2: Variance
-        var varScores = ComputeVariance(X, n, p);
         foreach (int j in TopK(varScores, votesPerMethod))
             _voteCounts[j]++;
 
         // Method 3: Fisher score
-        var fisherScores = ComputeFisherScore(X, y, n, p);
+        var fisherScores = ComputeFisherScore(xFlat, y, n, p);
         foreach (int j in TopK(fisherScores, votesPerMethod))
             _voteCounts[j]++;
 
         // Method 4: Chi-squared approximation
-        var chiScores = ComputeChiSquared(X, y, n, p);
+        var chiScores = ComputeChiSquared(xFlat, y, n, p);
         foreach (int j in TopK(chiScores, votesPerMethod))
             _voteCounts[j]++;
 
         // Method 5: Gini importance
-        var giniScores = ComputeGiniImportance(X, y, n, p);
+        var giniScores = ComputeGiniImportance(xFlat, y, n, p);
         foreach (int j in TopK(giniScores, votesPerMethod))
             _voteCounts[j]++;
 
@@ -124,69 +133,82 @@ public class VotingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             .ToArray();
     }
 
-    private double[] ComputeCorrelation(double[,] X, double[] y, int n, int p)
+    private void ComputeCorrelationAndVariance(
+        double[] xFlat, double[] y, int n, int p,
+        out double[] corrScores, out double[] varScores)
     {
-        var scores = new double[p];
-        double yMean = y.Average();
+        corrScores = new double[p];
+        varScores = new double[p];
 
-        for (int j = 0; j < p; j++)
+        using (new NoGradScope<double>())
         {
-            double xMean = 0;
-            for (int i = 0; i < n; i++) xMean += X[i, j];
-            xMean /= n;
+            var xTensor = new Tensor<double>(xFlat, new[] { n, p });
+            var yTensor = new Tensor<double>(y, new[] { n, 1 });
 
-            double sxy = 0, sxx = 0, syy = 0;
-            for (int i = 0; i < n; i++)
+            var xMean = Engine.ReduceMean(xTensor, new[] { 0 }, keepDims: true);
+            var xCentered = Engine.TensorSubtract(xTensor, Engine.TensorBroadcastTo(xMean, new[] { n, p }));
+            var yMean = Engine.ReduceMean(yTensor, new[] { 0 }, keepDims: true);
+            var yCentered = Engine.TensorSubtract(yTensor, Engine.TensorBroadcastTo(yMean, new[] { n, 1 }));
+
+            var sxxTensor = Engine.ReduceSum(Engine.TensorMultiply(xCentered, xCentered), new[] { 0 }, keepDims: false);
+            var syyTensor = Engine.ReduceSum(Engine.TensorMultiply(yCentered, yCentered), new[] { 0 }, keepDims: false);
+            var sxyTensor = Engine.TensorMatMul(Engine.TensorTranspose(xCentered), yCentered);
+
+            var sxxSpan = sxxTensor.AsSpan();
+            var sxySpan = sxyTensor.AsSpan();
+            double syy = syyTensor.AsSpan()[0];
+
+            for (int j = 0; j < p; j++)
             {
-                double xd = X[i, j] - xMean;
-                double yd = y[i] - yMean;
-                sxy += xd * yd;
-                sxx += xd * xd;
-                syy += yd * yd;
+                double sxx = sxxSpan[j];
+                varScores[j] = n > 1 ? sxx / (n - 1) : 0.0;
+                corrScores[j] = (sxx > 1e-10 && syy > 1e-10)
+                    ? Math.Abs(sxySpan[j] / Math.Sqrt(sxx * syy))
+                    : 0.0;
             }
-            scores[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0;
         }
-        return scores;
     }
 
-    private double[] ComputeVariance(double[,] X, int n, int p)
-    {
-        var scores = new double[p];
-        for (int j = 0; j < p; j++)
-        {
-            double mean = 0;
-            for (int i = 0; i < n; i++) mean += X[i, j];
-            mean /= n;
-            for (int i = 0; i < n; i++)
-                scores[j] += (X[i, j] - mean) * (X[i, j] - mean);
-            scores[j] /= (n - 1);
-        }
-        return scores;
-    }
-
-    private double[] ComputeFisherScore(double[,] X, double[] y, int n, int p)
+    private double[] ComputeFisherScore(double[] xFlat, double[] y, int n, int p)
     {
         var scores = new double[p];
         var classes = y.Distinct().ToList();
-        int k = classes.Count;
+        var classRowLists = new List<int>[classes.Count];
+        for (int cIdx = 0; cIdx < classes.Count; cIdx++)
+        {
+            double cVal = classes[cIdx];
+            var indices = new List<int>();
+            for (int i = 0; i < n; i++)
+            {
+                if (Math.Abs(y[i] - cVal) < 1e-10)
+                    indices.Add(i);
+            }
+            classRowLists[cIdx] = indices;
+        }
 
         for (int j = 0; j < p; j++)
         {
             double overallMean = 0;
-            for (int i = 0; i < n; i++) overallMean += X[i, j];
+            for (int i = 0; i < n; i++) overallMean += xFlat[i * p + j];
             overallMean /= n;
 
             double betweenVar = 0, withinVar = 0;
-            foreach (var c in classes)
+            for (int cIdx = 0; cIdx < classRowLists.Length; cIdx++)
             {
-                var indices = Enumerable.Range(0, n).Where(i => Math.Abs(y[i] - c) < 1e-10).ToList();
+                var indices = classRowLists[cIdx];
                 if (indices.Count == 0) continue;
 
-                double classMean = indices.Sum(i => X[i, j]) / indices.Count;
+                double classSum = 0;
+                for (int k = 0; k < indices.Count; k++)
+                    classSum += xFlat[indices[k] * p + j];
+                double classMean = classSum / indices.Count;
                 betweenVar += indices.Count * (classMean - overallMean) * (classMean - overallMean);
 
-                foreach (int i in indices)
-                    withinVar += (X[i, j] - classMean) * (X[i, j] - classMean);
+                for (int k = 0; k < indices.Count; k++)
+                {
+                    double diff = xFlat[indices[k] * p + j] - classMean;
+                    withinVar += diff * diff;
+                }
             }
 
             scores[j] = withinVar > 1e-10 ? betweenVar / withinVar : 0;
@@ -194,41 +216,62 @@ public class VotingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return scores;
     }
 
-    private double[] ComputeChiSquared(double[,] X, double[] y, int n, int p)
+    private double[] ComputeChiSquared(double[] xFlat, double[] y, int n, int p)
     {
         var scores = new double[p];
         int nBins = Math.Min(10, (int)Math.Sqrt(n) + 1);
         var classes = y.Distinct().ToList();
+        int nClasses = classes.Count;
+        var rowClassIdx = new int[n];
+        for (int i = 0; i < n; i++)
+            rowClassIdx[i] = classes.IndexOf(y[i]);
 
         for (int j = 0; j < p; j++)
         {
-            double xMin = double.MaxValue, xMax = double.MinValue;
+            double xMin = double.PositiveInfinity, xMax = double.NegativeInfinity;
+            bool hasValid = false;
             for (int i = 0; i < n; i++)
             {
-                xMin = Math.Min(xMin, X[i, j]);
-                xMax = Math.Max(xMax, X[i, j]);
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                hasValid = true;
+                if (val < xMin) xMin = val;
+                if (val > xMax) xMax = val;
             }
-            double binWidth = (xMax - xMin) / nBins + 1e-10;
+            if (!hasValid) continue;
 
-            var observed = new int[nBins, classes.Count];
+            double binWidth = (xMax - xMin) / nBins + 1e-10;
+            if (double.IsNaN(binWidth) || double.IsInfinity(binWidth)) continue;
+
+            var observed = new int[nBins, nClasses];
             var rowSums = new int[nBins];
-            var colSums = new int[classes.Count];
+            var colSums = new int[nClasses];
+            int validCount = 0;
 
             for (int i = 0; i < n; i++)
             {
-                int bin = Math.Min((int)((X[i, j] - xMin) / binWidth), nBins - 1);
-                int classIdx = classes.IndexOf(y[i]);
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                int classIdx = rowClassIdx[i];
+                if (classIdx < 0) continue;
+
+                int bin = (int)((val - xMin) / binWidth);
+                if (bin < 0) bin = 0;
+                else if (bin >= nBins) bin = nBins - 1;
                 observed[bin, classIdx]++;
                 rowSums[bin]++;
                 colSums[classIdx]++;
+                validCount++;
             }
+
+            if (validCount == 0) continue;
 
             double chi2 = 0;
             for (int b = 0; b < nBins; b++)
             {
-                for (int c = 0; c < classes.Count; c++)
+                for (int c = 0; c < nClasses; c++)
                 {
-                    double expected = (double)rowSums[b] * colSums[c] / n;
+                    double expected = (double)rowSums[b] * colSums[c] / validCount;
                     if (expected > 0)
                         chi2 += (observed[b, c] - expected) * (observed[b, c] - expected) / expected;
                 }
@@ -238,7 +281,7 @@ public class VotingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return scores;
     }
 
-    private double[] ComputeGiniImportance(double[,] X, double[] y, int n, int p)
+    private double[] ComputeGiniImportance(double[] xFlat, double[] y, int n, int p)
     {
         var scores = new double[p];
         var classes = y.Distinct().ToList();
@@ -248,14 +291,14 @@ public class VotingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         for (int j = 0; j < p; j++)
         {
             double threshold = 0;
-            for (int i = 0; i < n; i++) threshold += X[i, j];
+            for (int i = 0; i < n; i++) threshold += xFlat[i * p + j];
             threshold /= n;
 
             var leftY = new List<double>();
             var rightY = new List<double>();
             for (int i = 0; i < n; i++)
             {
-                if (X[i, j] <= threshold)
+                if (xFlat[i * p + j] <= threshold)
                     leftY.Add(y[i]);
                 else
                     rightY.Add(y[i]);
@@ -296,15 +339,15 @@ public class VotingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (_selectedIndices is null)
             throw new InvalidOperationException("VotingFeatureSelector has not been fitted.");
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
+        for (int j = 0; j < _selectedIndices.Length; j++)
+        {
+            if ((uint)_selectedIndices[j] >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(
+                    nameof(data),
+                    $"Selected feature index {_selectedIndices[j]} is outside the input columns [0, {data.Columns}).");
+        }
 
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(result);
+        return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

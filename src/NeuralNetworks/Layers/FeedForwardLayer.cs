@@ -442,10 +442,12 @@ public partial class FeedForwardLayer<T> : LayerBase<T>, IShapeContract
                         int chunk = Math.Min(batchSize, total - offset);
                         rng.NextDoubles(tempBuf.AsSpan(0, chunk));
                         for (int j = 0; j < chunk; j++)
-                            wSpan[offset + j] = NumOps.FromDouble((tempBuf[j] - 0.5) * 2.0 * xavierBound);
+                            tempBuf[j] = (tempBuf[j] - 0.5) * 2.0 * xavierBound;
+                        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(tempBuf, 0, chunk), wSpan.Slice(offset, chunk));
                         offset += chunk;
                     }
                 }
+                _weights.MarkModified();
             }
 
             _biases = Tensor<T>.CreateDefault([1, _outputSize], NumOps.Zero);

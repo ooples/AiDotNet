@@ -533,10 +533,12 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
                 int chunk = Math.Min(batchSize, total - offset);
                 rng.NextDoubles(tempBuf.AsSpan(0, chunk));
                 for (int j = 0; j < chunk; j++)
-                    span[offset + j] = NumOps.FromDouble((tempBuf[j] - 0.5) * scaleD);
+                    tempBuf[j] = (tempBuf[j] - 0.5) * scaleD;
+                ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(tempBuf, 0, chunk), span.Slice(offset, chunk));
                 offset += chunk;
             }
         }
+        _embeddingTensor.MarkModified();
     }
 
     /// <summary>

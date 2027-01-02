@@ -72,21 +72,25 @@ public class IQRThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFeatur
 
         _iqrValues = new double[p];
 
-        for (int j = 0; j < p; j++)
+        if (n == 0 || p == 0)
         {
-            var values = new double[n];
-            for (int i = 0; i < n; i++)
-                values[i] = NumOps.ToDouble(data[i, j]);
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
 
-            Array.Sort(values);
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        int q1Index = n / 4;
+        int q3Index = 3 * n / 4;
 
-            int q1Index = n / 4;
-            int q3Index = 3 * n / 4;
-
-            double q1 = values[q1Index];
-            double q3 = values[q3Index];
-
-            _iqrValues[j] = q3 - q1;
+        using (new NoGradScope<double>())
+        {
+            var xTensor = new Tensor<double>(xFlat, new[] { n, p });
+            var (sorted, _) = Engine.TensorSort(xTensor, 0, false);
+            var q1 = Engine.TensorSliceAxis(sorted, 0, q1Index);
+            var q3 = Engine.TensorSliceAxis(sorted, 0, q3Index);
+            var iqr = Engine.TensorSubtract(q3, q1);
+            iqr.AsSpan().CopyTo(_iqrValues);
         }
 
         _selectedIndices = Enumerable.Range(0, p)

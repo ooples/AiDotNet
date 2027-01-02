@@ -100,10 +100,14 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
         int perGroup = inChannels / groups, fanIn = perGroup * kernelHeight * kernelWidth;
         double bound = 1.0 / Math.Sqrt(fanIn);
         _kernel = new Tensor<T>(new[] { outChannels, perGroup, kernelHeight, kernelWidth });
-        for (int i = 0; i < _kernel.Length; i++) _kernel[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        AiDotNet.Helpers.ConversionsHelper.FillFromSamples(_kernel.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+        _kernel.MarkModified();
         _bias = new Tensor<T>(new[] { outChannels });
         if (useBias)
-            for (int i = 0; i < outChannels; i++) _bias[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        {
+            AiDotNet.Helpers.ConversionsHelper.FillFromSamples(_bias.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+            _bias.MarkModified();
+        }
         _u = NormalizedGaussian(outChannels, random);
         _v = NormalizedGaussian(fanIn, random);
         // torch.nn.utils.parametrizations.spectral_norm runs 15 power iterations when it is registered, so a fresh
@@ -111,7 +115,7 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
         // uᵀ V v nearly zero and an untrained network's output enormous.
         if (normalization == ConvolutionNormalization.Spectral) PowerIterations(15);
         _gain = new Tensor<T>(new[] { outChannels });
-        for (int r = 0; r < outChannels; r++) _gain[r] = NumOps.FromDouble(RowNorm(r));
+        ComputeRowNormsIntoGain();
 
         RegisterTrainableParameter(_kernel, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_gain, PersistentTensorRole.Weights);
@@ -129,49 +133,52 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
         return new Tensor<double>(values, new[] { length }).Cast<T>();
     }
 
-    private double RowNorm(int row)
+    private void ComputeRowNormsIntoGain()
     {
-        int per = _kernel.Length / _out;
-        double sum = 0;
-        for (int i = 0; i < per; i++)
+        int rows = _out, per = _kernel.Length / rows;
+        var kernelDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_kernel.AsSpan());
+        using (new NoGradScope<double>())
         {
-            double v = NumOps.ToDouble(_kernel[row * per + i]);
-            sum += v * v;
+            var matrix = new Tensor<double>(kernelDoubles, new[] { rows, per });
+            var squared = Engine.TensorMultiply(matrix, matrix);
+            var sumSq = Engine.ReduceSum(squared, new[] { 1 }, keepDims: false);
+            var norms = Engine.TensorSqrt(sumSq);
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(norms.AsSpan(), _gain.AsWritableSpan());
+            _gain.MarkModified();
         }
-        return Math.Sqrt(sum);
     }
 
     // Power iterations on the current kernel, updating u and v in place.
     private void PowerIterations(int count)
     {
         int rows = _out, per = _kernel.Length / rows;
-        double[] u = new double[rows], v = new double[per], w = new double[_kernel.Length];
-        for (int i = 0; i < rows; i++) u[i] = NumOps.ToDouble(_u[i]);
-        for (int i = 0; i < w.Length; i++) w[i] = NumOps.ToDouble(_kernel[i]);
-        void Normalize(double[] a)
+        var uData = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_u.AsSpan());
+        var wData = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_kernel.AsSpan());
+        using (new NoGradScope<double>())
         {
-            double n = Math.Sqrt(a.Sum(x => x * x));
-            for (int i = 0; i < a.Length; i++) a[i] /= Math.Max(n, 1e-12);
-        }
-        for (int step = 0; step < count; step++)
-        {
-            for (int c = 0; c < per; c++)
+            var uRow = new Tensor<double>(uData, new[] { 1, rows });
+            var vRow = new Tensor<double>(new[] { 1, per });
+            var wMat = new Tensor<double>(wData, new[] { rows, per });
+            var wMatT = Engine.TensorTranspose(wMat);
+
+            Tensor<double> Normalize(Tensor<double> vec, int length)
             {
-                double sum = 0;
-                for (int r = 0; r < rows; r++) sum += w[r * per + c] * u[r];
-                v[c] = sum;
+                var norm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(vec, vec), new[] { 1 }, keepDims: true));
+                var safeNorm = Engine.TensorMax(norm, 1e-12);
+                return Engine.TensorDivide(vec, Engine.TensorBroadcastTo(safeNorm, new[] { 1, length }));
             }
-            Normalize(v);
-            for (int r = 0; r < rows; r++)
+
+            for (int step = 0; step < count; step++)
             {
-                double sum = 0;
-                for (int c = 0; c < per; c++) sum += w[r * per + c] * v[c];
-                u[r] = sum;
+                vRow = Normalize(Engine.TensorMatMul(uRow, wMat), per);
+                uRow = Normalize(Engine.TensorMatMul(vRow, wMatT), rows);
             }
-            Normalize(u);
+
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(uRow.AsSpan(), _u.AsWritableSpan());
+            _u.MarkModified();
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(vRow.AsSpan(), _v.AsWritableSpan());
+            _v.MarkModified();
         }
-        for (int i = 0; i < rows; i++) _u[i] = NumOps.FromDouble(u[i]);
-        for (int i = 0; i < per; i++) _v[i] = NumOps.FromDouble(v[i]);
     }
 
     /// <inheritdoc />
@@ -198,8 +205,7 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
             source.CopyTo(biasName, new[] { _bias.Length }, _bias);
         }
         if (gainName is not null) source.CopyTo(gainName, new[] { _out, 1, 1, 1 }, _gain);
-        else
-            for (int r = 0; r < _out; r++) _gain[r] = NumOps.FromDouble(RowNorm(r));
+        else ComputeRowNormsIntoGain();
         Engine.InvalidatePersistentTensor(_kernel);
         Engine.InvalidatePersistentTensor(_gain);
         Engine.InvalidatePersistentTensor(_bias);
@@ -222,22 +228,32 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
             throw new InvalidOperationException("A weight-norm gain loads only into a weight-normalized convolution.");
         if (gain is not null && gain.Length != _out)
             throw new ArgumentException($"Expected {_out} gain values, got {gain.Length}.", nameof(gain));
-        for (int i = 0; i < weight.Length; i++) _kernel[i] = NumOps.FromDouble(weight[i]);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(weight, _kernel.AsWritableSpan());
+        _kernel.MarkModified();
         if (bias is not null)
         {
             if (!_useBias) throw new InvalidOperationException("The checkpoint has a bias but this convolution has none.");
             if (bias.Length != _bias.Length) throw new ArgumentException($"Expected {_bias.Length} bias values.", nameof(bias));
-            for (int i = 0; i < bias.Length; i++) _bias[i] = NumOps.FromDouble(bias[i]);
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan());
+            _bias.MarkModified();
         }
         if (u is not null && v is not null)
         {
             if (u.Length != _u.Length || v.Length != _v.Length) throw new ArgumentException("The singular-vector estimates do not match the kernel.");
-            for (int i = 0; i < u.Length; i++) _u[i] = NumOps.FromDouble(u[i]);
-            for (int i = 0; i < v.Length; i++) _v[i] = NumOps.FromDouble(v[i]);
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(u, _u.AsWritableSpan());
+            _u.MarkModified();
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(v, _v.AsWritableSpan());
+            _v.MarkModified();
             Engine.InvalidatePersistentTensor(_u);
             Engine.InvalidatePersistentTensor(_v);
         }
-        for (int r = 0; r < _out; r++) _gain[r] = NumOps.FromDouble(gain is not null ? gain[r] : RowNorm(r));
+        if (gain is not null)
+        {
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(gain, _gain.AsWritableSpan());
+            _gain.MarkModified();
+        }
+        else
+            ComputeRowNormsIntoGain();
         Engine.InvalidatePersistentTensor(_kernel);
         Engine.InvalidatePersistentTensor(_gain);
         Engine.InvalidatePersistentTensor(_bias);
@@ -268,7 +284,7 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
         }
         source.CopyTo(uName, new[] { _u.Length }, _u);
         source.CopyTo(vName, new[] { _v.Length }, _v);
-        for (int r = 0; r < _out; r++) _gain[r] = NumOps.FromDouble(RowNorm(r));
+        ComputeRowNormsIntoGain();
         Engine.InvalidatePersistentTensor(_u);
         Engine.InvalidatePersistentTensor(_v);
         Engine.InvalidatePersistentTensor(_kernel);

@@ -533,9 +533,8 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        var weightData = _weights.Data.Span;
-        for (int i = 0; i < _weights.Length; i++)
-            weightData[i] = NumOps.FromDouble((random.NextDouble() * 2.0 - 1.0) * limit);
+        ConversionsHelper.FillFromSamples(_weights.AsWritableSpan(), () => (random.NextDouble() * 2.0 - 1.0) * limit);
+        _weights.MarkModified();
 
         if (_useBias)
             _bias.Fill(NumOps.Zero);

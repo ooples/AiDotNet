@@ -422,13 +422,15 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
     private IFullModel<T, TInput, TOutput> GenerateNeighborSolution(IFullModel<T, TInput, TOutput> currentSolution)
     {
         var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
+        if (parameters.Length == 0)
+        {
+            return InterfaceGuard.Parameterizable(currentSolution).WithParameters(new Vector<T>(0));
+        }
 
         // Generate random perturbations vectorized using Engine
+        double range = _saOptions.NeighborGenerationRange;
         var perturbations = new Vector<T>(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            perturbations[i] = NumOps.FromDouble((Random.NextDouble() * 2 - 1) * _saOptions.NeighborGenerationRange);
-        }
+        ConversionsHelper.FillFromSamples(perturbations.AsWritableSpan(), () => (Random.NextDouble() * 2 - 1) * range);
 
         // Add perturbations to parameters using vectorized Engine operation
         var newCoefficients = (Vector<T>)Engine.Add(parameters, perturbations);
@@ -486,14 +488,12 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
         double floor = Math.Max(_saOptions.MinTemperature, Convert.ToDouble(tolerance));
         double stepScale = _saOptions.NeighborGenerationRange;
 
+        var perturbation = new Vector<T>(current.Length);
+
         for (int iteration = 0; iteration < maxIterations && temperature > floor; iteration++)
         {
-            var candidate = new Vector<T>(current.Length);
-            for (int i = 0; i < current.Length; i++)
-            {
-                candidate[i] = NumOps.Add(
-                    current[i], NumOps.FromDouble(stepScale * NextGaussian(random)));
-            }
+            ConversionsHelper.FillFromSamples(perturbation.AsWritableSpan(), () => stepScale * NextGaussian(random));
+            var candidate = (Vector<T>)Engine.Add(current, perturbation);
 
             T candidateValue = search.Evaluate(candidate);
             double delta = Convert.ToDouble(candidateValue) - Convert.ToDouble(currentValue);

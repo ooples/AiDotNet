@@ -1058,7 +1058,8 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                     int chunk = Math.Min(batchSize, total - offset);
                     rng.NextDoubles(tempBuf.AsSpan(0, chunk));
                     for (int j = 0; j < chunk; j++)
-                        span[offset + j] = NumOps.FromDouble((tempBuf[j] - 0.5) * scaleD);
+                        tempBuf[j] = (tempBuf[j] - 0.5) * scaleD;
+                    ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(tempBuf, 0, chunk), span.Slice(offset, chunk));
                     offset += chunk;
                 }
             }
@@ -1067,6 +1068,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                 ArrayPool<double>.Shared.Return(tempBuf);
             }
         }
+        tensor.MarkModified();
     }
 
     /// <summary>

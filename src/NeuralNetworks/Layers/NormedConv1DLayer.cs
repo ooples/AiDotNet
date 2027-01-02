@@ -254,10 +254,23 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>Sets the bias to zero (references that initialize a convolution's bias with <c>nn.init.constant_(0)</c>).</summary>
     internal void ZeroBias()
     {
-        for (int i = 0; i < _bias.Length; i++) _bias[i] = NumOps.Zero;
+        _bias.AsWritableSpan().Fill(NumOps.Zero);
+        _bias.MarkModified();
         _bias.IncrementVersion();
         InvalidateDerivedParameterCaches();
         Engine.InvalidatePersistentTensor(_bias);
+    }
+
+    private void ComputeRowNormsIntoGain(Tensor<double> matrix)
+    {
+        using (new NoGradScope<double>())
+        {
+            var squared = Engine.TensorMultiply(matrix, matrix);
+            var sumSq = Engine.ReduceSum(squared, new[] { 1 }, keepDims: false);
+            var norms = Engine.TensorSqrt(sumSq);
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(norms.AsSpan(), _gain.AsWritableSpan());
+            _gain.MarkModified();
+        }
     }
 
     /// <summary>The kernel's shape in PyTorch's layout: <c>[out, in / groups, k]</c> for a convolution, <c>[in, out, k]</c>
@@ -286,28 +299,23 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            var direction = _direction.AsSpan();
-            for (int r = 0; r < rows; r++)
-            {
-                double sum = 0;
-                for (int i = 0; i < per; i++)
-                {
-                    double v = NumOps.ToDouble(direction[r * per + i]);
-                    sum += v * v;
-                }
-                _gain[r] = NumOps.FromDouble(Math.Sqrt(sum));
-            }
+            var directionDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_direction.AsSpan());
+            ComputeRowNormsIntoGain(new Tensor<double>(directionDoubles, new[] { rows, per }));
         }
         if (biasName is null)
         {
             _bias.AsWritableSpan().Clear();
+            _bias.MarkModified();
         }
         else
         {
             source.CopyTo(biasName, new[] { _bias.Length }, _bias);
             if (!_useBias)
-                foreach (var b in _bias.AsSpan())
-                    if (NumOps.ToDouble(b) != 0) throw new InvalidOperationException("The checkpoint has a bias but this convolution has none.");
+            {
+                var biasDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_bias.AsSpan());
+                if (Array.Exists(biasDoubles, b => b != 0))
+                    throw new InvalidOperationException("The checkpoint has a bias but this convolution has none.");
+            }
         }
         _direction.IncrementVersion();
         _gain.IncrementVersion();
@@ -356,31 +364,24 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
             throw new InvalidOperationException("A weight-norm gain loads only into a weight-normalized convolution.");
         if (_normalization == ConvolutionNormalization.Spectral)
             throw new InvalidOperationException("Loading PyTorch weights into a spectrally normalized convolution is not supported.");
-        for (int i = 0; i < weight.Length; i++) _direction[i] = NumOps.FromDouble(weight[i]);
         int rows = _direction.Shape[0], per = _direction.Length / rows;
         if (gain is not null && gain.Length != rows)
             throw new ArgumentException($"Expected {rows} gain values, got {gain.Length}.", nameof(gain));
-        for (int r = 0; r < rows; r++)
+        if (!_useBias && Array.Exists(bias, b => b != 0))
+            throw new InvalidOperationException("The checkpoint has a bias but this convolution has none.");
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(weight, _direction.AsWritableSpan());
+        _direction.MarkModified();
+        if (gain is not null)
         {
-            double g;
-            if (gain is not null)
-            {
-                g = gain[r];
-            }
-            else
-            {
-                double sum = 0;
-                for (int i = 0; i < per; i++) sum += weight[r * per + i] * weight[r * per + i];
-                g = Math.Sqrt(sum);
-            }
-            _gain[r] = NumOps.FromDouble(g);
+            AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(gain, _gain.AsWritableSpan());
+            _gain.MarkModified();
         }
-        for (int i = 0; i < bias.Length; i++)
+        else
         {
-            if (!_useBias && bias[i] != 0)
-                throw new InvalidOperationException("The checkpoint has a bias but this convolution has none.");
-            _bias[i] = NumOps.FromDouble(bias[i]);
+            ComputeRowNormsIntoGain(new Tensor<double>(weight, new[] { rows, per }));
         }
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(bias, _bias.AsWritableSpan());
+        _bias.MarkModified();
         _direction.IncrementVersion();
         _gain.IncrementVersion();
         _bias.IncrementVersion();
@@ -398,20 +399,16 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     internal void Reinitialize(Func<double> sample, double bias = 0.0, bool keepBias = false)
     {
-        for (int i = 0; i < _direction.Length; i++) _direction[i] = NumOps.FromDouble(sample());
+        AiDotNet.Helpers.ConversionsHelper.FillFromSamples(_direction.AsWritableSpan(), sample);
+        _direction.MarkModified();
         if (!keepBias)
-            for (int i = 0; i < _bias.Length; i++) _bias[i] = NumOps.FromDouble(_useBias ? bias : 0.0);
-        int rows = _direction.Shape[0], per = _direction.Length / rows;
-        for (int r = 0; r < rows; r++)
         {
-            double sum = 0;
-            for (int i = 0; i < per; i++)
-            {
-                double v = NumOps.ToDouble(_direction[r * per + i]);
-                sum += v * v;
-            }
-            _gain[r] = NumOps.FromDouble(Math.Sqrt(sum));
+            _bias.AsWritableSpan().Fill(NumOps.FromDouble(_useBias ? bias : 0.0));
+            _bias.MarkModified();
         }
+        int rows = _direction.Shape[0], per = _direction.Length / rows;
+        var directionDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(_direction.AsSpan());
+        ComputeRowNormsIntoGain(new Tensor<double>(directionDoubles, new[] { rows, per }));
         _direction.IncrementVersion();
         _gain.IncrementVersion();
         _bias.IncrementVersion();
@@ -759,8 +756,19 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
             throw new InvalidOperationException("Only an unnormalized kernel can be masked directly.");
         if (mask is null || mask.Length != _direction.Length)
             throw new ArgumentException("The mask must match the kernel.", nameof(mask));
-        for (int i = 0; i < _direction.Length; i++)
-            if (NumOps.ToDouble(mask[i]) == 0) _direction[i] = NumOps.Zero;
+        if (_direction.Length > 0)
+        {
+            using (new NoGradScope<T>())
+            {
+                var alignedMask = mask.IsContiguous
+                    ? Engine.Reshape(mask, _direction._shape)
+                    : new Tensor<T>(mask.ToArray(), _direction._shape);
+                var isZero = Engine.TensorEquals(alignedMask, NumOps.Zero);
+                var zeros = Engine.TensorZerosLike(_direction);
+                var masked = Engine.TensorWhere(isZero, zeros, _direction);
+                Engine.TensorCopyInPlace(_direction, masked);
+            }
+        }
         _direction.IncrementVersion();
         InvalidateDerivedParameterCaches();
         Engine.InvalidatePersistentTensor(_direction);

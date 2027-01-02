@@ -97,12 +97,12 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         }
 
         // Identify distinct class labels
-        var labels = target.Select(NumOps.ToDouble).Distinct().OrderBy(x => x).ToArray();
+        double[] yValues = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+        var labels = yValues.Distinct().OrderBy(x => x).ToArray();
         if (labels.Length != 2)
             throw new ArgumentException("VolcanoPlotSelector requires exactly two distinct class labels.");
 
         double label0 = labels[0];
-        double label1 = labels[1];
 
         // Separate samples by class
         var class0 = new List<int>();
@@ -110,8 +110,7 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
         for (int i = 0; i < n; i++)
         {
-            double y = NumOps.ToDouble(target[i]);
-            if (y == label0)
+            if (yValues[i] == label0)
                 class0.Add(i);
             else
                 class1.Add(i);
@@ -124,29 +123,50 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         _pValues = new double[p];
         _volcanoScores = new double[p];
 
+        if (p == 0)
+        {
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
         int n0 = class0.Count;
         int n1 = class1.Count;
 
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        double[] mean0Values;
+        double[] mean1Values;
+        double[] var0Values;
+        double[] var1Values;
+        using (new NoGradScope<double>())
+        {
+            var xTensor = new Tensor<double>(xFlat, new[] { n, p });
+            var x0 = Engine.TensorIndexSelect(xTensor, new Tensor<int>(class0.ToArray(), new[] { n0 }), 0);
+            var x1 = Engine.TensorIndexSelect(xTensor, new Tensor<int>(class1.ToArray(), new[] { n1 }), 0);
+
+            var m0 = Engine.ReduceMean(x0, new[] { 0 }, keepDims: true);
+            var m1 = Engine.ReduceMean(x1, new[] { 0 }, keepDims: true);
+            var d0 = Engine.TensorSubtract(x0, Engine.TensorBroadcastTo(m0, new[] { n0, p }));
+            var d1 = Engine.TensorSubtract(x1, Engine.TensorBroadcastTo(m1, new[] { n1, p }));
+            var v0 = Engine.TensorDivideScalar(
+                Engine.ReduceSum(Engine.TensorMultiply(d0, d0), new[] { 0 }, keepDims: false),
+                (double)(n0 - 1));
+            var v1 = Engine.TensorDivideScalar(
+                Engine.ReduceSum(Engine.TensorMultiply(d1, d1), new[] { 0 }, keepDims: false),
+                (double)(n1 - 1));
+
+            mean0Values = m0.AsSpan().ToArray();
+            mean1Values = m1.AsSpan().ToArray();
+            var0Values = v0.AsSpan().ToArray();
+            var1Values = v1.AsSpan().ToArray();
+        }
+
         for (int j = 0; j < p; j++)
         {
-            // Compute means and variances for each class
-            double mean0 = 0, mean1 = 0;
-            foreach (int i in class0)
-                mean0 += NumOps.ToDouble(data[i, j]);
-            foreach (int i in class1)
-                mean1 += NumOps.ToDouble(data[i, j]);
-
-            mean0 /= n0;
-            mean1 /= n1;
-
-            double var0 = 0, var1 = 0;
-            foreach (int i in class0)
-                var0 += Math.Pow(NumOps.ToDouble(data[i, j]) - mean0, 2);
-            foreach (int i in class1)
-                var1 += Math.Pow(NumOps.ToDouble(data[i, j]) - mean1, 2);
-
-            var0 /= (n0 - 1);
-            var1 /= (n1 - 1);
+            double mean0 = mean0Values[j];
+            double mean1 = mean1Values[j];
+            double var0 = var0Values[j];
+            double var1 = var1Values[j];
 
             // Log2 fold change - use absolute values to handle negative means
             double eps = 1e-10;

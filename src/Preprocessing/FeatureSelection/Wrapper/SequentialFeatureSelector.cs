@@ -199,10 +199,23 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
     private double DefaultScorer(Matrix<T> data, Vector<T> target, int[] featureIndices)
     {
         // Simple cross-validated R² score using linear regression
-        if (featureIndices.Length == 0)
+        if (featureIndices.Length == 0 || data.Rows == 0 || _nFolds <= 0)
             return double.NegativeInfinity;
 
+        for (int j = 0; j < featureIndices.Length; j++)
+        {
+            if ((uint)featureIndices[j] >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(
+                    nameof(featureIndices),
+                    $"Feature index {featureIndices[j]} is outside the input columns [0, {data.Columns}).");
+        }
+
         int n = data.Rows;
+        int nFeatures = featureIndices.Length;
+        var subset = PreprocessingTensorOps.SelectColumns(data, featureIndices);
+        double[] xSub = ConversionsHelper.ToDoubles<T>(subset.AsSpan());
+        double[] yAll = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+
         int foldSize = n / _nFolds;
         double totalScore = 0;
 
@@ -211,103 +224,112 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
             int testStart = fold * foldSize;
             int testEnd = fold == _nFolds - 1 ? n : (fold + 1) * foldSize;
 
-            // Extract training data
-            var trainX = new List<double[]>();
-            var trainY = new List<double>();
-            var testX = new List<double[]>();
-            var testY = new List<double>();
-
-            for (int i = 0; i < n; i++)
-            {
-                var row = new double[featureIndices.Length];
-                for (int j = 0; j < featureIndices.Length; j++)
-                    row[j] = NumOps.ToDouble(data[i, featureIndices[j]]);
-
-                double y = NumOps.ToDouble(target[i]);
-
-                if (i >= testStart && i < testEnd)
-                {
-                    testX.Add(row);
-                    testY.Add(y);
-                }
-                else
-                {
-                    trainX.Add(row);
-                    trainY.Add(y);
-                }
-            }
-
             // Fit simple linear regression
-            double score = ComputeR2Score(trainX, trainY, testX, testY);
+            double score = ComputeR2Score(xSub, yAll, n, nFeatures, testStart, testEnd);
             totalScore += score;
         }
 
         return totalScore / _nFolds;
     }
 
-    private static double ComputeR2Score(List<double[]> trainX, List<double> trainY,
-        List<double[]> testX, List<double> testY)
+    private static double ComputeR2Score(
+        double[] xSub, double[] yAll, int n, int nFeatures, int testStart, int testEnd)
     {
-        if (trainX.Count == 0 || testX.Count == 0)
+        int nTest = testEnd - testStart;
+        int nTrain = n - nTest;
+        if (nTrain == 0 || nTest == 0)
             return double.NegativeInfinity;
 
-        int nFeatures = trainX[0].Length;
-        int nTrain = trainX.Count;
-
-        // Compute means
-        double yMean = trainY.Average();
-        var xMeans = new double[nFeatures];
-        for (int j = 0; j < nFeatures; j++)
+        // Compute means on training split
+        double yMean = 0;
+        for (int i = 0; i < n; i++)
         {
-            for (int i = 0; i < nTrain; i++)
-                xMeans[j] += trainX[i][j];
-            xMeans[j] /= nTrain;
+            if (i < testStart || i >= testEnd)
+                yMean += yAll[i];
         }
+        yMean /= nTrain;
 
-        // Simple multivariate linear regression using normal equations
-        // For simplicity, use correlation-weighted average prediction
-        var correlations = new double[nFeatures];
-        var xStds = new double[nFeatures];
-
-        for (int j = 0; j < nFeatures; j++)
+        var xMeans = new double[nFeatures];
+        for (int i = 0; i < n; i++)
         {
-            double sxy = 0, sxx = 0, syy = 0;
-            for (int i = 0; i < nTrain; i++)
+            if (i >= testStart && i < testEnd) continue;
+            int rowOff = i * nFeatures;
+            for (int j = 0; j < nFeatures; j++)
+                xMeans[j] += xSub[rowOff + j];
+        }
+        for (int j = 0; j < nFeatures; j++)
+            xMeans[j] /= nTrain;
+
+        double syy = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (i < testStart || i >= testEnd)
             {
-                double xDiff = trainX[i][j] - xMeans[j];
-                double yDiff = trainY[i] - yMean;
-                sxy += xDiff * yDiff;
-                sxx += xDiff * xDiff;
+                double yDiff = yAll[i] - yMean;
                 syy += yDiff * yDiff;
             }
-            xStds[j] = Math.Sqrt(sxx / nTrain);
-            double yStd = Math.Sqrt(syy / nTrain);
-            correlations[j] = (sxx > 1e-10 && syy > 1e-10) ? sxy / Math.Sqrt(sxx * syy) : 0;
+        }
+        double yStd = Math.Sqrt(syy / nTrain);
+
+        // Simple multivariate linear regression using correlation-weighted average prediction
+        var correlations = new double[nFeatures];
+        var xStds = new double[nFeatures];
+        var sxyArr = new double[nFeatures];
+        var sxxArr = new double[nFeatures];
+
+        for (int i = 0; i < n; i++)
+        {
+            if (i >= testStart && i < testEnd) continue;
+            double yDiff = yAll[i] - yMean;
+            int rowOff = i * nFeatures;
+            for (int j = 0; j < nFeatures; j++)
+            {
+                double xDiff = xSub[rowOff + j] - xMeans[j];
+                sxyArr[j] += xDiff * yDiff;
+                sxxArr[j] += xDiff * xDiff;
+            }
         }
 
-        // Predict on test set using correlation-weighted features
-        double ssTot = 0, ssRes = 0;
-        double testYMean = testY.Average();
+        double maxCorr = double.NegativeInfinity;
+        for (int j = 0; j < nFeatures; j++)
+        {
+            double sxx = sxxArr[j];
+            xStds[j] = Math.Sqrt(sxx / nTrain);
+            double corr = (sxx > 1e-10 && syy > 1e-10) ? sxyArr[j] / Math.Sqrt(sxx * syy) : 0.0;
+            correlations[j] = corr;
+            if (j == 0 || corr > maxCorr)
+                maxCorr = corr;
+        }
+        double absMaxCorr = Math.Abs(maxCorr);
 
-        for (int i = 0; i < testX.Count; i++)
+        // Predict on test set using correlation-weighted features
+        double testYMean = 0;
+        for (int i = testStart; i < testEnd; i++)
+            testYMean += yAll[i];
+        testYMean /= nTest;
+
+        double ssTot = 0, ssRes = 0;
+        for (int i = testStart; i < testEnd; i++)
         {
             double pred = yMean;
             double corrSum = 0;
+            int rowOff = i * nFeatures;
             for (int j = 0; j < nFeatures; j++)
             {
                 if (xStds[j] > 1e-10)
                 {
-                    double zScore = (testX[i][j] - xMeans[j]) / xStds[j];
-                    pred += correlations[j] * zScore * Math.Sqrt(trainY.Select(y => (y - yMean) * (y - yMean)).Average());
+                    double zScore = (xSub[rowOff + j] - xMeans[j]) / xStds[j];
+                    pred += correlations[j] * zScore * yStd;
                     corrSum += Math.Abs(correlations[j]);
                 }
             }
             if (corrSum > 0 && nFeatures > 1)
-                pred = yMean + (pred - yMean) / corrSum * Math.Abs(correlations.Max());
+                pred = yMean + (pred - yMean) / corrSum * absMaxCorr;
 
-            double residual = testY[i] - pred;
+            double residual = yAll[i] - pred;
             ssRes += residual * residual;
-            ssTot += (testY[i] - testYMean) * (testY[i] - testYMean);
+            double testDiff = yAll[i] - testYMean;
+            ssTot += testDiff * testDiff;
         }
 
         return ssTot > 1e-10 ? 1 - ssRes / ssTot : 0;
@@ -326,15 +348,15 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
         if (_selectedIndices is null)
             throw new InvalidOperationException("SequentialFeatureSelector has not been fitted.");
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
+        for (int j = 0; j < _selectedIndices.Length; j++)
+        {
+            if ((uint)_selectedIndices[j] >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(
+                    nameof(data),
+                    $"Selected feature index {_selectedIndices[j]} is outside the input columns [0, {data.Columns}).");
+        }
 
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(result);
+        return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

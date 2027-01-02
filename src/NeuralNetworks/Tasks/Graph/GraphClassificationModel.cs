@@ -392,8 +392,10 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
         };
 
         var trainGraphCount = NumOps.FromDouble(Math.Max(task.TrainGraphs.Count, 1));
+        int epochCount = Math.Max(epochs, 0);
+        var epochMeanLogLikelihoods = new T[epochCount];
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        for (int epoch = 0; epoch < epochCount; epoch++)
         {
             BuildCancellation.ThrowIfRequested();
             // Sum of label * log(prob) per graph; the cross-entropy is its negation
@@ -430,19 +432,25 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
             }
 
             // Mean over graphs, dividing before the sum so a Half total cannot overflow
-            double avgLoss = task.TrainGraphs.Count > 0
-                ? -NumOps.ToDouble(Engine.TensorSum(Engine.TensorDivideScalar(
+            if (task.TrainGraphs.Count > 0)
+            {
+                epochMeanLogLikelihoods[epoch] = Engine.TensorSum(Engine.TensorDivideScalar(
                     new Tensor<T>(graphLogLikelihoods, new[] { graphLogLikelihoods.Length }),
-                    trainGraphCount)))
-                : 0.0;
+                    trainGraphCount));
+            }
             double trainAcc = task.TrainGraphs.Count > 0 ? (double)correctTrain / task.TrainGraphs.Count : 0.0;
 
             // Validation accuracy
             double valAcc = EvaluateGraphs(task.ValGraphs, task.ValLabels);
 
-            history["train_loss"].Add(avgLoss);
             history["train_accuracy"].Add(trainAcc);
             history["val_accuracy"].Add(valAcc);
+        }
+
+        double[] meanLogLikelihoods = ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(epochMeanLogLikelihoods));
+        for (int epoch = 0; epoch < epochCount; epoch++)
+        {
+            history["train_loss"].Add(task.TrainGraphs.Count > 0 ? -meanLogLikelihoods[epoch] : 0.0);
         }
 
         // Set layers back to inference mode

@@ -79,67 +79,62 @@ public class ModalitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
             return;
         }
 
-        var X = new double[n, p];
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < p; j++)
-                X[i, j] = NumOps.ToDouble(data[i, j]);
+        if (p == 0)
+        {
+            _modalityCounts = Array.Empty<int>();
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
 
         _modalityCounts = new int[p];
+        if (n == 0)
+        {
+            int emptySelect = Math.Min(_nFeaturesToSelect, p);
+            _selectedIndices = Enumerable.Range(0, emptySelect).ToArray();
+            IsFitted = true;
+            return;
+        }
+
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        var binCounts = new double[_nBins];
+        var smoothed = new double[_nBins];
+        int lastBin = _nBins - 1;
 
         for (int j = 0; j < p; j++)
         {
-            var col = new double[n];
+            double min = double.PositiveInfinity;
+            double max = double.NegativeInfinity;
+            bool hasValid = false;
             for (int i = 0; i < n; i++)
-                col[i] = X[i, j];
+            {
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                hasValid = true;
+                if (val < min) min = val;
+                if (val > max) max = val;
+            }
 
-            double min = col.Min();
-            double max = col.Max();
             double range = max - min;
-
-            if (range < 1e-10)
+            if (!hasValid || range < 1e-10 || double.IsNaN(range) || double.IsInfinity(range))
             {
                 _modalityCounts[j] = 1; // Constant = unimodal
                 continue;
             }
 
             // Create histogram
-            var binCounts = new double[_nBins];
-            foreach (var val in col)
+            Array.Clear(binCounts, 0, _nBins);
+            for (int i = 0; i < n; i++)
             {
-                int bin = (int)((val - min) / range * (_nBins - 1));
-                bin = Math.Min(bin, _nBins - 1);
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                int bin = (int)((val - min) / range * lastBin);
+                if (bin < 0) bin = 0;
+                else if (bin > lastBin) bin = lastBin;
                 binCounts[bin]++;
             }
 
-            // Smooth histogram with simple moving average
-            var smoothed = new double[_nBins];
-            for (int b = 0; b < _nBins; b++)
-            {
-                int count = 0;
-                double sum = 0;
-                for (int k = Math.Max(0, b - 1); k <= Math.Min(_nBins - 1, b + 1); k++)
-                {
-                    sum += binCounts[k];
-                    count++;
-                }
-                smoothed[b] = sum / count;
-            }
-
-            // Count peaks (local maxima)
-            int peaks = 0;
-            for (int b = 1; b < _nBins - 1; b++)
-            {
-                if (smoothed[b] > smoothed[b - 1] && smoothed[b] > smoothed[b + 1] && smoothed[b] > 0)
-                {
-                    peaks++;
-                }
-            }
-
-            // Handle edge cases
-            if (peaks == 0 && smoothed.Max() > 0)
-                peaks = 1;
-
-            _modalityCounts[j] = peaks;
+            _modalityCounts[j] = CountSmoothedPeaks(binCounts, smoothed, _nBins);
         }
 
         int numToSelect = Math.Min(_nFeaturesToSelect, p);
@@ -390,15 +385,7 @@ public class ModalitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
             return result;
         }
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var fallback = new T[numRows, numCols];
-
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                fallback[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(fallback);
+        return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

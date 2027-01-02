@@ -440,11 +440,9 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     {
         var tensor = new Tensor<T>(shape);
         double scaleD = NumOps.ToDouble(scale);
-        var span = tensor.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = NumOps.FromDouble((Random.NextDouble() - 0.5) * scaleD);
-        }
+        var random = Random;
+        ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () => (random.NextDouble() - 0.5) * scaleD);
+        tensor.MarkModified();
 
         return tensor;
     }

@@ -664,10 +664,8 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
         double std = Math.Sqrt(2.0 / fan_in); // He initialization
 
         var random = RandomHelper.CreateSeededRandom(42);
-        for (int i = 0; i < weights.Length; i++)
-        {
-            weights.Data.Span[i] = NumOps.FromDouble(random.NextDouble() * 2 * std - std);
-        }
+        ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => random.NextDouble() * 2 * std - std);
+        weights.MarkModified();
 
         return weights;
     }

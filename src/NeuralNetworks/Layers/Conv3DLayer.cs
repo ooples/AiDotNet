@@ -566,15 +566,14 @@ public partial class Conv3DLayer<T> : LayerBase<T>, IShapeContract
         {
             var rng = RandomHelper.CreateSeededRandom(RandomSeed.Value);
             double s = NumOps.ToDouble(scale);
-            var span = _kernels.AsWritableSpan();
-            for (int i = 0; i < span.Length; i++)
-                span[i] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * s);
+            ConversionsHelper.FillFromSamples(_kernels.AsWritableSpan(), () => (rng.NextDouble() * 2.0 - 1.0) * s);
         }
         else
         {
             var randomKernels = Engine.TensorRandomUniformRange<T>(_kernels._shape, NumOps.Negate(scale), scale, Random.Next());
             randomKernels.AsSpan().CopyTo(_kernels.AsWritableSpan());
         }
+        _kernels.MarkModified();
 
         Engine.TensorFill(_biases, NumOps.Zero);
     }

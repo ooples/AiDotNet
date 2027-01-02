@@ -92,15 +92,6 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             return;
         }
 
-        // Convert to arrays (include target as last column)
-        var X = new double[n, p + 1];
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < p; j++)
-                X[i, j] = NumOps.ToDouble(data[i, j]);
-            X[i, p] = NumOps.ToDouble(target[i]); // Target is index p
-        }
-
         int targetIdx = p;
         int totalVars = p + 1;
 
@@ -109,6 +100,27 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         for (int i = 0; i < totalVars; i++)
             for (int j = 0; j < totalVars; j++)
                 _adjacencyMatrix[i, j] = (i != j);
+
+        if (n == 0 || p == 0)
+        {
+            _connectionStrengths = new double[p];
+            int emptySelect = Math.Min(_maxFeatures, p);
+            _selectedIndices = Enumerable.Range(0, emptySelect).ToArray();
+            IsFitted = true;
+            return;
+        }
+
+        // Convert to arrays (include target as last column)
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        double[] yFlat = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+        var X = new double[n, p + 1];
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * p;
+            for (int j = 0; j < p; j++)
+                X[i, j] = xFlat[rowOff + j];
+            X[i, p] = yFlat[i]; // Target is index p
+        }
 
         // PC algorithm: test conditional independence
         for (int condSize = 0; condSize <= _maxConditioningSetSize; condSize++)

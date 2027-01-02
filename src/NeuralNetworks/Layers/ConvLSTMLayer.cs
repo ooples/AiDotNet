@@ -583,11 +583,9 @@ public partial class ConvLSTMLayer<T> : LayerBase<T>, IShapeContract
     private void InitializeWeights(Tensor<T> weights)
     {
         double scale = Math.Sqrt(2.0 / (weights.Shape[0] * weights.Shape[1] * weights.Shape[2]));
-        var span = weights.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = NumOps.FromDouble((Random.NextDouble() - 0.5) * scale);
-        }
+        var random = Random;
+        ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => (random.NextDouble() - 0.5) * scale);
+        weights.MarkModified();
     }
 
     /// <summary>

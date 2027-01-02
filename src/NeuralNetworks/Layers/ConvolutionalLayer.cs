@@ -1378,10 +1378,12 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
                 int chunk = Math.Min(batchSize, total - offset);
                 rng.NextDoubles(tempBuf.AsSpan(0, chunk));
                 for (int j = 0; j < chunk; j++)
-                    span[offset + j] = NumOps.FromDouble((tempBuf[j] * 2.0 - 1.0) * bound);
+                    tempBuf[j] = (tempBuf[j] * 2.0 - 1.0) * bound;
+                ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(tempBuf, 0, chunk), span.Slice(offset, chunk));
                 offset += chunk;
             }
         }
+        _kernels.MarkModified();
 
         _biases.Fill(NumOps.Zero);
     }

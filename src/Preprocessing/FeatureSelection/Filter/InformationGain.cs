@@ -89,11 +89,33 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             }
         }
 
+        if (p == 0)
+        {
+            _informationGains = Array.Empty<double>();
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
+        _informationGains = new double[p];
+        if (n == 0)
+        {
+            int emptySelect = Math.Min(_nFeaturesToSelect, p);
+            _selectedIndices = Enumerable.Range(0, emptySelect).ToArray();
+            IsFitted = true;
+            return;
+        }
+
+        double[] xFlat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
+        double[] yFlat = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+
         // Compute target entropy
+        var labels = new int[n];
         var targetCounts = new Dictionary<int, int>();
         for (int i = 0; i < n; i++)
         {
-            int label = (int)Math.Round(NumOps.ToDouble(target[i]));
+            int label = (int)Math.Round(yFlat[i]);
+            labels[i] = label;
             if (!targetCounts.ContainsKey(label))
                 targetCounts[label] = 0;
             targetCounts[label]++;
@@ -107,44 +129,63 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
                 targetEntropy -= p_y * Math.Log(p_y);
         }
 
-        _informationGains = new double[p];
+        var binCounts = new int[_nBins];
+        var jointCounts = new Dictionary<(int, int), int>();
 
         for (int j = 0; j < p; j++)
         {
             // Discretize feature
-            double minVal = double.MaxValue, maxVal = double.MinValue;
+            double minVal = double.PositiveInfinity, maxVal = double.NegativeInfinity;
+            bool hasValid = false;
             for (int i = 0; i < n; i++)
             {
-                double val = NumOps.ToDouble(data[i, j]);
-                minVal = Math.Min(minVal, val);
-                maxVal = Math.Max(maxVal, val);
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                hasValid = true;
+                if (val < minVal) minVal = val;
+                if (val > maxVal) maxVal = val;
+            }
+
+            if (!hasValid)
+            {
+                _informationGains[j] = 0.0;
+                continue;
             }
 
             double range = maxVal - minVal;
-            if (range < 1e-10) range = 1;
-
-            var bins = new int[n];
-            for (int i = 0; i < n; i++)
+            if (double.IsNaN(range) || double.IsInfinity(range))
             {
-                double val = NumOps.ToDouble(data[i, j]);
-                bins[i] = Math.Min((int)(((val - minVal) / range) * _nBins), _nBins - 1);
+                _informationGains[j] = 0.0;
+                continue;
             }
+            if (range < 1e-10) range = 1.0;
 
             // Compute conditional entropy H(Y|X)
-            var binCounts = new int[_nBins];
-            var jointCounts = new Dictionary<(int, int), int>();
+            Array.Clear(binCounts, 0, _nBins);
+            jointCounts.Clear();
+            int validCount = 0;
 
             for (int i = 0; i < n; i++)
             {
-                int bin = bins[i];
-                int label = (int)Math.Round(NumOps.ToDouble(target[i]));
+                double val = xFlat[i * p + j];
+                if (double.IsNaN(val)) continue;
+                int bin = (int)(((val - minVal) / range) * _nBins);
+                if (bin < 0) bin = 0;
+                else if (bin >= _nBins) bin = _nBins - 1;
 
                 binCounts[bin]++;
+                validCount++;
 
-                var key = (bin, label);
+                var key = (bin, labels[i]);
                 if (!jointCounts.ContainsKey(key))
                     jointCounts[key] = 0;
                 jointCounts[key]++;
+            }
+
+            if (validCount == 0)
+            {
+                _informationGains[j] = 0.0;
+                continue;
             }
 
             double conditionalEntropy = 0;
@@ -152,7 +193,7 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             {
                 if (binCounts[b] == 0) continue;
 
-                double p_x = (double)binCounts[b] / n;
+                double p_x = (double)binCounts[b] / validCount;
                 double h_y_given_x = 0;
 
                 foreach (int label in targetCounts.Keys)
@@ -198,6 +239,14 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
         if (_selectedIndices is null)
             throw new InvalidOperationException("InformationGain has not been fitted.");
 
+        for (int j = 0; j < _selectedIndices.Length; j++)
+        {
+            if ((uint)_selectedIndices[j] >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(
+                    nameof(data),
+                    $"Selected column index {_selectedIndices[j]} is out of range for input with {data.Columns} columns.");
+        }
+
         if (data.Rows > 0 && _selectedIndices.Length > 0 &&
             Engine.GetType() == typeof(CpuEngine) &&
             !GraphMode.IsActive &&
@@ -207,15 +256,7 @@ public class InformationGain<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISup
             return SelectColumnsFastCpu(data, _selectedIndices);
         }
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
-
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(result);
+        return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
 
     private bool FitFastCpu(Matrix<T> data, Vector<T> target, int n, int p)
