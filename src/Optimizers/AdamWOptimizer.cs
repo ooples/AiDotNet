@@ -1134,9 +1134,10 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                 $"Learning-rate mask length ({mask.Length}) must match the flattened parameter length ({expectedLength}).",
                 nameof(_options.LearningRateMask));
         }
-        for (int i = 0; i < mask.Length; i++)
+        double[] multipliers = ConversionsHelper.ToDoubles<T>(mask.AsSpan());
+        for (int i = 0; i < multipliers.Length; i++)
         {
-            double multiplier = NumOps.ToDouble(mask[i]);
+            double multiplier = multipliers[i];
             if (double.IsNaN(multiplier) || double.IsInfinity(multiplier) || multiplier < 0.0)
             {
                 throw new ArgumentOutOfRangeException(

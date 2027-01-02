@@ -1872,11 +1872,11 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
                     ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span)), span.Length));
 #endif
-        var numOps = MathHelper.GetNumericOperations<T>();
+        double[] values = ConversionsHelper.ToDoubles<T>(span);
         double total = 0.0;
-        for (int i = 0; i < span.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            double v = numOps.ToDouble(span[i]);
+            double v = values[i];
             total += v * v;
         }
 
@@ -1902,9 +1902,10 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             return;
         }
 #endif
-        var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < span.Length; i++)
-            span[i] = numOps.FromDouble(numOps.ToDouble(span[i]) * scale);
+        double[] values = ConversionsHelper.ToDoubles<T>(span);
+        for (int i = 0; i < values.Length; i++)
+            values[i] *= scale;
+        ConversionsHelper.FromDoubles<T>(values, span);
     }
 
 #if NET7_0_OR_GREATER

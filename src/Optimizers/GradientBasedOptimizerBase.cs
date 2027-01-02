@@ -2331,10 +2331,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
                         var numOps = MathHelper.GetNumericOperations<T>();
                         var oneHot = new Tensor<T>(tensorPredictions.Shape.ToArray());
-                        int batchElements = tensorY.Length;
+                        var oneHotSpan = oneHot.AsWritableSpan();
+                        double[] rawVals = ConversionsHelper.ToDoubles<T>(tensorY.AsSpan());
+                        int batchElements = rawVals.Length;
                         for (int i = 0; i < batchElements; i++)
                         {
-                            double rawVal = numOps.ToDouble(tensorY[i]);
+                            double rawVal = rawVals[i];
                             int classIdx = (int)rawVal;
                             if (rawVal != classIdx)
                             {
@@ -2346,7 +2348,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                                 throw new ArgumentOutOfRangeException(nameof(y),
                                     $"Class index {classIdx} at position {i} is out of range [0, {numClasses}).");
                             }
-                            oneHot[i * numClasses + classIdx] = numOps.One;
+                            oneHotSpan[i * numClasses + classIdx] = numOps.One;
                         }
                         tensorY = oneHot;
                     }
@@ -7385,9 +7387,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 }
                 return;
             }
-            var span = grad.Data.Span;
-            for (int i = 0; i < span.Length; i++)
-                span[i] = numOps.FromDouble(numOps.ToDouble(span[i]) * scale);
+            var scaled = AiDotNetEngine.Current.TensorMultiplyScalar(grad, numOps.FromDouble(scale));
+            scaled.AsSpan().CopyTo(grad.AsWritableSpan());
         }
 
         foreach (var kvp in context.Gradients)

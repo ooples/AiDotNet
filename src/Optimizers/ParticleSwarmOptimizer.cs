@@ -106,12 +106,12 @@ public partial class ParticleSwarmOptimizer<T, TInput, TOutput> : OptimizerBase<
         var velocities = new List<Vector<T>>();
         for (int i = 0; i < _psoOptions.SwarmSize; i++)
         {
-            var velocity = new Vector<T>(dimensions);
+            var velocityDoubles = new double[dimensions];
             for (int j = 0; j < dimensions; j++)
             {
-                velocity[j] = NumOps.FromDouble(Random.NextDouble() * 0.1 - 0.05);
+                velocityDoubles[j] = Random.NextDouble() * 0.1 - 0.05;
             }
-            velocities.Add(velocity);
+            velocities.Add(new Vector<T>(ConversionsHelper.FromDoubles<T>(velocityDoubles)));
         }
 
         // Initialize personal bests with current particles

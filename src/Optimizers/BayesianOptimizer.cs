@@ -118,18 +118,16 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
 
         // Initial random sampling - use paramCount (model parameters), not inputSize (features)
         _sampledPoints = new Matrix<T>(_options.InitialSamples, paramCount);
-        _sampledValues = new Vector<T>(_options.InitialSamples);
+        var sampledValuesData = new T[_options.InitialSamples];
+        var sampledPointsSpan = _sampledPoints.AsWritableSpan();
 
         // Evaluate the first solution we already created
         BuildCancellation.ThrowIfRequested();
         var firstStepData = EvaluateSolution(firstSolution, inputData);
         UpdateBestSolution(firstStepData, ref bestStepData);
         var firstParams = InterfaceGuard.Parameterizable(firstSolution).GetParameters();
-        for (int j = 0; j < firstParams.Length; j++)
-        {
-            _sampledPoints[0, j] = firstParams[j];
-        }
-        _sampledValues[0] = firstStepData.FitnessScore;
+        firstParams.AsSpan().CopyTo(sampledPointsSpan.Slice(0, firstParams.Length));
+        sampledValuesData[0] = firstStepData.FitnessScore;
 
         // Continue with remaining initial samples
         for (int i = 1; i < _options.InitialSamples; i++)
@@ -140,14 +138,10 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
             UpdateBestSolution(stepData, ref bestStepData);
             var parameters = InterfaceGuard.Parameterizable(randomSolution).GetParameters();
 
-            // Set values in the matrix and vector using indexing
-            for (int j = 0; j < parameters.Length; j++)
-            {
-                _sampledPoints[i, j] = parameters[j];
-            }
-
-            _sampledValues[i] = stepData.FitnessScore;
+            parameters.AsSpan().CopyTo(sampledPointsSpan.Slice(i * paramCount, parameters.Length));
+            sampledValuesData[i] = stepData.FitnessScore;
         }
+        _sampledValues = new Vector<T>(sampledValuesData);
 
         for (int iteration = _options.InitialSamples; iteration < _options.MaxIterations; iteration++)
         {
@@ -239,13 +233,15 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
 
     private Vector<T> GenerateRandomPoint(int dimensions)
     {
-        var point = new T[dimensions];
+        var point = new double[dimensions];
+        double range = _options.UpperBound - _options.LowerBound;
+        double lower = _options.LowerBound;
         for (int i = 0; i < dimensions; i++)
         {
-            point[i] = NumOps.FromDouble(Random.NextDouble() * (_options.UpperBound - _options.LowerBound) + _options.LowerBound);
+            point[i] = Random.NextDouble() * range + lower;
         }
 
-        return new Vector<T>(point);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(point));
     }
 
     /// <summary>

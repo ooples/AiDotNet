@@ -599,27 +599,24 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         double adjustmentScale,
         double signFlipProbability)
     {
-        var newParameters = new Vector<T>(parameters.Length);
+        int n = parameters.Length;
+        var factors = new double[n];
 
-        for (int i = 0; i < parameters.Length; i++)
+        for (int i = 0; i < n; i++)
         {
             // Generate a random adjustment factor
             double factor = 1.0 + ((Random.NextDouble() * 2.0 - 1.0) * adjustmentScale);
 
-            // Apply the adjustment
-            T originalValue = parameters[i];
-            T newValue = NumOps.Multiply(originalValue, NumOps.FromDouble(factor));
-
             // Add some probability of the parameter flipping sign
             if (Random.NextDouble() < signFlipProbability)
             {
-                newValue = NumOps.Negate(newValue);
+                factor = -factor;
             }
 
-            newParameters[i] = newValue;
+            factors[i] = factor;
         }
 
-        return newParameters;
+        return Engine.Multiply(parameters, new Vector<T>(ConversionsHelper.FromDoubles<T>(factors)));
     }
 
     /// <summary>
@@ -3675,16 +3672,15 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             }
         }
 
-        var solution = new Vector<T>(lowerBounds.Length);
-        for (int i = 0; i < lowerBounds.Length; i++)
+        int n = lowerBounds.Length;
+        var fractions = new double[n];
+        for (int i = 0; i < n; i++)
         {
-            // Generate random value between lower and upper bounds
-            var range = NumOps.Subtract(upperBounds[i], lowerBounds[i]);
-            var randomFraction = NumOps.FromDouble(Random.NextDouble());
-            var randomValue = NumOps.Add(lowerBounds[i], NumOps.Multiply(range, randomFraction));
-            solution[i] = randomValue;
+            fractions[i] = Random.NextDouble();
         }
-        return solution;
+        var range = Engine.Subtract(upperBounds, lowerBounds);
+        var offset = Engine.Multiply(range, new Vector<T>(ConversionsHelper.FromDoubles<T>(fractions)));
+        return Engine.Add(lowerBounds, offset);
     }
 
     /// <summary>
@@ -3912,12 +3908,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             if (nnCloneParameterizable.ParameterCount > 0)
             {
                 var current = nnCloneParameterizable.GetParameters();
-                var perturbed = new Vector<T>(current.Length);
+                var currentDoubles = ConversionsHelper.ToDoubles<T>(current.AsSpan());
+                var noisyDoubles = new double[currentDoubles.Length];
                 // The shared generator, so a seeded run perturbs identically. A fresh secure
                 // generator here would reintroduce the nondeterminism Options.Seed exists to
                 // remove, and this perturbation seeds every candidate the search starts from.
                 var rng = Random;
-                for (int i = 0; i < current.Length; i++)
+                for (int i = 0; i < currentDoubles.Length; i++)
                 {
                     // Gaussian noise ~ N(0, σ²) where σ = max(|current[i]|, ε) * 0.1.
                     // Box-Muller transform: two uniforms → one Gaussian. The
@@ -3928,12 +3925,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                     double u2 = rng.NextDouble();
                     if (u1 < 1e-15) u1 = 1e-15; // log(0) guard
                     double gaussian = System.Math.Sqrt(-2.0 * System.Math.Log(u1)) * System.Math.Cos(2.0 * System.Math.PI * u2);
-                    double currentDouble = Convert.ToDouble(current[i]);
+                    double currentDouble = currentDoubles[i];
                     double sigma = System.Math.Max(System.Math.Abs(currentDouble), 1e-3) * 0.1;
-                    double noisy = currentDouble + gaussian * sigma;
-                    perturbed[i] = NumOps.FromDouble(noisy);
+                    noisyDoubles[i] = currentDouble + gaussian * sigma;
                 }
-                nnCloneParameterizable.SetParameters(perturbed);
+                nnCloneParameterizable.SetParameters(new Vector<T>(ConversionsHelper.FromDoubles<T>(noisyDoubles)));
             }
             return nnClone;
         }

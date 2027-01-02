@@ -113,9 +113,9 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             foreach (var parameter in context.Parameters)
             {
                 if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient)) continue;
-                var span = gradient.AsSpan();
+                var gradDoubles = ConversionsHelper.ToDoubles<T>(gradient.AsSpan());
                 var sum = _accumulated.GetOrAdd(parameter, () => new double[parameter.Length]);
-                for (int i = 0; i < sum.Length; i++) sum[i] += NumOps.ToDouble(span[i]);
+                for (int i = 0; i < sum.Length; i++) sum[i] += gradDoubles[i];
             }
             if (call == 0 || call % period != 0) return;
         }
@@ -132,16 +132,11 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             else
             {
                 // A parameter without a gradient keeps the zeros.
-                g = new double[parameter.Length];
-                if (SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient))
-                {
-                    var gradientSpan = gradient.AsSpan();
-                    for (int i = 0; i < g.Length; i++) g[i] = NumOps.ToDouble(gradientSpan[i]);
-                }
+                g = SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient)
+                    ? ConversionsHelper.ToDoubles<T>(gradient.AsSpan())
+                    : new double[parameter.Length];
             }
-            var valueSpan = parameter.AsSpan();
-            var values = new double[parameter.Length];
-            for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(valueSpan[i]);
+            var values = ConversionsHelper.ToDoubles<T>(parameter.AsSpan());
             parameters.Add(parameter);
             groups.Add((values, g, _state.GetOrAdd(parameter, () => Initial(values))));
         }
@@ -149,9 +144,7 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         Step(groups, parameters);
         for (int k = 0; k < parameters.Count; k++)
         {
-            var span = parameters[k].AsWritableSpan();
-            var values = groups[k].Values;
-            for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(values[i]);
+            ConversionsHelper.FromDoubles<T>(groups[k].Values, parameters[k].AsWritableSpan());
         }
     }
 
