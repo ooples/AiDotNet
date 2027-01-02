@@ -129,7 +129,8 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         if (taskBatch.Tasks.Length == 0)
             return NumOps.Zero;
 
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
+        var entropies = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
 
@@ -138,13 +139,8 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             var finalParams = AdaptSkills(task, initParams, out var gating);
 
             ParamModel.SetParameters(finalParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // Entropy bonus for diverse skill usage
-            var totalLoss = NumOps.Subtract(queryLoss,
-                NumOps.Multiply(NumOps.FromDouble(_algoOptions.SkillEntropyBonus), GatingEntropy(gating)));
-
-            losses.Add(totalLoss);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+            entropies.Add(GatingEntropy(gating));
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
 
@@ -153,7 +149,11 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _skillBasis, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeDiscoRLLoss);
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _gatingParams, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeDiscoRLLoss);
 
-        return ComputeMean(losses);
+        // Entropy bonus for diverse skill usage
+        var totalLosses = Engine.Subtract(
+            new Vector<T>(queryLosses),
+            Engine.Multiply(new Vector<T>(entropies), NumOps.FromDouble(_algoOptions.SkillEntropyBonus)));
+        return totalLosses.Length == 0 ? NumOps.Zero : Engine.Mean(totalLosses);
     }
 
     /// <inheritdoc/>
@@ -261,21 +261,30 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
 
     private double ComputeDiscoRLLoss(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>(taskBatch.Tasks.Length);
+        var queryLosses = new List<T>(taskBatch.Tasks.Length);
+        var entropies = new List<T>(taskBatch.Tasks.Length);
         var initParams = ParamModel.GetParameters();
         T entropyBonus = NumOps.FromDouble(_algoOptions.SkillEntropyBonus);
         foreach (var task in taskBatch.Tasks)
         {
             var fp = AdaptSkills(task, initParams, out var gating);
             ParamModel.SetParameters(fp);
-            T queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // Include entropy bonus to match MetaTrain objective
-            losses.Add(NumOps.Subtract(queryLoss, NumOps.Multiply(entropyBonus, GatingEntropy(gating))));
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+            entropies.Add(GatingEntropy(gating));
         }
         ParamModel.SetParameters(initParams);
 
+        if (queryLosses.Count == 0)
+        {
+            return 0.0;
+        }
+
+        // Include entropy bonus to match MetaTrain objective
+        var totalLosses = Engine.Subtract(
+            new Vector<T>(queryLosses),
+            Engine.Multiply(new Vector<T>(entropies), entropyBonus));
+
         // The SPSA callback contract is a double; the batch mean is reduced in T and converted once.
-        return NumOps.ToDouble(ComputeMean(losses));
+        return NumOps.ToDouble(Engine.Mean(totalLosses));
     }
 }

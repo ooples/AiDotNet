@@ -18083,18 +18083,13 @@ public static partial class LayerHelper<T>
         int sequenceLength = 756,
         double dropoutRate = 0.1)
     {
-        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): normalisation,
-        // a ReLU feed-forward network and dropout; then normalisation, dropout and the second feed-forward network that
-        // emits each firm's score. LayerNormalization normalises each firm across its feature channels rather than
-        // across the firm axis, avoiding small-universe batch-statistic collapse and train/eval drift while remaining
-        // strictly permutation-equivariant across assets. Firms interact only through the GAT layer's attention over
-        // their TMFG neighbours.
-        if (hiddenDimension > 1)
-            yield return new LayerNormalizationLayer<T>();
+        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): a ReLU
+        // feed-forward network and dropout, then dropout and the second feed-forward network that emits each firm's
+        // score. Per-asset LayerNormalization across feature channels is omitted because it normalizes each asset
+        // independently to zero mean and unit variance, erasing cross-asset signal strength differences that the
+        // score head needs to rank assets (especially on small universes).
         yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-        if (hiddenDimension > 1)
-            yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
         // Linear score head: ForecastNative applies ReLU so inference emits non-negative scores with exact zeros
         // (for the sum-normalizing Importance Layer), while SharpeTrainingLoss uses a smooth softplus surrogate so

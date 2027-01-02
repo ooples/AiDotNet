@@ -166,10 +166,9 @@ public partial class BASIC<T> : VisionLanguageModelBase<T>, IContrastiveVisionLa
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
-        var preprocessed = PreprocessImage(image);
         if (IsOnnxMode && OnnxImageEncoder is not null)
-            return L2Normalize(OnnxImageEncoder.Run(preprocessed));
-        var c = preprocessed;
+            return L2Normalize(OnnxImageEncoder.Run(PreprocessImage(image)));
+        var c = PreprocessPredictImage(image);
         foreach (var l in Layers)
             c = l.Forward(c);
         return L2Normalize(c);
@@ -258,9 +257,9 @@ public partial class BASIC<T> : VisionLanguageModelBase<T>, IContrastiveVisionLa
         // EncodeImage do — both call PreprocessImage. Without this the
         // ONNX fast path would diverge silently from native (different
         // mean / std offsets reach the model), which is hard to debug.
-        var current = PreprocessImage(input);
         if (IsOnnxMode && OnnxImageEncoder is not null)
-            return OnnxImageEncoder.Run(current);
+            return OnnxImageEncoder.Run(PreprocessImage(input));
+        var current = PreprocessPredictImage(input);
         SetTrainingMode(false);
         foreach (var layer in Layers)
             current = layer.Forward(current);
@@ -273,6 +272,10 @@ public partial class BASIC<T> : VisionLanguageModelBase<T>, IContrastiveVisionLa
     /// <inheritdoc />
     protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
         NormalizeImage(image, _options.ImageMean, _options.ImageStd);
+
+    /// <inheritdoc />
+    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input) =>
+        PreprocessPredictImage(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;

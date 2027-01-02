@@ -28,6 +28,8 @@ public class EfficientNetOptions : ModelHyperparameterOptions
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         Variant = other.Variant;
         NumClasses = other.NumClasses;
         InputChannels = other.InputChannels;

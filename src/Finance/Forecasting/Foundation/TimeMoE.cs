@@ -299,12 +299,6 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
-    /// <inheritdoc />
-    // TimeMoE extracts per-instance RevIN statistics via ComputeInstanceStats (.ToArray() on the host)
-    // and builds per-batch leaf tensors in NormalizeWithStats/DenormalizeForecast; a compile-once fused
-    // plan would freeze step 1's statistics and perturb MoE/dropout state during failed trace fallback.
-    private protected override bool HostPreprocessesTrainingInput => _useNativeMode;
-
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -390,58 +384,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-    {
-        // Single source of truth for the per-instance statistics: ComputeInstanceStats. ForwardNative
-        // computes the stats once and calls NormalizeWithStats directly, so the normalization pass does
-        // not recompute mean/std a second time on large context lengths.
-        ComputeInstanceStats(input, out var means, out var stds);
-        return NormalizeWithStats(input, means, stds);
-    }
-
-    /// <summary>
-    /// Normalizes each instance to zero mean / unit variance using the supplied per-instance statistics
-    /// (as produced by <see cref="ComputeInstanceStats"/>), avoiding a redundant statistics pass when the
-    /// caller has already computed them.
-    /// </summary>
-    private Tensor<T> NormalizeWithStats(Tensor<T> input, T[] means, T[] stds)
-    {
-        int batchSize = input.Rank > 1 ? input.Shape[0] : 1;
-        int seqLen = input.Rank > 1 ? input.Shape[1] : input.Length;
-        // Row b of the leading batchSize * seqLen values becomes (x - mean_b) / std_b (mean 0, std 1 past the
-        // given statistics); anything after those rows stays zero.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        int covered = Math.Min(batchSize * seqLen, input.Length);
-        if (covered <= 0 || seqLen <= 0)
-            return new Tensor<T>(input._shape);
-        // covered is batchSize * seqLen or the whole input, so it is always a whole number of rows.
-        int fullRows = covered / seqLen;
-        var meanColumn = StatColumn(means, fullRows);
-        var stdColumn = StatColumn(stds, fullRows);
-        var flat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
-        var pieces = new List<Tensor<T>>(3);
-        if (fullRows > 0)
-        {
-            var rows = Engine.Reshape(Engine.TensorNarrow(flat, 0, 0, fullRows * seqLen), new[] { fullRows, seqLen });
-            var shape = rows._shape;
-            var normalized = Engine.TensorDivide(
-                Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.TensorNarrow(meanColumn, 0, 0, fullRows), shape)),
-                Engine.TensorBroadcastTo(Engine.TensorNarrow(stdColumn, 0, 0, fullRows), shape));
-            pieces.Add(Engine.Reshape(normalized, new[] { normalized.Length }));
-        }
-
-        if (covered < input.Length)
-            pieces.Add(new Tensor<T>(new[] { input.Length - covered }));
-
-        var joined = pieces.Count == 1 ? pieces[0] : Engine.TensorConcatenate(pieces.ToArray(), 0);
-        return Engine.Reshape(joined.Contiguous(), input._shape);
-    }
-
-    /// <summary>
-    /// The statistics as a [rows, 1] column. Both callers take them from <see cref="ComputeInstanceStats"/>,
-    /// which yields one value per row.
-    /// </summary>
-    private static Tensor<T> StatColumn(T[] values, int rows)
-        => new Tensor<T>(new[] { rows, 1 }, new Vector<T>(values));
+        => NormalizeInstanceReversibly(input, InstanceVarianceEpsilon, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -473,18 +416,10 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
         // semantics is applied by the attention block's own mask config, not
         // at this orchestration layer.
         //
-        // RevIN (reversible instance normalization): Time-MoE normalizes each
-        // series to zero mean / unit variance, forecasts in that normalized
-        // space, then REVERSES the normalization on the forecast so it returns
-        // to the input series' original level and scale. Without the reverse
-        // step two constant series at different levels (e.g. all-0.1 vs all-0.9)
-        // both normalize to ~0 and produce an identical forecast — a degenerate
-        // uniform-output collapse. Capture the per-instance statistics BEFORE
-        // normalizing so the forecast can be de-normalized below.
-        ComputeInstanceStats(input, out var instanceMeans, out var instanceStds);
-        // Reuse the stats just computed instead of ApplyInstanceNormalization(input), which would run
-        // ComputeInstanceStats a second time — one statistics pass per forward, not two.
-        var current = NormalizeWithStats(input, instanceMeans, instanceStds);
+        // RevIN (reversible instance normalization): use ForecastingModelBase's shared tensor-based
+        // normalization so per-batch mean/std stay inside the recorded compiled training graph instead
+        // of freezing the first batch's statistics via host .ToArray() copies (#3465).
+        var current = NormalizeInstanceReversibly(input, InstanceVarianceEpsilon, out var instanceMeans, out var instanceStds);
         bool addedBatchDim = false;
         if (current.Rank == 1)
         {
@@ -506,75 +441,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
 
-        return DenormalizeForecast(current, instanceMeans, instanceStds);
-    }
-
-    /// <summary>
-    /// Computes the per-instance mean and standard deviation of the context
-    /// series, matching <see cref="ApplyInstanceNormalization"/>'s statistics, so
-    /// <see cref="DenormalizeForecast"/> can reverse the normalization (RevIN).
-    /// </summary>
-    private void ComputeInstanceStats(Tensor<T> input, out T[] means, out T[] stds)
-    {
-        int batchSize = input.Rank > 1 ? input.Shape[0] : 1;
-        int seqLen = input.Rank > 1 ? input.Shape[1] : input.Length;
-        // Row b is the flat values [b * seqLen, (b + 1) * seqLen): mean, then sqrt(population variance + 1e-5).
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        T count = NumOps.FromDouble(seqLen);
-        var rows = Engine.Reshape(
-            Engine.TensorNarrow(Engine.Reshape(input.Contiguous(), new[] { input.Length }), 0, 0, batchSize * seqLen),
-            new[] { batchSize, seqLen });
-        var mean = Engine.TensorDivideScalar(Engine.ReduceSum(rows, new[] { 1 }, true), count);
-        var centered = Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(mean, rows._shape));
-        var variance = Engine.TensorDivideScalar(Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 1 }, true), count);
-        var std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(InstanceVarianceEpsilon)));
-        if ((!TensorReductionHelper.AllFinite(Engine, mean) || !TensorReductionHelper.AllFinite(Engine, std))
-            && TensorReductionHelper.AllFinite(Engine, rows))
-        {
-            // In Half the sum of squared deviations passes 65504 long before the std does, which made the std
-            // infinite: take the statistics in units of each row's max |x| instead.
-            (_, mean, std) = TensorReductionHelper.StandardizeRescaled(Engine, rows, new[] { 1 }, InstanceVarianceEpsilon, seqLen);
-        }
-
-        means = mean.ToArray();
-        stds = std.ToArray();
-    }
-
-    /// <summary>
-    /// Reverses the instance normalization on the forecast: for each instance,
-    /// <c>forecast[h] = forecast[h] * std + mean</c>. <see cref="ForwardNative"/>
-    /// is on BOTH the training and the inference forward, so the affine is applied
-    /// through the autograd engine (the per-instance std/mean are constant leaf
-    /// tensors) — a raw element-wise write would sever the tape and zero the
-    /// training gradient.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast, T[] means, T[] stds)
-    {
-        int batchSize = forecast.Rank > 1 ? forecast.Shape[0] : 1;
-        if (batchSize <= 0 || forecast.Length % batchSize != 0)
-            return forecast;
-
-        // Broadcast the per-instance std/mean across the horizon with small [batch, 1] leaf tensors and
-        // the tape-tracked broadcast engine ops (out = out*std + mean), instead of materializing two full
-        // [batch, horizon] tensors + O(batch*horizon) host writes every forward. The [batch, 1] leaves are
-        // allocated fresh per forward, so gradients flow back into the forecast head and gradient
-        // accumulation / concurrent forwards stay correct (no shared, in-place-rewritten buffer). Mirrors
-        // the sibling RevIN forecasters (FlowState / Kronos / LagLlama / TFC / TimeGPT).
-        var stdT = new Tensor<T>(new[] { batchSize, 1 });
-        var meanT = new Tensor<T>(new[] { batchSize, 1 });
-        for (int b = 0; b < batchSize; b++)
-        {
-            meanT.Data.Span[b] = b < means.Length ? means[b] : NumOps.Zero;
-            stdT.Data.Span[b] = b < stds.Length ? stds[b] : NumOps.One;
-        }
-
-        // Engine.Reshape has no autodiff GradFn (view-only), so only reshape when the forecast isn't
-        // already [batch, horizon]; the batched training path is rank-2 and keeps the tape intact.
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batchSize, forecast.Length / batchSize }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
+        return DenormalizeInstance(current, instanceMeans, instanceStds);
     }
 
     /// <inheritdoc/>

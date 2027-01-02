@@ -827,33 +827,8 @@ public partial class UniTS<T> : ForecastingModelBase<T>
 
         SetTrainingMode(false);
 
-        // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-            {
-                if (t < sample.Length)
-                {
-                    values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-                }
-            }
-
-            values.Sort();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * values.Count), values.Count - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-
-        return result;
+        // Compute quantiles (delegates to ForecastingModelBase with NaN-first & ragged-sample safety)
+        return ComputeSortedSampleQuantiles(samples, quantiles, _forecastHorizon);
     }
 
     /// <summary>
@@ -965,13 +940,18 @@ public partial class UniTS<T> : ForecastingModelBase<T>
         var reconstruction = _useNativeMode ? Forward(input) : ForecastOnnx(input);
 
         // Compute reconstruction error as anomaly score
-        var anomalyScores = new Tensor<T>(input._shape);
-        for (int i = 0; i < input.Length && i < reconstruction.Length; i++)
-        {
-            var diff = NumOps.Subtract(input.Data.Span[i], reconstruction.Data.Span[i]);
-            anomalyScores.Data.Span[i] = NumOps.Abs(diff);
-        }
+        int minLen = Math.Min(input.Length, reconstruction.Length);
+        if (minLen == 0)
+            return new Tensor<T>(input._shape);
 
+        var inputSlice = Engine.TensorNarrow(Engine.Reshape(input.Contiguous(), new[] { input.Length }), 0, 0, minLen);
+        var reconSlice = Engine.TensorNarrow(Engine.Reshape(reconstruction.Contiguous(), new[] { reconstruction.Length }), 0, 0, minLen);
+        var absDiff = Engine.TensorAbs(Engine.TensorSubtract(inputSlice, reconSlice));
+        if (minLen == input.Length)
+            return Engine.Reshape(absDiff, input._shape);
+
+        var anomalyScores = new Tensor<T>(input._shape);
+        absDiff.Contiguous().Data.Span.CopyTo(anomalyScores.Data.Span);
         return anomalyScores;
     }
 
@@ -1000,16 +980,38 @@ public partial class UniTS<T> : ForecastingModelBase<T>
         // If mask provided, only replace missing values
         if (mask is not null)
         {
-            var result = new Tensor<T>(input._shape);
-            for (int i = 0; i < input.Length; i++)
+            if (input.Length == 0)
+                return new Tensor<T>(input._shape);
+
+            var maskFull = new Tensor<T>(new[] { input.Length });
+            maskFull.Fill(NumOps.One);
+            int maskCopyLen = Math.Min(input.Length, mask.Length);
+            if (maskCopyLen > 0)
+                mask.Contiguous().Data.Span.Slice(0, maskCopyLen).CopyTo(maskFull.Data.Span);
+
+            var keep = Engine.TensorGreaterThan(maskFull, NumOps.FromDouble(0.5));
+            var inputFlat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
+            var imputedFlat = Engine.Reshape(imputed.Contiguous(), new[] { imputed.Length });
+            var imputedAligned = imputedFlat.Length >= input.Length
+                ? Engine.TensorNarrow(imputedFlat, 0, 0, input.Length)
+                : imputedFlat;
+            if (imputedAligned.Length < input.Length)
             {
-                // Use imputed value where mask is 0 (missing), original where mask is 1 (present)
-                var maskValue = i < mask.Length ? NumOps.ToDouble(mask.Data.Span[i]) : 1.0;
-                result.Data.Span[i] = maskValue > 0.5
-                    ? input.Data.Span[i]
-                    : imputed.Data.Span[i];
+                var tailMask = Engine.TensorNarrow(maskFull, 0, imputedAligned.Length, input.Length - imputedAligned.Length).Cast<double>().AsSpan();
+                for (int i = 0; i < tailMask.Length; i++)
+                {
+                    if (tailMask[i] <= 0.5)
+                        throw new InvalidOperationException("The model did not return predictions for all missing input values.");
+                }
+
+                var padded = new Tensor<T>(new[] { input.Length });
+                if (imputedAligned.Length > 0)
+                    imputedAligned.Data.Span.CopyTo(padded.Data.Span);
+                imputedAligned = padded;
             }
-            return result;
+            // Use TensorWhere so NaN entries at masked positions (keep == 0) are replaced instead of 0 * NaN = NaN.
+            var combined = Engine.TensorWhere(keep, inputFlat, imputedAligned);
+            return Engine.Reshape(combined, input._shape);
         }
 
         return imputed;

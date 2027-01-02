@@ -88,6 +88,10 @@ public partial class REINFORCEAgent<T> : DeepReinforcementLearningAgentBase<T>, 
     /// <inheritdoc/>
     public override int FeatureCount => _reinforceOptions.StateSize;
 
+    /// <inheritdoc/>
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => AiDotNet.ReinforcementLearning.Training.LearningSchedule.EveryEpisode;
+
     public REINFORCEAgent() : this(new REINFORCEOptions<T>()) { }
 
     public REINFORCEAgent(REINFORCEOptions<T> options)

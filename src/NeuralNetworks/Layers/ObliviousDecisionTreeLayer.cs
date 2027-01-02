@@ -355,22 +355,13 @@ public partial class ObliviousDecisionTreeLayer<T> : LayerBase<T>, IShapeContrac
     private void InitializeParameters(double scale, Random random)
     {
         // Initialize feature selection weights (uniform, will be softmaxed)
-        for (int i = 0; i < _featureSelectionWeights.Length; i++)
-        {
-            _featureSelectionWeights[i] = NumOps.FromDouble(random.NextGaussian() * scale);
-        }
+        ConversionsHelper.FillFromSamples(_featureSelectionWeights.AsWritableSpan(), () => random.NextGaussian() * scale);
 
         // Initialize thresholds to small random values
-        for (int i = 0; i < _thresholds.Length; i++)
-        {
-            _thresholds[i] = NumOps.FromDouble(random.NextGaussian() * scale * 0.1);
-        }
+        ConversionsHelper.FillFromSamples(_thresholds.AsWritableSpan(), () => random.NextGaussian() * scale * 0.1);
 
         // Initialize leaf values
-        for (int i = 0; i < _leafValues.Length; i++)
-        {
-            _leafValues[i] = NumOps.FromDouble(random.NextGaussian() * scale);
-        }
+        ConversionsHelper.FillFromSamples(_leafValues.AsWritableSpan(), () => random.NextGaussian() * scale);
     }
 
     /// <summary>

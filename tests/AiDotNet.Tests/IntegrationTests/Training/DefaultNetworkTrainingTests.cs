@@ -303,6 +303,8 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
     {
         var own = Optimizer();
         var configured = Optimizer(epochs: 3);
+        // Putting the best epoch back also puts its schedule back, and the adapter's random start decides which one that is.
+        configured.GetOptions().RestoreBestModel = false;
         await Build((Builder)new Builder().ConfigureModel(Network(own)).ConfigureOptimizer(configured)
             .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 1, alpha: 1, freezeBaseLayer: true)), streaming);
 

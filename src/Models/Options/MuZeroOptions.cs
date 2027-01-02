@@ -66,6 +66,8 @@ public class MuZeroOptions<T> : ReinforcementLearningOptions<T>
         WarmupSteps = other.WarmupSteps;
         MaxGradientNorm = other.MaxGradientNorm;
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
 
         ObservationSize = other.ObservationSize;
         ActionSize = other.ActionSize;

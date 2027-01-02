@@ -34,6 +34,8 @@ public class UNINEXTOptions : CustomBackboneSegmentationOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;

@@ -42,6 +42,8 @@ public class SpeakerVerifierOptions : SpeakerRecognitionOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         SampleRate = other.SampleRate;
         EmbeddingDimension = other.EmbeddingDimension;
         HiddenDim = other.HiddenDim;

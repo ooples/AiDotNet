@@ -161,16 +161,22 @@ public partial class HyperbolicLinearLayer<T> : LayerBase<T>, IShapeContract
         var scale = Math.Sqrt(2.0 / (InputFeatures + OutputFeatures));
         var random = RandomHelper.CreateSeededRandom(42);
 
+        var weightVals = new double[OutputFeatures * InputFeatures];
+        var biasVals = new double[OutputFeatures];
         for (int o = 0; o < OutputFeatures; o++)
         {
             for (int i = 0; i < InputFeatures; i++)
             {
                 // Initialize weights in tangent space (small values)
-                _weights[o, i] = NumOps.FromDouble((random.NextDouble() - 0.5) * 2 * scale * 0.1);
+                weightVals[o * InputFeatures + i] = (random.NextDouble() - 0.5) * 2 * scale * 0.1;
             }
             // Scalar bias per output — added to ball coordinates after Möbius matmul
-            _biases[o] = NumOps.FromDouble((random.NextDouble() - 0.5) * 2 * 0.01);
+            biasVals[o] = (random.NextDouble() - 0.5) * 2 * 0.01;
         }
+        int wIdx = 0;
+        ConversionsHelper.FillFromSamples(_weights.AsWritableSpan(), () => weightVals[wIdx++]);
+        int bIdx = 0;
+        ConversionsHelper.FillFromSamples(_biases.AsWritableSpan(), () => biasVals[bIdx++]);
     }
 
     /// <summary>

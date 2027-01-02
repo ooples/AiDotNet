@@ -728,20 +728,23 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
         var codes = new Tensor<T>(new int[] { batchSize, _latentCodeSize });
         int width = _options.CategoricalCodeDimension;
         int continuousStart = _options.NumCategoricalCodes * width;
+        var raw = new double[batchSize * _latentCodeSize];
 
         for (int b = 0; b < batchSize; b++)
         {
+            int rowOffset = b * _latentCodeSize;
             for (int code = 0; code < _options.NumCategoricalCodes; code++)
             {
-                codes[b, code * width + random.Next(width)] = NumOps.One;
+                raw[rowOffset + code * width + random.Next(width)] = 1.0;
             }
 
             for (int c = continuousStart; c < _latentCodeSize; c++)
             {
-                codes[b, c] = NumOps.FromDouble(random.NextDouble() * 2.0 - 1.0);
+                raw[rowOffset + c] = random.NextDouble() * 2.0 - 1.0;
             }
         }
 
+        Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(codes.AsWritableSpan());
         return codes;
     }
 

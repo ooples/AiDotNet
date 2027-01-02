@@ -326,13 +326,9 @@ public partial class S4DLayer<T> : LayerBase<T>, IShapeContract
 
         // Log delta: initialize so delta ~ 0.001 to 0.1 (uniform in log space)
         // log(0.001) ~ -6.9, log(0.1) ~ -2.3
-        for (int i = 0; i < _innerDimension; i++)
-        {
-            // Use a moderate fixed delta for stable gradients
-            // (random deltas can cause numerical instability in gradient check)
-            double logVal = -6.9 + Random.NextDouble() * 4.6; // delta ~ [0.001, 0.1] per S4D paper
-            _logDelta[i] = NumOps.FromDouble(logVal);
-        }
+        Engine.TensorCopy(
+            Engine.TensorRandomUniformRange<T>(_logDelta._shape, NumOps.FromDouble(-6.9), NumOps.FromDouble(-2.3), Random.Next()),
+            _logDelta);
     }
 
     private void InitializeTensor(Tensor<T> tensor)

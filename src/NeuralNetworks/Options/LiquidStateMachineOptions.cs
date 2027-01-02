@@ -34,6 +34,8 @@ public class LiquidStateMachineOptions : ReservoirOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         ConnectionProbability = other.ConnectionProbability;
         SpectralRadius = other.SpectralRadius;
         InputScaling = other.InputScaling;

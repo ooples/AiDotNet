@@ -79,14 +79,14 @@ public class LmdbDataset<T> : IDisposable
         if (bytes == null) return null;
 
         int numElements = bytes.Length / 8;
-        var result = new T[numElements];
+        if (numElements == 0) return Array.Empty<T>();
+        var raw = new double[numElements];
         for (int i = 0; i < numElements; i++)
         {
-            double value = BitConverter.ToDouble(bytes, i * 8);
-            result[i] = NumOps.FromDouble(value);
+            raw[i] = BitConverter.ToDouble(bytes, i * 8);
         }
 
-        return result;
+        return new Tensor<double>(raw, new[] { numElements }).Cast<T>().ToArray();
     }
 
     /// <summary>

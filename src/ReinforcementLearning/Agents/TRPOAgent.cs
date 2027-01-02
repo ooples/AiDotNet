@@ -95,6 +95,10 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     private int _updateCount;
     private double _lastKl, _lastImprovement;
 
+    /// <inheritdoc />
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => new(AiDotNet.ReinforcementLearning.Training.LearningUnit.Rollout, Math.Max(1, _options.StepsPerUpdate));
+
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>

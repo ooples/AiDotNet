@@ -103,6 +103,10 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
     /// </summary>
     private readonly List<(Vector<T> State, Vector<T> Action, T Reward, Vector<T> NextState, bool Done)> _trajectory = new();
 
+    /// <inheritdoc />
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => new(AiDotNet.ReinforcementLearning.Training.LearningUnit.Rollout, Math.Max(1, _options.TMax), EndsWithEpisode: true);
+
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
@@ -434,8 +438,10 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         });
 
         // Copy local network parameters to global networks (A3C async update)
-        _globalPolicyNetwork.UpdateParameters(localPolicy.GetParameters());
-        _globalValueNetwork.UpdateParameters(localValue.GetParameters());
+        if (!ReferenceEquals(localPolicy, _globalPolicyNetwork))
+            _globalPolicyNetwork.UpdateParameters(localPolicy.GetParameters());
+        if (!ReferenceEquals(localValue, _globalValueNetwork))
+            _globalValueNetwork.UpdateParameters(localValue.GetParameters());
     }
 
 
@@ -554,76 +560,55 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         if (_trajectory.Count == 0)
             return NumOps.Zero;
 
+        // Mnih et al. 2016 Algorithm 1: update after t_max steps or when the episode ends.
+        var last = _trajectory[_trajectory.Count - 1];
+        int tMax = Math.Max(1, _options.TMax);
+        if (_trajectory.Count < tMax && !last.Done)
+            return NumOps.Zero;
+
         // Snapshot the step count BEFORE the reverse-pass loop. The final
         // divisor below must use this count, not _trajectory.Count after
         // the loop / Clear() because the buffer is drained and Count
         // would be 0.
         int stepCount = _trajectory.Count;
 
-        // Bootstrap the n-step return. For the terminal step, R_T = 0.
-        // For non-terminal, R_T = V(s_T') per the paper's "Receive reward
-        // r_t and new state s_{t+1}" loop followed by bootstrap.
-        var last = _trajectory[_trajectory.Count - 1];
-        T R = last.Done
-            ? NumOps.Zero
-            : _globalValueNetwork.Predict(Tensor<T>.FromVector(last.NextState)).ToVector()[0];
-
+        // Bootstrap the n-step return. For a terminal step, R_T = 0.
+        // For non-terminal steps, R_T = V(s_T') per Algorithm 1.
         // DiscountFactor is T? on the base options class so the compiler
         // can't statically tell that A3COptions's ctor seeded it; fall
         // back to the paper-default γ = 0.99 (Mnih et al. 2016 Table 1).
         T discountFactor = _options.DiscountFactor ?? NumOps.FromDouble(0.99);
-        T totalLoss = NumOps.Zero;
 
-        // Walk the trajectory in REVERSE accumulating discounted returns,
-        // then apply one supervised update per step. Paper Algorithm 1
-        // does `for i ∈ {t-1, ..., t_start}: R ← r_i + γR`.
-        // Walk trajectory in reverse to compute returns + advantages, then
-        // delegate the actual gradient step to UpdateGlobalNetworks which
-        // already implements the paper-correct policy-gradient loss
-        // (log π(a|s) · A via PolicyDistributionHelper). The previous
-        // per-step supervised-target loop here was a surrogate that
-        // (a) interpolated π toward a one-hot target weighted by advantage,
-        // and (b) silently mis-typed the continuous-action [mean, logStd]
-        // head as discrete probabilities — neither matches the A3C
-        // objective in Mnih et al. 2016 Algorithm 1.
-        var trajectoryForUpdate = new List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)>(_trajectory.Count);
-        var returns = new List<T>(_trajectory.Count);
-        var advantages = new List<T>(_trajectory.Count);
+        var trajectoryForUpdate = new List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)>(stepCount);
+        var nextValues = Vector<T>.CreateDefault(stepCount, NumOps.Zero);
+        var chainCuts = new bool[stepCount];
 
-        // First pass: forward order, snapshot the value-estimate for each step.
-        for (int i = 0; i < _trajectory.Count; i++)
+        // First pass: snapshot V(s_i) and episode-boundary cuts.
+        for (int i = 0; i < stepCount; i++)
         {
             var step = _trajectory[i];
             var stateTensor = Tensor<T>.FromVector(step.State);
             var valuePred = RLTensorOps.FirstValue(_globalValueNetwork.Predict(stateTensor));
             trajectoryForUpdate.Add((step.State, step.Action, step.Reward, step.Done, valuePred));
+            chainCuts[i] = step.Done;
         }
 
-        // Second pass: reverse, accumulate discounted returns + per-step advantages.
-        // Reset R at every terminal transition (step.Done == true) so a
-        // multi-episode trajectory doesn't leak rewards backward across
-        // episode boundaries — the discounted-return chain only holds
-        // within a single episode. Matches the standard implementation of
-        // n-step returns in policy-gradient code (Sutton & Barto §13.7).
-        var rewardsArr = new T[stepCount];
-        var donesArr = new bool[stepCount];
-        var valuesArr = new T[stepCount];
-        for (int i = 0; i < stepCount; i++)
+        chainCuts[stepCount - 1] = true;
+        if (!last.Done)
         {
-            var step = trajectoryForUpdate[i];
-            rewardsArr[i] = step.reward;
-            donesArr[i] = step.done;
-            valuesArr[i] = step.value;
+            nextValues[stepCount - 1] = RLTensorOps.FirstValue(_globalValueNetwork.Predict(Tensor<T>.FromVector(last.NextState)));
         }
 
-        var revReturns = RLTensorOps.DiscountedReturns(rewardsArr, discountFactor, donesArr, R);
-        var returnsVec = new Vector<T>(revReturns);
-        var valuesVec = new Vector<T>(valuesArr);
-        var advantagesVec = Engine.Subtract(returnsVec, valuesVec);
-        var revAdvantages = advantagesVec.ToArray();
-        totalLoss = Engine.DotProduct(advantagesVec, advantagesVec);
-        returns.AddRange(revReturns);
-        advantages.AddRange(revAdvantages);
+        // Vectorized n-step returns and advantages (resets at every episode boundary).
+        var rewards = Vector<T>.FromEnumerable(_trajectory.Select(step => step.Reward));
+        var returnsVec = RLTensorOps.DiscountedReturns(rewards, nextValues, chainCuts, discountFactor);
+        var valuesVec = Vector<T>.FromEnumerable(trajectoryForUpdate.Select(step => step.value));
+        var engine = AiDotNetEngine.Current;
+        var advantageVec = engine.Subtract(returnsVec, valuesVec);
+        T totalLoss = engine.Sum(engine.Multiply(advantageVec, advantageVec));
+
+        var returns = returnsVec.ToList();
+        var advantages = advantageVec.ToList();
 
         UpdateGlobalNetworks(trajectoryForUpdate, returns, advantages, _globalPolicyNetwork, _globalValueNetwork);
 

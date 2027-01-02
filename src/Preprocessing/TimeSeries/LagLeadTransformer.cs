@@ -107,9 +107,11 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
+        var outSpan = output.AsWritableSpan();
 
         for (int t = 0; t < timeSteps; t++)
         {
+            int rowOffset = t * outputFeatures;
             int outputIdx = 0;
 
             // Create lag features
@@ -121,7 +123,7 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
                     T value = sourceTime >= 0
                         ? GetValue(data, sourceTime, f)
                         : GetNaN();
-                    output[t, outputIdx++] = value;
+                    outSpan[rowOffset + outputIdx++] = value;
                 }
             }
 
@@ -134,10 +136,12 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
                     T value = sourceTime < timeSteps
                         ? GetValue(data, sourceTime, f)
                         : GetNaN();
-                    output[t, outputIdx++] = value;
+                    outSpan[rowOffset + outputIdx++] = value;
                 }
             }
         }
+
+        output.MarkModified();
 
         return output;
     }
@@ -265,10 +269,11 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
         int inputFeatures = InputFeatureCount;
         int outputFeatures = OutputFeatureCount;
 
-        var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
+        var outArray = new T[timeSteps * outputFeatures];
 
         Parallel.For(0, timeSteps, t =>
         {
+            int rowOffset = t * outputFeatures;
             int outputIdx = 0;
 
             foreach (int lag in _lagSteps)
@@ -279,7 +284,7 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
                     T value = sourceTime >= 0
                         ? GetValue(data, sourceTime, f)
                         : GetNaN();
-                    output[t, outputIdx++] = value;
+                    outArray[rowOffset + outputIdx++] = value;
                 }
             }
 
@@ -291,10 +296,12 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
                     T value = sourceTime < timeSteps
                         ? GetValue(data, sourceTime, f)
                         : GetNaN();
-                    output[t, outputIdx++] = value;
+                    outArray[rowOffset + outputIdx++] = value;
                 }
             }
         });
+
+        var output = new Tensor<T>(outArray, new[] { timeSteps, outputFeatures });
 
         return output;
     }

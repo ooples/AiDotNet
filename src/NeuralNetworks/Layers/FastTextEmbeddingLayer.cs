@@ -91,23 +91,16 @@ public partial class FastTextEmbeddingLayer<T> : LayerBase<T>, IShapeContract
                 $"FastText feature bags require rank 1 or 2 input; got rank {input.Rank}.",
                 nameof(input));
 
-        int featureCount = input.Shape[input.Rank - 1];
-        int[] packedShape = input.Rank == 1
-            ? [checked(featureCount * 2)]
-            : [input.Shape[0], checked(featureCount * 2)];
-        var packedIds = new Tensor<T>(packedShape);
-        for (int i = 0; i < input.Length; i++)
+        var inputArray = input.ToArray();
+        var subwordIds = new Tensor<T>(input._shape);
+        int idx = 0;
+        ConversionsHelper.FillFromSamples(subwordIds.AsWritableSpan(), () =>
         {
-            int tokenId = Convert.ToInt32(NumOps.ToDouble(input[i]));
+            int tokenId = Convert.ToInt32(NumOps.ToDouble(inputArray[idx++]));
             uint mixed = unchecked((uint)tokenId * 16777619u + 2166136261u);
-            int subwordId = checked(_vocabularySize + (int)(mixed % (uint)_bucketSize));
-            int rowOffset = input.Rank == 1 ? 0 : (i / featureCount) * featureCount * 2;
-            int featureOffset = i % featureCount;
-            packedIds.SetFlat(rowOffset + featureOffset, input.GetFlat(i));
-            packedIds.SetFlat(
-                rowOffset + featureCount + featureOffset,
-                NumOps.FromDouble(subwordId));
-        }
+            return checked(_vocabularySize + (int)(mixed % (uint)_bucketSize));
+        });
+        var packedIds = Engine.TensorConcatenate(new[] { input, subwordIds }, axis: input.Rank - 1);
 
         // A single lookup over the packed bag produces one dense embedding gradient rather than
         // evaluating the same enormous parameter tensor twice. This matches fastText's input-matrix

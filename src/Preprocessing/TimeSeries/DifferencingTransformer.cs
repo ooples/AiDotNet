@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -1133,10 +1134,7 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
     /// </summary>
     private double[] ExtractSeries(Tensor<T> data, int feature, int timeSteps)
     {
-        var series = new double[timeSteps];
-        for (int t = 0; t < timeSteps; t++)
-            series[t] = NumOps.ToDouble(GetValue(data, t, feature));
-        return series;
+        return ExtractSeriesDouble(data, feature, timeSteps);
     }
 
     /// <summary>
@@ -1144,8 +1142,7 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
     /// </summary>
     private void CopyToOutput(Tensor<T> output, double[] series, int column)
     {
-        for (int t = 0; t < series.Length; t++)
-            output[t, column] = NumOps.FromDouble(series[t]);
+        CopyColumnFromDoubles(output, series, column);
     }
 
     /// <summary>
@@ -1228,89 +1225,99 @@ public class DifferencingTransformer<T> : TimeSeriesTransformerBase<T>
     /// </summary>
     protected override T[] ComputeIncrementalFeatures(IncrementalState<T> state, T[] newDataPoint)
     {
-        var features = new T[OutputFeatureCount];
+        var featuresDouble = new double[OutputFeatureCount];
+        double[] currentValues = ConversionsHelper.ToDoubles<T>(newDataPoint);
         int featureIdx = 0;
+
+        bool needsLags = (_enabledFeatures & (DifferencingFeatures.FirstDifference
+            | DifferencingFeatures.SecondDifference
+            | DifferencingFeatures.SeasonalDifference
+            | DifferencingFeatures.PercentChange
+            | DifferencingFeatures.LogDifference)) != 0;
 
         for (int f = 0; f < InputFeatureCount; f++)
         {
-            double currentValue = NumOps.ToDouble(newDataPoint[f]);
-            int bufferLen = state.RollingBuffer[f].Length;
+            double currentValue = currentValues[f];
+            T[] rawBuffer = state.RollingBuffer[f];
+            int bufferLen = rawBuffer.Length;
             // state.BufferPosition is where current value was just written
             // Previous value (t-1) is at BufferPosition - 1
             int currentPos = state.BufferPosition;
 
+            double prev1Value = double.NaN;
+            double prev2Value = double.NaN;
+            double seasonValue = double.NaN;
+            bool hasSeason = (_enabledFeatures & DifferencingFeatures.SeasonalDifference) != 0
+                && _seasonalPeriod > 0
+                && _seasonalPeriod < bufferLen;
+
+            if (needsLags && bufferLen > 0)
+            {
+                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
+                int prev2Pos = (currentPos - 2 + bufferLen) % bufferLen;
+                T[] lagValuesT = hasSeason
+                    ? new[] { rawBuffer[prev1Pos], rawBuffer[prev2Pos], rawBuffer[(currentPos - _seasonalPeriod + bufferLen) % bufferLen] }
+                    : new[] { rawBuffer[prev1Pos], rawBuffer[prev2Pos] };
+                double[] lagValues = ConversionsHelper.ToDoubles<T>(lagValuesT);
+                prev1Value = lagValues[0];
+                prev2Value = lagValues[1];
+                if (hasSeason)
+                {
+                    seasonValue = lagValues[2];
+                }
+            }
+
             // First difference: y[t] - y[t-1]
             if ((_enabledFeatures & DifferencingFeatures.FirstDifference) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                double prev1Value = NumOps.ToDouble(state.RollingBuffer[f][prev1Pos]);
-                features[featureIdx++] = NumOps.FromDouble(currentValue - prev1Value);
+                featuresDouble[featureIdx++] = currentValue - prev1Value;
             }
 
             // Second difference: (y[t] - y[t-1]) - (y[t-1] - y[t-2])
             if ((_enabledFeatures & DifferencingFeatures.SecondDifference) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                int prev2Pos = (currentPos - 2 + bufferLen) % bufferLen;
-                double prev1Value = NumOps.ToDouble(state.RollingBuffer[f][prev1Pos]);
-                double prev2Value = NumOps.ToDouble(state.RollingBuffer[f][prev2Pos]);
                 double diff1 = currentValue - prev1Value;
                 double diff0 = prev1Value - prev2Value;
-                features[featureIdx++] = NumOps.FromDouble(diff1 - diff0);
+                featuresDouble[featureIdx++] = diff1 - diff0;
             }
 
             // Seasonal difference: y[t] - y[t-period]
             if ((_enabledFeatures & DifferencingFeatures.SeasonalDifference) != 0)
             {
-                if (_seasonalPeriod < bufferLen)
-                {
-                    int seasonPos = (currentPos - _seasonalPeriod + bufferLen) % bufferLen;
-                    double seasonValue = NumOps.ToDouble(state.RollingBuffer[f][seasonPos]);
-                    features[featureIdx++] = NumOps.FromDouble(currentValue - seasonValue);
-                }
-                else
-                {
-                    features[featureIdx++] = GetNaN();
-                }
+                featuresDouble[featureIdx++] = hasSeason ? currentValue - seasonValue : double.NaN;
             }
 
             // Percent change: (y[t] - y[t-1]) / y[t-1]
             if ((_enabledFeatures & DifferencingFeatures.PercentChange) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                double prev1Value = NumOps.ToDouble(state.RollingBuffer[f][prev1Pos]);
-                double pct = prev1Value != 0 ? (currentValue - prev1Value) / prev1Value : double.NaN;
-                features[featureIdx++] = NumOps.FromDouble(pct);
+                featuresDouble[featureIdx++] = prev1Value != 0 ? (currentValue - prev1Value) / prev1Value : double.NaN;
             }
 
             // Log difference: log(y[t] / y[t-1])
             if ((_enabledFeatures & DifferencingFeatures.LogDifference) != 0)
             {
-                int prev1Pos = (currentPos - 1 + bufferLen) % bufferLen;
-                double prev1Value = NumOps.ToDouble(state.RollingBuffer[f][prev1Pos]);
-                double logDiff = (currentValue > 0 && prev1Value > 0) ? Math.Log(currentValue / prev1Value) : double.NaN;
-                features[featureIdx++] = NumOps.FromDouble(logDiff);
+                featuresDouble[featureIdx++] = (currentValue > 0 && prev1Value > 0) ? Math.Log(currentValue / prev1Value) : double.NaN;
             }
 
             // Complex features require full series - return NaN for incremental
             if ((_enabledFeatures & DifferencingFeatures.LinearDetrend) != 0)
-                features[featureIdx++] = GetNaN();
+                featuresDouble[featureIdx++] = double.NaN;
             if ((_enabledFeatures & DifferencingFeatures.PolynomialDetrend) != 0)
-                features[featureIdx++] = GetNaN();
+                featuresDouble[featureIdx++] = double.NaN;
             if ((_enabledFeatures & DifferencingFeatures.HodrickPrescottFilter) != 0)
             {
-                features[featureIdx++] = GetNaN(); // trend
-                features[featureIdx++] = GetNaN(); // cycle
+                featuresDouble[featureIdx++] = double.NaN; // trend
+                featuresDouble[featureIdx++] = double.NaN; // cycle
             }
             if ((_enabledFeatures & DifferencingFeatures.StlDecomposition) != 0)
             {
-                features[featureIdx++] = GetNaN(); // seasonal
-                features[featureIdx++] = GetNaN(); // trend
-                features[featureIdx++] = GetNaN(); // residual
+                featuresDouble[featureIdx++] = double.NaN; // seasonal
+                featuresDouble[featureIdx++] = double.NaN; // trend
+                featuresDouble[featureIdx++] = double.NaN; // residual
             }
         }
 
-        return features;
+        return ConversionsHelper.FromDoubles<T>(featuresDouble);
     }
 
     #endregion

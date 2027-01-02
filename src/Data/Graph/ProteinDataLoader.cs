@@ -83,7 +83,7 @@ public class ProteinDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
 
         _sampleCount = totalSamples;
         int featDim = _options.FeatureDimension;
-        var featuresData = new T[totalSamples * featDim];
+        var featuresRaw = new double[totalSamples * featDim];
         var labelsData = new int[totalSamples];
 
         for (int i = 0; i < totalSamples; i++)
@@ -113,7 +113,7 @@ public class ProteinDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             if (residueCount > 0)
             {
                 for (int f = 0; f < featDim; f++)
-                    featuresData[featOff + f] = NumOps.FromDouble(aggFeatures[f] / residueCount);
+                    featuresRaw[featOff + f] = aggFeatures[f] / residueCount;
             }
 
             string proteinId = Path.GetFileNameWithoutExtension(csvFiles[i]);
@@ -122,7 +122,7 @@ public class ProteinDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
                 : -1; // -1 sentinel: no label found
         }
 
-        LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, featDim });
+        LoadedFeatures = new Tensor<double>(featuresRaw, new[] { totalSamples, featDim }).Cast<T>();
         LoadedLabels = new Tensor<int>(labelsData, new[] { totalSamples, 1 }).Cast<T>();
         InitializeIndices(totalSamples);
     }

@@ -2208,15 +2208,17 @@ public class LSTMNTMController<T, TInput, TOutput> : INTMController<T>, INTMCont
 
     private Tensor<T> InitializeTensor(int[] shape, double scale)
     {
-        var weights = new Tensor<T>(shape);
-        for (int i = 0; i < weights.Length; i++)
+        int total = 1;
+        for (int d = 0; d < shape.Length; d++) total *= shape[d];
+        var raw = new double[total];
+        for (int i = 0; i < total; i++)
         {
             // Xavier initialization, uniform in [-scale, scale]: one draw per weight in the same order as
             // always, scaled in double and rounded to T once, so a seeded controller is unchanged in every T.
-            weights[i] = NumOps.FromDouble((_random.NextDouble() * 2.0 - 1.0) * scale);
+            raw[i] = (_random.NextDouble() * 2.0 - 1.0) * scale;
         }
 
-        return weights;
+        return new Tensor<double>(raw, shape).Cast<T>();
     }
 
     /// <inheritdoc/>

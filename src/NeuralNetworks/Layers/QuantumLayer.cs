@@ -414,11 +414,13 @@ public partial class QuantumLayer<T> : LayerBase<T>, IShapeContract
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : Random;
 
-        // Initialize rotation angles randomly (master's draw order; needs TensorUniformFromRng).
+        // Initialize rotation angles randomly (preserving master's draw order).
+        var angles = new double[_numQubits];
         for (int i = 0; i < _numQubits; i++)
         {
-            _rotationAngles[i] = NumOps.FromDouble(random.NextDouble() * 2 * Math.PI);
+            angles[i] = random.NextDouble() * 2 * Math.PI;
         }
+        Engine.TensorCopy(new Tensor<double>(angles, _rotationAngles._shape).Cast<T>(), _rotationAngles);
 
         // The rotations draw nothing from the RNG, so applying them after the draws is equivalent.
         using (new NoGradScope<T>())

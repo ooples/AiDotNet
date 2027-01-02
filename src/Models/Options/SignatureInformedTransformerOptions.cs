@@ -52,6 +52,8 @@ public class SignatureInformedTransformerOptions<T> : NeuralNetworkOptions
         // Seed comes from ModelOptions, so it does not appear in this file's declarations. Losing it on a clone
         // silently changes deterministic initialization.
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
 
         NumAssets = other.NumAssets;
         LookbackWindow = other.LookbackWindow;

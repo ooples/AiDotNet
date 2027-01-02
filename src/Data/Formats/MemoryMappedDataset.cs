@@ -118,16 +118,15 @@ public class MemoryMappedDataset<T> : IDisposable
         if (index < 0 || index >= _numSamples)
             throw new ArgumentOutOfRangeException(nameof(index), $"Index must be in [0, {_numSamples - 1}].");
 
-        var data = new T[_elementsPerSample];
+        var raw = new double[_elementsPerSample];
         long baseOffset = HeaderSize + (long)index * _elementsPerSample * ElementSize;
 
         for (int i = 0; i < _elementsPerSample; i++)
         {
-            double value = _accessor.ReadDouble(baseOffset + (long)i * ElementSize);
-            data[i] = NumOps.FromDouble(value);
+            raw[i] = _accessor.ReadDouble(baseOffset + (long)i * ElementSize);
         }
 
-        return data;
+        return new Tensor<double>(raw, new[] { _elementsPerSample }).Cast<T>().ToArray();
     }
 
     /// <summary>
@@ -253,12 +252,21 @@ public class MemoryMappedDataset<T> : IDisposable
         writer.Write(numSamples);
         writer.Write(elementsPerSample);
 
-        // Write data as doubles
-        var dataSpan = data.Data.Span;
-        for (int i = 0; i < dataSpan.Length; i++)
+        // Write data as doubles in bounded chunks (materialize contiguous host view first so strided/GPU tensors never corrupt)
+        var contiguous = data.IsContiguous ? data : data.Contiguous();
+        var values = contiguous.AsSpan();
+        if (values.Length > 0)
         {
-            double value = NumOps.ToDouble(dataSpan[i]);
-            writer.Write(value);
+            var buffer = new double[Math.Min(values.Length, AiDotNet.Helpers.ConversionsHelper.ConversionChunkSize)];
+            for (int offset = 0; offset < values.Length; offset += buffer.Length)
+            {
+                int count = Math.Min(buffer.Length, values.Length - offset);
+                AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(values.Slice(offset, count), buffer.AsSpan(0, count));
+                for (int i = 0; i < count; i++)
+                {
+                    writer.Write(buffer[i]);
+                }
+            }
         }
     }
 

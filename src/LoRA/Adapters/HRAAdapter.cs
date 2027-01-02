@@ -697,11 +697,14 @@ public partial class HRAAdapter<T> : LoRAAdapterBase<T>
     {
         var updates = new Dictionary<(int row, int col), T>();
         int activeCount = ActiveSparseParams;
+        double[] rows = _sparseRows.Cast<double>().ToArray();
+        double[] cols = _sparseColumns.Cast<double>().ToArray();
+        var valsSpan = (_sparseValues.IsContiguous ? _sparseValues : _sparseValues.Contiguous()).AsSpan();
         for (int i = 0; i < activeCount; i++)
         {
-            int row = (int)Convert.ToDouble(_sparseRows[i]);
-            int col = (int)Convert.ToDouble(_sparseColumns[i]);
-            updates[(row, col)] = _sparseValues[i];
+            int row = (int)rows[i];
+            int col = (int)cols[i];
+            updates[(row, col)] = valsSpan[i];
         }
         return updates;
     }
