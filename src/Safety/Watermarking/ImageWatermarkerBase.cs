@@ -405,18 +405,9 @@ public abstract class ImageWatermarkerBase<T> : ImageSafetyModuleBase<T>, IImage
         return (min, max, false);
     }
 
-    private double[] ToDoubles(Tensor<T> image)
-    {
-        var data = image.ToArray();
-        var values = new double[data.Length];
-        for (int i = 0; i < data.Length; i++) values[i] = NumOps.ToDouble(data[i]);
-        return values;
-    }
+    private double[] ToDoubles(Tensor<T> image) =>
+        image.Cast<double>().ToArray();
 
-    private Tensor<T> FromDoubles(Tensor<T> image, double[] values)
-    {
-        var data = new T[values.Length];
-        for (int i = 0; i < values.Length; i++) data[i] = NumOps.FromDouble(values[i]);
-        return new Tensor<T>(data, image.Shape.ToArray());
-    }
+    private Tensor<T> FromDoubles(Tensor<T> image, double[] values) =>
+        new Tensor<double>(values, image.Shape.ToArray()).Cast<T>();
 }

@@ -159,9 +159,18 @@ internal sealed class SilentCipherNetwork<T>
 
     private static Tensor<T> FromArray(double[] values, int start = 0)
     {
-        var t = new Tensor<T>(new[] { values.Length - start });
-        for (int i = start; i < values.Length; i++) t[i - start] = NumOps.FromDouble(values[i]);
-        return t;
+        int len = values.Length - start;
+        double[] slice;
+        if (start == 0)
+        {
+            slice = values;
+        }
+        else
+        {
+            slice = new double[len];
+            Array.Copy(values, start, slice, 0, len);
+        }
+        return new Tensor<double>(slice, new[] { len }).Cast<T>();
     }
 
     // stft.transform: pad right by win − len mod win, then the centred STFT; |X| (0 where X is exactly 0) and atan2.
@@ -172,25 +181,29 @@ internal sealed class SilentCipherNetwork<T>
         Array.Copy(y, padded, y.Length);
         var (re, im) = _stft.Forward(FromArray(padded));
         int bins = re.Shape[1], frames = re.Shape[2];
+        var reDoubles = re.Cast<double>().AsSpan();
+        var imDoubles = im.Cast<double>().AsSpan();
         var magnitude = new double[bins, frames];
         var phase = new double[bins, frames];
         for (int k = 0; k < bins; k++)
+        {
+            int rowOff = k * frames;
             for (int f = 0; f < frames; f++)
             {
-                double r = NumOps.ToDouble(re[0, k, f]), i = NumOps.ToDouble(im[0, k, f]);
+                double r = reDoubles[rowOff + f], i = imDoubles[rowOff + f];
                 magnitude[k, f] = Math.Sqrt(r * r + i * i);
                 phase[k, f] = Math.Atan2(i, r);
             }
+        }
         return (magnitude, phase);
     }
 
     private static Tensor<T> Image(double[,] values)
     {
         int h = values.GetLength(0), w = values.GetLength(1);
-        var t = new Tensor<T>(new[] { 1, 1, h, w });
-        for (int i = 0; i < h; i++)
-            for (int j = 0; j < w; j++) t[0, 0, i, j] = NumOps.FromDouble(values[i, j]);
-        return t;
+        var flat = new double[h * w];
+        Buffer.BlockCopy(values, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<double>(flat, new[] { 1, 1, h, w }).Cast<T>();
     }
 
     /// <summary>The key's 2-bit symbols (each byte's bits, most significant first, in pairs).</summary>
@@ -232,12 +245,15 @@ internal sealed class SilentCipherNetwork<T>
 
         // letters_encoding: symbols + 1 then the end marker 0, one-hot, tiled over the frames (the last tile partial).
         var symbols = Symbols(key).Select(s => s + 1).Concat(new[] { 0 }).ToArray();
-        var message = new Tensor<T>(new[] { frames, c.MessageDim });
-        for (int f = 0; f < frames; f++) message[f, symbols[f % c.MessageLength]] = NumOps.One;
+        var msgBuf = new double[frames * c.MessageDim];
+        for (int f = 0; f < frames; f++) msgBuf[f * c.MessageDim + symbols[f % c.MessageLength]] = 1.0;
+        var message = new Tensor<double>(msgBuf, new[] { frames, c.MessageDim }).Cast<T>();
         var band = _messageMap.Forward(message);                                                                 // [frames, band]
-        var messageImage = new Tensor<T>(new[] { 1, 1, bins, frames });
-        for (int k = 0; k < c.MessageBandSize; k++)
-            for (int f = 0; f < frames; f++) messageImage[0, 0, k, f] = band[f, k];
+        var bandT = _engine.TensorTranspose(band);                                                               // [band, frames]
+        var paddedBand = c.MessageBandSize < bins
+            ? _engine.TensorConcatenate(new[] { bandT, new Tensor<T>(new[] { bins - c.MessageBandSize, frames }) }, 0)
+            : _engine.TensorSlice(bandT, new[] { 0, 0 }, new[] { bins, frames });
+        var messageImage = _engine.Reshape(paddedBand, new[] { 1, 1, bins, frames });
 
         var merged = _engine.TensorConcatenate(new[]
         {
@@ -254,28 +270,33 @@ internal sealed class SilentCipherNetwork<T>
         for (int k = 0; k < bins; k++)
             for (int f = 0; f < frames; f++) carrierSquares += magnitude[k, f] * magnitude[k, f];
         double utterance = Math.Sqrt(carrierSquares / (bins * (double)frames));
-        var reconstructed = new Tensor<T>(new[] { 1, bins, frames });
-        var phaseTensor = new Tensor<T>(new[] { 1, bins, frames });
+        var infoDoubles = info.Cast<double>().AsSpan();
+        var recBuf = new double[bins * frames];
+        var phaseBuf = new double[bins * frames];
+        Buffer.BlockCopy(phase, 0, phaseBuf, 0, phaseBuf.Length * sizeof(double));
+        int bandLimit = Math.Min(c.MessageBandSize, bins);
         for (int f = 0; f < frames; f++)
         {
             double squares = 0;
-            for (int k = 0; k < c.MessageBandSize && k < bins; k++)
+            for (int k = 0; k < bandLimit; k++)
             {
-                double v = NumOps.ToDouble(info[0, 0, k, f]);
+                double v = infoDoubles[k * frames + f];
                 squares += v * v;
             }
             double rms = Math.Sqrt(squares / bins);
             for (int k = 0; k < bins; k++)
             {
-                double m = k < c.MessageBandSize ? Math.Abs(NumOps.ToDouble(info[0, 0, k, f])) / rms / level * utterance : 0.0;
-                reconstructed[0, k, f] = NumOps.FromDouble(Math.Max(0.0, magnitude[k, f] - m));
-                phaseTensor[0, k, f] = NumOps.FromDouble(phase[k, f]);
+                double m = k < c.MessageBandSize ? Math.Abs(infoDoubles[k * frames + f]) / rms / level * utterance : 0.0;
+                recBuf[k * frames + f] = Math.Max(0.0, magnitude[k, f] - m);
             }
         }
+        var reconstructed = new Tensor<double>(recBuf, new[] { 1, bins, frames }).Cast<T>();
+        var phaseTensor = new Tensor<double>(phaseBuf, new[] { 1, bins, frames }).Cast<T>();
         var signal = _istft.Forward(reconstructed, phaseTensor);
+        var sigDoubles = signal.Cast<double>().AsSpan();
         var result = new double[audio.Length];
         double back = Math.Sqrt(power / c.AverageEnergy);
-        for (int i = 0; i < result.Length; i++) result[i] = NumOps.ToDouble(signal[i]) * back;
+        for (int i = 0; i < result.Length; i++) result[i] = sigDoubles[i] * back;
         return result;
     }
 
@@ -283,17 +304,17 @@ internal sealed class SilentCipherNetwork<T>
     private double[,] MessageScores(double[,] magnitude)
     {
         int frames = magnitude.GetLength(1), band = Configuration.MessageBandSize;
-        var input = new Tensor<T>(new[] { 1, 1, band, frames });
-        for (int k = 0; k < band; k++)
-            for (int f = 0; f < frames; f++) input[0, 0, k, f] = NumOps.FromDouble(magnitude[k, f]);
+        var flatIn = new double[band * frames];
+        Buffer.BlockCopy(magnitude, 0, flatIn, 0, flatIn.Length * sizeof(double));
+        var input = new Tensor<double>(flatIn, new[] { 1, 1, band, frames }).Cast<T>();
         var h = input;
         foreach (var layer in _messageDecoder) h = layer.Forward(h);                                            // [1, dim, band, frames]
         int dim = Configuration.MessageDim;
         var rows = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(h, new[] { dim, band, frames }), new[] { 0, 2, 1 }), new[] { dim * frames, band });
         var scores = _messageReadout.Forward(rows);
+        var scoreDoubles = scores.Cast<double>().ToArray();
         var result = new double[dim, frames];
-        for (int d = 0; d < dim; d++)
-            for (int f = 0; f < frames; f++) result[d, f] = NumOps.ToDouble(scores[d * frames + f, 0]);
+        Buffer.BlockCopy(scoreDoubles, 0, result, 0, dim * frames * sizeof(double));
         return result;
     }
 
@@ -466,16 +487,14 @@ internal static class SilentCipherWatermark
     public static double[] Apply<T>(IEngine engine, SilentCipherNetwork<T> network, double[] audio, int sampleRate, IReadOnlyList<int> key,
         double messageSdr = CsmMessageSdr)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int rate = network.Configuration.SampleRate;
         double[] Resample(double[] x, int from, int to)
         {
             if (from == to) return x;
-            var t = new Tensor<T>(new[] { x.Length });
-            for (int i = 0; i < x.Length; i++) t[i] = ops.FromDouble(x[i]);
+            var t = new Tensor<double>(x, new[] { x.Length }).Cast<T>();
             using var _ = new NoGradScope<T>();
             var y = new TorchaudioResample<T>(engine, from, to).Forward(t);
-            return Enumerable.Range(0, y.Length).Select(i => ops.ToDouble(y[i])).ToArray();
+            return y.Cast<double>().ToArray();
         }
         var encoded = network.Encode(Resample(audio, sampleRate, rate), key, messageSdr);
         return Resample(encoded, rate, Math.Min(rate, sampleRate));
@@ -493,16 +512,14 @@ internal static class SilentCipherWatermark
 
     private static bool Check<T>(IEngine engine, SilentCipherNetwork<T> network, double[] audio, int sampleRate, IReadOnlyList<int> key, bool phaseShiftDecoding)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int rate = network.Configuration.SampleRate;
         var x = audio;
         if (sampleRate != rate)
         {
-            var t = new Tensor<T>(new[] { audio.Length });
-            for (int i = 0; i < audio.Length; i++) t[i] = ops.FromDouble(audio[i]);
+            var t = new Tensor<double>(audio, new[] { audio.Length }).Cast<T>();
             using var _ = new NoGradScope<T>();
             var y = new TorchaudioResample<T>(engine, sampleRate, rate).Forward(t);
-            x = Enumerable.Range(0, y.Length).Select(i => ops.ToDouble(y[i])).ToArray();
+            x = y.Cast<double>().ToArray();
         }
         var (found, message, _) = network.Decode(x, phaseShiftDecoding);
         return found && message.SequenceEqual(key);
