@@ -495,15 +495,16 @@ public sealed class InteriorPointSolver<T> : ILinearProgramSolver<T>, IQuadratic
             double affinePrimalStep = MaxStep(x, affine.Dx);
             double affineDualStep = MaxStep(s, affine.Ds);
 
-            double affineComplementarity = 0.0;
-            for (int i = 0; i < n; i++)
-            {
-                double xi = ToDouble(x[i]) + affinePrimalStep * ToDouble(affine.Dx[i]);
-                double si = ToDouble(s[i]) + affineDualStep * ToDouble(affine.Ds[i]);
-                affineComplementarity += xi * si;
-            }
-
-            affineComplementarity /= n;
+            var doubleEngine = SolverTensorOps<double>.Engine;
+            var affineDxDouble = SolverTensorOps<T>.AsTensor(affine.Dx).Cast<double>();
+            var affineDsDouble = SolverTensorOps<T>.AsTensor(affine.Ds).Cast<double>();
+            var xAffine = doubleEngine.TensorAdd(
+                xTensor.Cast<double>(),
+                doubleEngine.TensorMultiplyScalar(affineDxDouble, affinePrimalStep));
+            var sAffine = doubleEngine.TensorAdd(
+                sTensor.Cast<double>(),
+                doubleEngine.TensorMultiplyScalar(affineDsDouble, affineDualStep));
+            double affineComplementarity = doubleEngine.TensorSum(doubleEngine.TensorMultiply(xAffine, sAffine)) / n;
 
             // Mehrotra's adaptive centering: when the aggressive step would have worked well, trust
             // it and barely center at all; when it would have stalled, pull hard back onto the
@@ -514,10 +515,9 @@ public sealed class InteriorPointSolver<T> : ILinearProgramSolver<T>, IQuadratic
             sigma = Math.Min(1.0, Math.Max(0.0, sigma));
 
             // --- Corrector: re-aim at sigma*mu, compensating for the predictor's own curvature ---
-            T centeringTarget = NumOps.FromDouble(sigma * complementarity);
-            var correctorTarget = engine.TensorSubtract(
-                engine.ScalarMinusTensor(centeringTarget, complementarityProducts),
-                engine.TensorMultiply(SolverTensorOps<T>.AsTensor(affine.Dx), SolverTensorOps<T>.AsTensor(affine.Ds))).ToVector();
+            var correctorTarget = doubleEngine.TensorSubtract(
+                doubleEngine.ScalarMinusTensor(sigma * complementarity, complementarityProducts.Cast<double>()),
+                doubleEngine.TensorMultiply(affineDxDouble, affineDsDouble)).Cast<T>().ToVector();
 
             var step = newton.SolveDirection(
                 problem, x, s, primalResidual, dualResidual, correctorTarget);
@@ -891,34 +891,25 @@ public sealed class InteriorPointSolver<T> : ILinearProgramSolver<T>, IQuadratic
         double primalShift = Math.Max(-1.5 * Minimum(leastSquaresPrimal), 0.0);
         double dualShift = Math.Max(-1.5 * Minimum(leastSquaresSlack), 0.0);
 
-        double primalSum = 0.0;
-        double dualSum = 0.0;
-        double product = 0.0;
-
-        for (int i = 0; i < n; i++)
-        {
-            double shiftedPrimal = ToDouble(leastSquaresPrimal[i]) + primalShift;
-            double shiftedSlack = ToDouble(leastSquaresSlack[i]) + dualShift;
-            primalSum += shiftedPrimal;
-            dualSum += shiftedSlack;
-            product += shiftedPrimal * shiftedSlack;
-        }
+        var doubleEngine = SolverTensorOps<double>.Engine;
+        var primalDouble = SolverTensorOps<T>.AsTensor(leastSquaresPrimal).Cast<double>();
+        var slackDouble = SolverTensorOps<T>.AsTensor(leastSquaresSlack).Cast<double>();
+        var shiftedPrimal = doubleEngine.TensorAddScalar(primalDouble, primalShift);
+        var shiftedSlack = doubleEngine.TensorAddScalar(slackDouble, dualShift);
+        double primalSum = doubleEngine.TensorSum(shiftedPrimal);
+        double dualSum = doubleEngine.TensorSum(shiftedSlack);
+        double product = doubleEngine.TensorSum(doubleEngine.TensorMultiply(shiftedPrimal, shiftedSlack));
 
         double primalCorrection = primalShift + (dualSum > 0.0 ? 0.5 * product / dualSum : 1.0);
         double dualCorrection = dualShift + (primalSum > 0.0 ? 0.5 * product / primalSum : 1.0);
 
-        var startPrimal = new Vector<T>(n);
-        var startSlack = new Vector<T>(n);
-        for (int i = 0; i < n; i++)
-        {
-            // Both must end strictly positive: a problem whose least-squares point is already
-            // balanced can otherwise produce a correction of zero, and zero is the one value the
-            // iteration cannot divide by.
-            startPrimal[i] = NumOps.FromDouble(
-                Math.Max(ToDouble(leastSquaresPrimal[i]) + primalCorrection, 1e-6));
-            startSlack[i] = NumOps.FromDouble(
-                Math.Max(ToDouble(leastSquaresSlack[i]) + dualCorrection, 1e-6));
-        }
+        // Both must end strictly positive: a problem whose least-squares point is already
+        // balanced can otherwise produce a correction of zero, and zero is the one value the
+        // iteration cannot divide by.
+        var startPrimal = doubleEngine.TensorMax(
+            doubleEngine.TensorAddScalar(primalDouble, primalCorrection), 1e-6).Cast<T>().ToVector();
+        var startSlack = doubleEngine.TensorMax(
+            doubleEngine.TensorAddScalar(slackDouble, dualCorrection), 1e-6).Cast<T>().ToVector();
 
         return (startPrimal, y, startSlack, rangeResidual);
     }
@@ -929,16 +920,17 @@ public sealed class InteriorPointSolver<T> : ILinearProgramSolver<T>, IQuadratic
     /// </summary>
     private static double MaxStep(Vector<T> current, Vector<T> direction)
     {
-        double step = 1.0;
-        for (int i = 0; i < current.Length; i++)
-        {
-            double rate = ToDouble(direction[i]);
-            if (rate >= 0.0) continue;
+        if (current.Length == 0) return 1.0;
 
-            double limit = -ToDouble(current[i]) / rate;
-            if (limit < step) step = limit;
-        }
-
+        var doubleEngine = SolverTensorOps<double>.Engine;
+        var cur = SolverTensorOps<T>.AsTensor(current).Cast<double>();
+        var dir = SolverTensorOps<T>.AsTensor(direction).Cast<double>();
+        var negMask = doubleEngine.TensorLessThan(dir, 0.0);
+        var ones = Tensor<double>.CreateDefault(dir._shape, 1.0);
+        var safeDir = doubleEngine.TensorWhere(negMask, dir, doubleEngine.TensorNegate(ones));
+        var ratios = doubleEngine.TensorDivide(doubleEngine.TensorNegate(cur), safeDir);
+        var limits = doubleEngine.TensorWhere(negMask, ratios, ones);
+        double step = Math.Min(1.0, doubleEngine.TensorMinValue(limits));
         return Math.Max(step, 0.0);
     }
 
@@ -1000,14 +992,10 @@ public sealed class InteriorPointSolver<T> : ILinearProgramSolver<T>, IQuadratic
 
     private static double Norm(Vector<T> vector)
     {
-        double total = 0.0;
-        for (int i = 0; i < vector.Length; i++)
-        {
-            double value = ToDouble(vector[i]);
-            total += value * value;
-        }
-
-        return Math.Sqrt(total);
+        if (vector.Length == 0) return 0.0;
+        var doubleEngine = SolverTensorOps<double>.Engine;
+        var values = SolverTensorOps<T>.AsTensor(vector).Cast<double>();
+        return Math.Sqrt(doubleEngine.TensorSum(doubleEngine.TensorMultiply(values, values)));
     }
 
     private static double ToDouble(T value) => NumOps.ToDouble(value);

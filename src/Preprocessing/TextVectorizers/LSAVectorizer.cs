@@ -152,12 +152,14 @@ public class LSAVectorizer<T> : TextVectorizerBase<T>
         // Set feature names based on effective components, not requested components
         _featureNames = Enumerable.Range(0, _effectiveComponents).Select(i => $"lsa_component_{i}").ToArray();
 
+        var tfidfFlat = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(tfidfMatrix.AsSpan());
         var matrix = new double[nDocs, nFeatures];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * nFeatures;
             for (int j = 0; j < nFeatures; j++)
             {
-                matrix[i, j] = NumOps.ToDouble(tfidfMatrix[i, j]);
+                matrix[i, j] = tfidfFlat[rowOffset + j];
             }
         }
 
@@ -354,21 +356,26 @@ public class LSAVectorizer<T> : TextVectorizerBase<T>
         int nComponents = _components.GetLength(0);
 
         // Project into latent space: X_lsa = X_tfidf * V
-        var result = new T[nDocs, nComponents];
+        var tfidfFlat = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(tfidfMatrix.AsSpan());
+        var resultFlat = new double[nDocs * nComponents];
 
         for (int i = 0; i < nDocs; i++)
         {
+            int tfidfRow = i * nFeatures;
+            int resRow = i * nComponents;
             for (int j = 0; j < nComponents; j++)
             {
                 double sum = 0;
                 for (int k = 0; k < nFeatures; k++)
                 {
-                    sum += NumOps.ToDouble(tfidfMatrix[i, k]) * _components[j, k];
+                    sum += tfidfFlat[tfidfRow + k] * _components[j, k];
                 }
-                result[i, j] = NumOps.FromDouble(sum);
+                resultFlat[resRow + j] = sum;
             }
         }
 
-        return new Matrix<T>(result);
+        var result = new Matrix<T>(nDocs, nComponents);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(resultFlat, result.AsWritableSpan());
+        return result;
     }
 }
