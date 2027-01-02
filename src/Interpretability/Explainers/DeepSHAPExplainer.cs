@@ -509,12 +509,17 @@ public class DeepSHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </summary>
     public List<(string name, T value, T attribution)> GetSortedAttributions()
     {
-        var result = new List<(string, T, T)>();
-        for (int i = 0; i < Attributions.Length; i++)
+        var values = Instance.ToArray();
+        var attrs = Attributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        var result = new List<(string, T, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Instance[i], Attributions[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], values[idx], attrs[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item3))).ToList();
+        return result;
     }
 
     /// <summary>
@@ -608,12 +613,15 @@ public class GlobalDeepSHAPExplanation<T>
     /// </summary>
     public List<(string name, T importance)> GetSortedImportance()
     {
-        var result = new List<(string, T)>();
-        for (int i = 0; i < MeanAbsoluteAttributions.Length; i++)
+        var values = MeanAbsoluteAttributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(MeanAbsoluteAttributions));
+        var result = new List<(string, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], MeanAbsoluteAttributions[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], values[idx]));
         }
-        return result.OrderByDescending(x => NumOps.ToDouble(x.Item2)).ToList();
+        return result;
     }
 
     /// <summary>

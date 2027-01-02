@@ -1213,13 +1213,13 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     {
         int blockSize = _options.BlockSize;
         int totalLength = values.Length;
+        var contiguousValues = values.IsContiguous ? values : values.Contiguous();
+        bool needSortScratch = _options.QuantizationPercentile < 100;
+        int workerBufLen = needSortScratch ? blockSize * 2 : blockSize;
 
         // Blocks are independent — parallelize over them (grain-gated for small
-        // tensors). The percentile path needs a per-block sort scratch; rather
-        // than allocate one List per block (the dominant allocator hotspot at
-        // foundation scale), each worker lazily rents ONE ArrayPool buffer via
-        // localInit and reuses it across the blocks it processes, returning it in
-        // localFinally. Stochastic rounding uses the thread-safe per-thread RNG.
+        // tensors). Each worker lazily rents ONE block-sized ArrayPool buffer (bounded
+        // by blockSize, never O(values.Length)) and converts each block in place.
         CpuParallelSettings.ParallelForOrSerial<double[]?>(
             0, numBlocks, (long)totalLength,
             () => null,
@@ -1227,38 +1227,44 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             {
                 int blockStart = b * blockSize;
                 int blockEnd = Math.Min(blockStart + blockSize, totalLength);
+                int blockLen = blockEnd - blockStart;
+                var qSpan = quantized.AsWritableSpan();
+                var sSpan = scales.AsWritableSpan();
+
+                rentedBuffer ??= System.Buffers.ArrayPool<double>.Shared.Rent(workerBufLen);
+                ConversionsHelper.ToDoubles<T>(
+                    contiguousValues.AsSpan().Slice(blockStart, blockLen),
+                    rentedBuffer.AsSpan(0, blockLen));
 
                 double maxAbs = 0;
-                if (_options.QuantizationPercentile >= 100)
+                if (!needSortScratch)
                 {
-                    for (int i = blockStart; i < blockEnd; i++)
+                    for (int i = 0; i < blockLen; i++)
                     {
-                        double val = Math.Abs(NumOps.ToDouble(values[i]));
+                        double val = Math.Abs(rentedBuffer[i]);
                         if (val > maxAbs) maxAbs = val;
                     }
                 }
                 else
                 {
-                    int blockLen = blockEnd - blockStart;
-                    rentedBuffer ??= System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
                     for (int i = 0; i < blockLen; i++)
-                        rentedBuffer[i] = Math.Abs(NumOps.ToDouble(values[blockStart + i]));
-                    Array.Sort(rentedBuffer, 0, blockLen);
+                        rentedBuffer[blockSize + i] = Math.Abs(rentedBuffer[i]);
+                    Array.Sort(rentedBuffer, blockSize, blockLen);
                     int percentileIdx = (int)((blockLen - 1) * _options.QuantizationPercentile / 100.0);
-                    maxAbs = rentedBuffer[percentileIdx];
+                    maxAbs = rentedBuffer[blockSize + percentileIdx];
                 }
 
                 // Block-wise dynamic quantization (Dettmers et al., ICLR 2022): the scale is the block absmax (or the configured
                 // percentile) and each value is stored as its nearest dynamic-codebook entry. Linear absmax quantization rounded
                 // every second moment below ~1/510 of its block maximum to zero, collapsing Adam's denominator to epsilon.
                 double scale = DynamicQuantizationMap.Scale(maxAbs);
-                scales[b] = scale;
+                sSpan[b] = scale;
                 double[] code = isSigned ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
 
-                for (int i = blockStart; i < blockEnd; i++)
+                for (int i = 0; i < blockLen; i++)
                 {
-                    double value = NumOps.ToDouble(values[i]);
-                    quantized[i] = _options.UseStochasticRounding
+                    double value = rentedBuffer[i];
+                    qSpan[blockStart + i] = _options.UseStochasticRounding
                         ? DynamicQuantizationMap.EncodeStochastic(value, scale, code, RandomHelper.ThreadSafeRandom.NextDouble())
                         : DynamicQuantizationMap.Encode(value, scale, code);
                 }
@@ -1284,18 +1290,34 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         int blockSize = _options.BlockSize;
         int totalLength = result.Length;
         // Blocks are independent — parallelize (grain-gated for small tensors).
-        CpuParallelSettings.ParallelForOrSerial(0, numBlocks, (long)totalLength, b =>
-        {
-            int blockStart = b * blockSize;
-            int blockEnd = Math.Min(blockStart + blockSize, totalLength);
-            double scale = scales[b];
-            double[] code = isSigned ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
-
-            for (int i = blockStart; i < blockEnd; i++)
+        CpuParallelSettings.ParallelForOrSerial<double[]?>(
+            0, numBlocks, (long)totalLength,
+            () => null,
+            (b, _, rentedBuffer) =>
             {
-                result[i] = NumOps.FromDouble(DynamicQuantizationMap.Decode(quantized[i], scale, code));
-            }
-        });
+                int blockStart = b * blockSize;
+                int blockEnd = Math.Min(blockStart + blockSize, totalLength);
+                int blockLen = blockEnd - blockStart;
+                var qSpan = quantized.AsSpan();
+                double scale = scales.AsSpan()[b];
+                double[] code = isSigned ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
+                rentedBuffer ??= System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+
+                for (int i = 0; i < blockLen; i++)
+                {
+                    rentedBuffer[i] = DynamicQuantizationMap.Decode(qSpan[blockStart + i], scale, code);
+                }
+
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(rentedBuffer, 0, blockLen),
+                    result.AsWritableSpan().Slice(blockStart, blockLen));
+                return rentedBuffer;
+            },
+            rentedBuffer =>
+            {
+                if (rentedBuffer is not null)
+                    System.Buffers.ArrayPool<double>.Shared.Return(rentedBuffer);
+            });
         return result;
     }
 
@@ -1330,7 +1352,9 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         }
         else
         {
-            CpuParallelSettings.ParallelForOrSerial(0, length, (long)length, i => dst[i] = NumOps.FromDouble(BitConverterHelper.Bf16BitsToFloat(bf16[i])));
+            var doubles = new double[length];
+            CpuParallelSettings.ParallelForOrSerial(0, length, (long)length, i => doubles[i] = BitConverterHelper.Bf16BitsToFloat(bf16[i]));
+            ConversionsHelper.FromDoubles<T>(doubles, dst);
         }
         return result;
     }
@@ -1363,7 +1387,8 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         }
         else
         {
-            CpuParallelSettings.ParallelForOrSerial(0, length, (long)length, i => bf16[i] = BitConverterHelper.FloatToBf16Bits((float)NumOps.ToDouble(src[i])));
+            var doubles = ConversionsHelper.ToDoubles<T>(src);
+            CpuParallelSettings.ParallelForOrSerial(0, length, (long)length, i => bf16[i] = BitConverterHelper.FloatToBf16Bits((float)doubles[i]));
         }
     }
 
@@ -1934,10 +1959,11 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         writer.Write(vector is not null);
         if (vector is null) return;
 
-        writer.Write(vector.Length);
-        for (int i = 0; i < vector.Length; i++)
+        var span = vector.AsSpan();
+        writer.Write(span.Length);
+        for (int i = 0; i < span.Length; i++)
         {
-            writer.Write(vector[i]);
+            writer.Write(span[i]);
         }
     }
 
@@ -1948,13 +1974,13 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         int length = reader.ReadInt32();
         ValidateDeclaredCount(reader, length, sizeof(double), "double-vector");
 
-        var vector = new Vector<double>(length);
+        var data = new double[length];
         for (int i = 0; i < length; i++)
         {
-            vector[i] = reader.ReadDouble();
+            data[i] = reader.ReadDouble();
         }
 
-        return vector;
+        return new Vector<double>(data);
     }
 
     private void WriteTensor(BinaryWriter writer, Tensor<T>? tensor)
@@ -1968,11 +1994,19 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             writer.Write(dimension);
         }
 
-        var span = tensor.AsSpan();
-        writer.Write(span.Length);
-        for (int i = 0; i < span.Length; i++)
+        var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
+        var srcSpan = contiguous.AsSpan();
+        writer.Write(srcSpan.Length);
+        const int chunkLen = 4096;
+        var chunk = new double[Math.Min(srcSpan.Length, chunkLen)];
+        for (int offset = 0; offset < srcSpan.Length; offset += chunkLen)
         {
-            writer.Write(NumOps.ToDouble(span[i]));
+            int count = Math.Min(chunkLen, srcSpan.Length - offset);
+            ConversionsHelper.ToDoubles<T>(srcSpan.Slice(offset, count), chunk.AsSpan(0, count));
+            for (int i = 0; i < count; i++)
+            {
+                writer.Write(chunk[i]);
+            }
         }
     }
 
@@ -2036,11 +2070,19 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
                 $"Adam8BitOptimizer: serialized tensor length {length} does not match shape length {tensor.Length}.");
         }
 
-        var span = tensor.AsWritableSpan();
-        for (int i = 0; i < length; i++)
+        const int chunkLen = 4096;
+        var chunk = new double[Math.Min(length, chunkLen)];
+        var dstSpan = tensor.AsWritableSpan();
+        for (int offset = 0; offset < length; offset += chunkLen)
         {
-            span[i] = NumOps.FromDouble(reader.ReadDouble());
+            int count = Math.Min(chunkLen, length - offset);
+            for (int i = 0; i < count; i++)
+            {
+                chunk[i] = reader.ReadDouble();
+            }
+            ConversionsHelper.FromDoubles<T>(chunk.AsSpan(0, count), dstSpan.Slice(offset, count));
         }
+        tensor.MarkModified();
 
         return tensor;
     }
@@ -2420,23 +2462,25 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     {
         double[] code = signed ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
         var block = new double[blockSize];
-        for (int b = 0, start = 0; start < length && b < scales.Length; b++, start += blockSize)
+        var qSpan = quantized.AsWritableSpan();
+        var sSpan = scales.AsWritableSpan();
+        for (int b = 0, start = 0; start < length && b < sSpan.Length; b++, start += blockSize)
         {
             int count = Math.Min(blockSize, length - start);
-            double oldScale = scales[b];
+            double oldScale = sSpan[b];
             double absMax = 0.0;
             for (int i = 0; i < count; i++)
             {
-                byte q = quantized[start + i];
+                byte q = qSpan[start + i];
                 double value = signed ? (q - 128) * oldScale : q * oldScale;
                 block[i] = value;
                 if (Math.Abs(value) > absMax) absMax = Math.Abs(value);
             }
 
             double scale = DynamicQuantizationMap.Scale(absMax);
-            scales[b] = scale;
+            sSpan[b] = scale;
             for (int i = 0; i < count; i++)
-                quantized[start + i] = DynamicQuantizationMap.Encode(block[i], scale, code);
+                qSpan[start + i] = DynamicQuantizationMap.Encode(block[i], scale, code);
         }
     }
 

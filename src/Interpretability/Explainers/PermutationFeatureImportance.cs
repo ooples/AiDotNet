@@ -388,13 +388,18 @@ public class FeatureImportanceResult<T>
     /// </summary>
     public IEnumerable<(int Index, string? Name, T Importance, T Std)> GetSortedFeatures()
     {
-        return Enumerable.Range(0, NumFeatures)
-            .Select(i => (
-                Index: i,
-                Name: FeatureNames?[i],
-                Importance: Importances[i],
-                Std: ImportanceStds[i]))
-            .OrderByDescending(x => NumOps.ToDouble(x.Importance));
+        var imps = Importances.ToArray();
+        var stds = ImportanceStds.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(Importances));
+        var result = new (int Index, string? Name, T Importance, T Std)[NumFeatures];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < NumFeatures)
+                result[pos++] = (idx, FeatureNames?[idx], imps[idx], stds[idx]);
+        }
+        return result;
     }
 
     /// <summary>

@@ -356,12 +356,10 @@ public static class BackgroundSummarizer<T>
         var selectedIndices = new HashSet<int>();
 
         // Choose first center randomly
+        var engine = AiDotNetEngine.Current;
         int first = rand.Next(n);
         selectedIndices.Add(first);
-        for (int j = 0; j < d; j++)
-        {
-            centers[0, j] = data[first, j];
-        }
+        engine.SetRow(centers, 0, data.GetRow(first));
 
         // Choose remaining centers with probability proportional to distance squared
         for (int c = 1; c < k; c++)
@@ -403,10 +401,7 @@ public static class BackgroundSummarizer<T>
             }
 
             selectedIndices.Add(chosen);
-            for (int j = 0; j < d; j++)
-            {
-                centers[c, j] = data[chosen, j];
-            }
+            engine.SetRow(centers, c, data.GetRow(chosen));
         }
 
         return centers;

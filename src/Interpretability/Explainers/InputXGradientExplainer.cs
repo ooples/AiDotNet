@@ -351,12 +351,18 @@ public class InputXGradientExplanation<T> : AiDotNet.Interpretability.IFeatureAt
     /// </remarks>
     public List<(string Name, T Value, T Attribution, T Gradient)> GetSortedAttributions()
     {
-        var result = new List<(string, T, T, T)>();
-        for (int i = 0; i < Attributions.Length; i++)
+        var values = Instance.ToArray();
+        var attrs = Attributions.ToArray();
+        var grads = Gradients.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        var result = new List<(string, T, T, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Instance[i], Attributions[i], Gradients[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], values[idx], attrs[idx], grads[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item3))).ToList();
+        return result;
     }
 
     /// <summary>

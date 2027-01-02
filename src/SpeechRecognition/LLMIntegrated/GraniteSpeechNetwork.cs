@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Features;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -231,11 +232,11 @@ internal sealed class GraniteSpeechNetwork<T>
         }
         int pairs = frames / 2;
         if (pairs == 0) throw new ArgumentException("The recording is shorter than two feature frames.", nameof(waveform));
-        var features = new Tensor<T>(new[] { pairs, 2 * mels });
+        var values = new double[pairs * 2 * mels];
         for (int f = 0; f < 2 * pairs; f++)
             for (int m = 0; m < mels; m++)
-                features[f / 2, f % 2 * mels + m] = NumOps.FromDouble(Math.Max(log[f, m], max - 8.0) / 4.0 + 1.0);
-        return features;
+                values[((f / 2) * (2 * mels)) + ((f % 2) * mels) + m] = Math.Max(log[f, m], max - 8.0) / 4.0 + 1.0;
+        return new Tensor<double>(values, new[] { pairs, 2 * mels }).Cast<T>();
     }
 
     private Tensor<T> Run(FeedForward ff, Tensor<T> x) => ff.Down.Forward(_engine.Swish(ff.Up.Forward(ff.Norm.Forward(x))));
@@ -292,9 +293,10 @@ internal sealed class GraniteSpeechNetwork<T>
         var scores = _engine.BatchMatMul(_engine.Reshape(q, new[] { groups, context, hd }),
             _engine.TensorPermute(_engine.Reshape(k, new[] { groups, context, hd }), new[] { 0, 2, 1 }));
         // r[i, j] = rel_pos_emb[clamp(i − j, −C, C) + max_pos_emb]; pos[g, i, j] = q[g, i] · r[i, j].
-        var index = new Tensor<int>(new[] { context * context });
+        var indexData = new int[context * context];
         for (int i = 0; i < context; i++)
-            for (int j = 0; j < context; j++) index[i * context + j] = Math.Max(-context, Math.Min(context, i - j)) + c.MaxRelativePosition;
+            for (int j = 0; j < context; j++) indexData[i * context + j] = Math.Max(-context, Math.Min(context, i - j)) + c.MaxRelativePosition;
+        var index = new Tensor<int>(indexData, new[] { context * context });
         var table = block.RelativePositions.Weights;
         var relative = _engine.TensorPermute(_engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { context, context, hd }), new[] { 0, 2, 1 });
         var perRow = _engine.TensorPermute(_engine.Reshape(q, new[] { groups, context, hd }), new[] { 1, 0, 2 });                 // [C, G, hd]
@@ -302,12 +304,17 @@ internal sealed class GraniteSpeechNetwork<T>
         var total = _engine.TensorMultiplyScalar(_engine.TensorAdd(scores, positional), scale);
         if (remainder > 0)
         {
-            var mask = new Tensor<T>(new[] { blocks, heads, context, context });
+            var maskData = new T[blocks * heads * context * context];
             var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
+            int lastBlockBase = (blocks - 1) * heads * context * context;
             for (int hh = 0; hh < heads; hh++)
+            {
+                int headBase = lastBlockBase + (hh * context * context);
                 for (int i = 0; i < context; i++)
                     for (int j = 0; j < context; j++)
-                        if (i >= remainder || j >= remainder) mask[blocks - 1, hh, i, j] = blocked;
+                        if (i >= remainder || j >= remainder) maskData[headBase + (i * context) + j] = blocked;
+            }
+            var mask = new Tensor<T>(maskData, new[] { blocks, heads, context, context });
             total = _engine.TensorAdd(total, _engine.Reshape(mask, new[] { groups, context, context }));
         }
         var probabilities = _engine.Softmax(total, axis: 2);
@@ -469,8 +476,7 @@ internal sealed class GraniteSpeechNetwork<T>
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], width }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, row);
             if (best == EndToken) break;
             answer.Add(best);
             input = TokenEmbeddings(new[] { best });
