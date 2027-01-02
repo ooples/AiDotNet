@@ -497,12 +497,18 @@ public class FeatureAttribution<T>
     /// </summary>
     public List<(string Name, T Value, T Attribution)> GetSortedAttributions()
     {
-        var result = new List<(string, T, T)>();
-        for (int i = 0; i < Attributions.Length && i < FeatureNames.Length && i < Instance.Length; i++)
+        int count = Math.Min(Attributions.Length, Math.Min(FeatureNames.Length, Instance.Length));
+        var attrs = Attributions.ToArray();
+        var values = Instance.ToArray();
+        var order = Helpers.ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(new Tensor<T>(attrs.Take(count).ToArray(), new[] { count })));
+        var result = new List<(string, T, T)>(count);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Instance[i], Attributions[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], values[idx], attrs[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item3))).ToList();
+        return result;
     }
 
     /// <summary>

@@ -298,10 +298,8 @@ public partial class HippoMemoryCellLayer<T> : LayerBase<T>, IShapeContract
 
     private void InitializeUniform(Tensor<T> tensor, int fanIn, double gain = 1.0)
     {
-        double bound = gain / Math.Sqrt(Math.Max(1, fanIn));
-        var data = tensor.DataVector.GetDataArray();
-        for (int i = 0; i < tensor.Length; i++)
-            data[i] = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * bound);
+        T bound = NumOps.FromDouble(gain / Math.Sqrt(Math.Max(1, fanIn)));
+        Engine.TensorCopy(Engine.TensorRandomUniformRange<T>(tensor._shape, NumOps.Negate(bound), bound, Random.Next()), tensor);
     }
 
     private void RegisterParameters()

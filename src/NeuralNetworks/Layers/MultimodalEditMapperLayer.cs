@@ -153,8 +153,7 @@ public partial class MultimodalEditMapperLayer<T> : LayerBase<T>, IShapeContract
     {
         var embeddings = new Tensor<T>(new[] { rows, width });
         double scale = 1.0 / Math.Sqrt(width);
-        for (int i = 0; i < embeddings.Length; i++)
-            embeddings[i] = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * scale);
+        ConversionsHelper.FillFromSamples(embeddings.AsWritableSpan(), () => (Random.NextDouble() * 2.0 - 1.0) * scale);
         return embeddings;
     }
 }

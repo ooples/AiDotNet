@@ -450,12 +450,13 @@ internal sealed class LlamaNetwork<T>
         var c = Configuration;
         int b = ids.GetLength(0), l = ids.GetLength(1);
         var index = new Tensor<int>(new[] { b * l });
+        var indexSpan = index.AsWritableSpan();
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
             {
                 int id = ids[i, j];
                 if (id < 0 || id >= c.VocabSize) throw new ArgumentOutOfRangeException(nameof(ids), $"Id {id} is outside [0, {c.VocabSize}).");
-                index[i * l + j] = id;
+                indexSpan[i * l + j] = id;
             }
         var embeddings = Embeddings ?? throw new InvalidOperationException("This decoder has no token table; pass input embeddings to Forward.");
         var table = _engine.Reshape(Value(embeddings), new[] { c.VocabSize, c.Hidden });

@@ -720,11 +720,12 @@ public abstract partial class TradingAgentBase<T> : ReinforcementLearningAgentBa
     {
         // The noise sigma * z, one standard-normal draw per component in master's order, each formed in double and
         // rounded to T once (rounding z and sigma to T first would add two roundings); then action + noise.
-        var noise = new Tensor<T>(new[] { action.Length });
-        for (int i = 0; i < action.Length; i++)
+        var raw = new double[action.Length];
+        for (int i = 0; i < raw.Length; i++)
         {
-            noise[i] = NumOps.FromDouble(standardDeviation * NextStandardNormal());
+            raw[i] = standardDeviation * NextStandardNormal();
         }
+        var noise = new Tensor<T>(new[] { action.Length }, new Vector<T>(Array.ConvertAll(raw, NumOps.FromDouble)));
 
         return AiDotNetEngine.Current.TensorAdd(Tensor<T>.FromVector(action), noise).ToVector();
     }

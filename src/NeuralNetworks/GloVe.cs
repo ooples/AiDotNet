@@ -580,8 +580,7 @@ namespace AiDotNet.NeuralNetworks
             if (tokenIds.Count == 0)
                 return new Vector<T>(_embeddingDimension);
 
-            var inputVec = new Vector<T>(tokenIds.Select(id => NumOps.FromDouble(id)).ToArray());
-            var inputTensor = Tensor<T>.FromVector(inputVec, [tokenIds.Count]);
+            var inputTensor = new Tensor<int>(tokenIds.ToArray(), [tokenIds.Count]).Cast<T>();
 
             // Forward emits paper-faithful W + W̃ per token; sentence embedding
             // is the mean across the sequence (standard GloVe sentence-vector

@@ -258,30 +258,29 @@ public class DiCEExplainer<T> : ILocalExplainer<T, DiCEExplanation<T>>, IGPUAcce
     /// </summary>
     private List<Vector<T>> InitializePopulation(Vector<T> original, Random rand)
     {
-        var population = new List<Vector<T>>();
+        var engine = AiDotNetEngine.Current;
+        var origDoubles = engine.TensorCast<T, double>(Tensor<T>.FromVector(original)).ToArray();
+        var population = new List<Vector<T>>(_populationSize);
+        var vals = new double[_numFeatures];
 
         for (int i = 0; i < _populationSize; i++)
         {
-            var individual = new T[_numFeatures];
-
             for (int f = 0; f < _numFeatures; f++)
             {
-                if (!IsMutable(f))
+                if (IsMutable(f) == false)
                 {
-                    individual[f] = original[f];
+                    vals[f] = origDoubles[f];
                     continue;
                 }
 
                 // Random perturbation
-                double origVal = NumOps.ToDouble(original[f]);
                 double range = GetFeatureRange(f);
                 double perturbation = (rand.NextDouble() * 2 - 1) * range * 0.5;
-                double newVal = ClipToRange(origVal + perturbation, f);
-
-                individual[f] = NumOps.FromDouble(newVal);
+                vals[f] = ClipToRange(origDoubles[f] + perturbation, f);
             }
 
-            population.Add(new Vector<T>(individual));
+            var individual = engine.TensorCast<double, T>(new Tensor<double>(vals, new[] { _numFeatures })).ToVector();
+            population.Add(individual);
         }
 
         return population;
@@ -526,19 +525,25 @@ public class DiCEExplainer<T> : ILocalExplainer<T, DiCEExplanation<T>>, IGPUAcce
     /// </summary>
     private void ApplyMutation(List<Vector<T>> offspring, Vector<T> original, Random rand)
     {
-        foreach (var individual in offspring)
+        var engine = AiDotNetEngine.Current;
+        for (int idx = 0; idx < offspring.Count; idx++)
         {
+            var vals = engine.TensorCast<T, double>(Tensor<T>.FromVector(offspring[idx])).ToArray();
+            bool mutated = false;
             for (int f = 0; f < _numFeatures; f++)
             {
-                if (!IsMutable(f)) continue;
+                if (IsMutable(f) == false) continue;
                 if (rand.NextDouble() >= _mutationRate) continue;
 
                 double range = GetFeatureRange(f);
-                double origVal = NumOps.ToDouble(individual[f]);
                 double perturbation = (rand.NextDouble() * 2 - 1) * range * 0.2;
-                double newVal = ClipToRange(origVal + perturbation, f);
+                vals[f] = ClipToRange(vals[f] + perturbation, f);
+                mutated = true;
+            }
 
-                individual[f] = NumOps.FromDouble(newVal);
+            if (mutated)
+            {
+                offspring[idx] = engine.TensorCast<double, T>(new Tensor<double>(vals, new[] { _numFeatures })).ToVector();
             }
         }
     }

@@ -95,18 +95,34 @@ internal static class ExplainerTensorOps<T>
             }
         }
 
-        var engine = AiDotNetEngine.Current;
-        var flat = values.Rank == 1 ? values : engine.Reshape(values, new[] { count });
-        var sorted = engine.TensorSort(flat, 0, false).Item1;
+        // Stable descending order with NaN ranked last (matching LINQ OrderByDescending).
+        // Avoids TensorSort/TensorSearchSorted NaN-first misranking while keeping zero per-element NumOps calls.
+        var contiguous = values.IsContiguous ? values : values.Contiguous();
+        double[] wideKeys = ConversionsHelper.ToDoubles<T>(contiguous.AsSpan());
+        var fallbackIndices = new int[count];
+        for (int j = 0; j < count; j++) fallbackIndices[j] = j;
+        Array.Sort(fallbackIndices, new DescendingDoubleNaNLastIndexComparer(wideKeys));
+        return fallbackIndices;
+    }
 
-        // descending rank #{m : v[m] > v[j]} = count - #{m : v[m] <= v[j]}; the engine argsort is not
-        // documented as stable, so it sorts the distinct key (rank, index), whose order is unique
-        var atMost = engine.TensorSearchSorted(sorted, flat, true).AsSpan().ToArray();
-        var keys = new long[count];
-        for (int j = 0; j < count; j++)
-            keys[j] = (long)(count - atMost[j]) * count + j;
+    private sealed class DescendingDoubleNaNLastIndexComparer : IComparer<int>
+    {
+        private readonly double[] _keys;
 
-        return engine.TensorArgsort(new Tensor<long>(keys, new[] { count }), 0, false).AsSpan().ToArray();
+        public DescendingDoubleNaNLastIndexComparer(double[] keys) => _keys = keys;
+
+        public int Compare(int a, int b)
+        {
+            double va = _keys[a];
+            double vb = _keys[b];
+            bool na = double.IsNaN(va);
+            bool nb = double.IsNaN(vb);
+            if (na && nb) return a.CompareTo(b);
+            if (na) return 1;
+            if (nb) return -1;
+            int cmp = vb.CompareTo(va);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        }
     }
 
     /// <summary>

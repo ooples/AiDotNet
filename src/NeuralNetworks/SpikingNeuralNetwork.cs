@@ -325,6 +325,8 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         _firingThresholds = new List<Vector<T>>();
 
         // Initialize states for each layer
+        var zero = NumOps.Zero;
+        var threshold = NumOps.FromDouble(0.3);
         foreach (var layer in Layers)
         {
             var outputShape = layer.GetOutputShape();
@@ -343,22 +345,17 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
 
             // Initialize membrane potentials to zero
             var potentials = new Vector<T>(neuronCount);
-            potentials.Fill(NumOps.Zero);
+            potentials.Fill(zero);
             _membranePotentials.Add(potentials);
 
             // Initialize refractory counters to zero
             var refractoryCounters = new int[neuronCount];
-            for (int i = 0; i < neuronCount; i++)
-            {
-                refractoryCounters[i] = 0;
-            }
             _refractoryCounters.Add(refractoryCounters);
 
             // Initialize firing thresholds.
             // Per Maass (1997), threshold should be calibrated to expected input magnitude.
             // With typical [0,1] inputs through Dense layers, threshold of 0.3 ensures
             // spikes fire, enabling the network to differentiate inputs.
-            var threshold = NumOps.FromDouble(0.3);
             var thresholds = new Vector<T>(neuronCount);
             thresholds.Fill(threshold);
             _firingThresholds.Add(thresholds);
