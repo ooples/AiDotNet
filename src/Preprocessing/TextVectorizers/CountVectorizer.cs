@@ -120,12 +120,13 @@ public class CountVectorizer<T> : TextVectorizerBase<T>
         var docList = documents.ToList();
         int nDocs = docList.Count;
         int nFeatures = _vocabulary.Count;
-        var result = new T[nDocs, nFeatures];
+        var counts = new double[nDocs * nFeatures];
 
         for (int i = 0; i < nDocs; i++)
         {
             var tokens = Tokenize(docList[i]);
             var ngrams = GenerateNGrams(tokens);
+            int rowOffset = i * nFeatures;
 
             foreach (string ngram in ngrams)
             {
@@ -133,17 +134,18 @@ public class CountVectorizer<T> : TextVectorizerBase<T>
                 {
                     if (_binary)
                     {
-                        result[i, idx] = NumOps.One;
+                        counts[rowOffset + idx] = 1.0;
                     }
                     else
                     {
-                        double current = NumOps.ToDouble(result[i, idx]);
-                        result[i, idx] = NumOps.FromDouble(current + 1);
+                        counts[rowOffset + idx] += 1.0;
                     }
                 }
             }
         }
 
-        return new Matrix<T>(result);
+        var result = new Matrix<T>(nDocs, nFeatures);
+        ConversionsHelper.FromDoubles<T>(counts, result.AsWritableSpan());
+        return result;
     }
 }
