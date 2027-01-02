@@ -210,6 +210,19 @@ public class LwFTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
         long totalGradientUpdates = 0;
         var noDistillLoss = NumOps.Zero;
         var replayLr = NumOps.Multiply(learningRate, NumOps.FromDouble(replayLrFactor));
+        var lossComparer = Comparer<T>.Default;
+
+        // Precompute per-epoch distillation weights (with warmup) outside the epoch loop
+        var epochDistillWeights = new double[epochsPerTask];
+        for (int e = 0; e < epochsPerTask; e++)
+        {
+            epochDistillWeights[e] = (e < warmupEpochs && warmupEpochs > 0)
+                ? distillWeight * (e + 1) / warmupEpochs
+                : distillWeight;
+        }
+        var epochDistillWeightsT = epochsPerTask > 0
+            ? new Tensor<double>(epochDistillWeights, new[] { epochsPerTask }).Cast<T>().ToArray()
+            : Array.Empty<T>();
 
         for (int epoch = 0; epoch < epochsPerTask; epoch++)
         {
@@ -219,13 +232,7 @@ public class LwFTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
             var batchTaskLosses = new List<T>();
             var batchDistillLosses = new List<T>();
 
-            // Calculate current distillation weight (with warmup)
-            double currentDistillWeight = distillWeight;
-            if (epoch < warmupEpochs && warmupEpochs > 0)
-            {
-                currentDistillWeight = distillWeight * (epoch + 1) / warmupEpochs;
-            }
-            var currentDistillWeightT = NumOps.FromDouble(currentDistillWeight);
+            var currentDistillWeightT = epochDistillWeightsT[epoch];
 
             // Shuffle indices for this epoch
             var indices = Enumerable.Range(0, numSamples)
@@ -353,7 +360,7 @@ public class LwFTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 epochDistillLoss = Engine.Mean(new Vector<T>(batchDistillLosses));
             }
 
-            var totalEpochLoss = NumOps.Add(epochTaskLoss, epochDistillLoss);
+            var totalEpochLoss = Engine.Sum(new Vector<T>(new[] { epochTaskLoss, epochDistillLoss }));
             lossHistory.Add(totalEpochLoss);
             distillationLossHistory.Add(epochDistillLoss);
 
@@ -365,7 +372,7 @@ public class LwFTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 validationLoss = valResult.Loss;
 
                 // Early stopping check
-                if (NumOps.Compare(valResult.Loss, bestValidationLoss) < 0)
+                if (lossComparer.Compare(valResult.Loss, bestValidationLoss) < 0)
                 {
                     bestValidationLoss = valResult.Loss;
                     epochsWithoutImprovement = 0;
@@ -491,16 +498,19 @@ public class LwFTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
         if (output is Array arr)
         {
             var length = arr.Length;
-            var result = new T[length];
+            if (length == 0)
+                return new Vector<T>(0);
+
+            var doubles = new double[length];
             for (int i = 0; i < length; i++)
             {
                 var element = arr.GetValue(i);
                 if (element != null)
                 {
-                    result[i] = NumOps.FromDouble(Convert.ToDouble(element));
+                    doubles[i] = Convert.ToDouble(element);
                 }
             }
-            return new Vector<T>(result);
+            return new Tensor<double>(doubles, new[] { length }).Cast<T>().AsVector();
         }
 
         // If it's a single value, create a single-element vector

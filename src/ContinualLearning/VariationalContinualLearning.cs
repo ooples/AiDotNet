@@ -265,21 +265,18 @@ public class VariationalContinualLearning<T> : IContinualLearningStrategy<T>
             return network.GetParameters();
         }
 
-        var samples = new Vector<T>(_posteriorMean.Length);
-
-        for (int i = 0; i < _posteriorMean.Length; i++)
+        int n = _posteriorMean.Length;
+        var epsDoubles = new double[n];
+        for (int i = 0; i < n; i++)
         {
-            // Sample from N(μ, σ²) using reparameterization trick
-            // w = μ + σ * ε, where ε ~ N(0, 1)
-            var epsilon = SampleStandardNormal();
-            var sigma = Sqrt(Exp(_posteriorLogVar[i]));
-            var sample = _numOps.Add(
-                _posteriorMean[i],
-                _numOps.Multiply(sigma, _numOps.FromDouble(epsilon)));
-            samples[i] = sample;
+            epsDoubles[i] = SampleStandardNormal();
         }
 
-        return samples;
+        // Sample from N(μ, σ²) using reparameterization trick: w = μ + σ * ε
+        var epsilon = new Tensor<double>(epsDoubles, new[] { n }).Cast<T>();
+        var sigma = Engine.TensorSqrt(Engine.TensorExp(Head(_posteriorLogVar, n)));
+        var samples = Engine.TensorAdd(_posteriorMean.AsTensor(), Engine.TensorMultiply(sigma, epsilon));
+        return samples.AsVector();
     }
 
     /// <summary>
@@ -347,24 +344,6 @@ public class VariationalContinualLearning<T> : IContinualLearningStrategy<T>
     public (Vector<T> mean, Vector<T> logVar) GetPosterior()
     {
         return (_posteriorMean.Clone(), _posteriorLogVar.Clone());
-    }
-
-    /// <summary>
-    /// Computes exp(x) for a value.
-    /// </summary>
-    private T Exp(T x)
-    {
-        var xDouble = _numOps.ToDouble(x);
-        return _numOps.FromDouble(Math.Exp(xDouble));
-    }
-
-    /// <summary>
-    /// Computes sqrt(x) for a value.
-    /// </summary>
-    private T Sqrt(T x)
-    {
-        var xDouble = _numOps.ToDouble(x);
-        return _numOps.FromDouble(Math.Sqrt(Math.Max(xDouble, 0)));
     }
 
     /// <summary>

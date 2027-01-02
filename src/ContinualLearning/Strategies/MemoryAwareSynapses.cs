@@ -606,21 +606,28 @@ public class MemoryAwareSynapses<T, TInput, TOutput> : ContinualLearningStrategy
                     // Project output onto multiple random directions
                     for (int p = 0; p < numProjections; p++)
                     {
-                        // Generate random unit direction vector
-                        var randomDir = new Vector<T>(outputVec.Length);
-                        double normSquared = 0;
-                        for (int j = 0; j < outputVec.Length; j++)
+                        // Generate random unit direction vector in double and normalize via IEngine before casting to T
+                        Vector<T> randomDir;
+                        if (outputVec.Length == 0)
                         {
-                            double randVal = RandomHelper.ThreadSafeRandom.NextDouble() * 2.0 - 1.0;
-                            randomDir[j] = NumOps.FromDouble(randVal);
-                            normSquared += randVal * randVal;
+                            randomDir = new Vector<T>(0);
                         }
-
-                        // Normalize to unit vector
-                        double norm = Math.Sqrt(normSquared);
-                        if (norm > 1e-8)
+                        else
                         {
-                            randomDir = Engine.Divide(randomDir, NumOps.FromDouble(norm));
+                            var randVals = new double[outputVec.Length];
+                            for (int j = 0; j < randVals.Length; j++)
+                            {
+                                randVals[j] = RandomHelper.ThreadSafeRandom.NextDouble() * 2.0 - 1.0;
+                            }
+
+                            var randTensor = new Tensor<double>(randVals, new[] { randVals.Length });
+                            double norm = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(randTensor, randTensor)));
+                            if (norm > 1e-8)
+                            {
+                                randTensor = Engine.TensorDivideScalar(randTensor, norm);
+                            }
+
+                            randomDir = randTensor.Cast<T>().AsVector();
                         }
 
                         // Compute gradient with respect to random projection
