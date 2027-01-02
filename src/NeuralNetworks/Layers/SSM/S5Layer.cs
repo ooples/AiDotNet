@@ -286,11 +286,9 @@ public partial class S5Layer<T> : LayerBase<T>, IShapeContract
 
         // Log delta: initialize so delta spans [0.001, 0.1] uniformly in log space
         // log(0.001) ~ -6.9, log(0.1) ~ -2.3
-        for (int n = 0; n < _stateDimension; n++)
-        {
-            double logVal = -6.9 + Random.NextDouble() * 4.6;
-            _logDelta[n] = NumOps.FromDouble(logVal);
-        }
+        Engine.TensorCopy(
+            Engine.TensorRandomUniformRange<T>(_logDelta._shape, NumOps.FromDouble(-6.9), NumOps.FromDouble(-2.3), Random.Next()),
+            _logDelta);
     }
 
     private void InitializeTensor2D(Tensor<T> tensor)

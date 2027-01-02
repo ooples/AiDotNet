@@ -90,21 +90,17 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            for (int i = 0; i < _direction.Length; i++) _direction[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
-            for (int i = 0; i < outChannels; i++) _bias[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+            var dirRaw = new double[_direction.Length];
+            for (int i = 0; i < dirRaw.Length; i++) dirRaw[i] = (2 * random.NextDouble() - 1) * bound;
+            new Tensor<double>(dirRaw, _direction.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(_direction.AsWritableSpan());
+
+            var biasRaw = new double[outChannels];
+            for (int i = 0; i < outChannels; i++) biasRaw[i] = (2 * random.NextDouble() - 1) * bound;
+            new Tensor<double>(biasRaw, new[] { outChannels }).Cast<T>().AsSpan().CopyTo(_bias.AsWritableSpan());
         }
-        _length = new Tensor<T>(new[] { outChannels });
         int per = inChannels * kernelSize;
-        for (int o = 0; o < outChannels; o++)
-        {
-            double sum = 0;
-            for (int i = 0; i < per; i++)
-            {
-                double v = NumOps.ToDouble(_direction[o * per + i]);
-                sum += v * v;
-            }
-            _length[o] = NumOps.FromDouble(Math.Sqrt(sum));
-        }
+        var dirMatrix = Engine.Reshape(_direction, new[] { outChannels, per });
+        _length = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(dirMatrix, dirMatrix), new[] { 1 }, keepDims: false));
         RegisterTrainableParameter(_direction, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_length, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
@@ -128,8 +124,8 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
     /// identity start).</summary>
     internal void ZeroOutput()
     {
-        for (int i = 0; i < _length.Length; i++) _length[i] = NumOps.Zero;
-        for (int i = 0; i < _bias.Length; i++) _bias[i] = NumOps.Zero;
+        _length.AsWritableSpan().Fill(NumOps.Zero);
+        _bias.AsWritableSpan().Fill(NumOps.Zero);
         _length.IncrementVersion();
         _bias.IncrementVersion();
         InvalidateDerivedParameterCaches();
@@ -218,11 +214,13 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
         var gradients = GetParameterGradients();
         int total = _direction.Length + _length.Length + _bias.Length;
         if (gradients.Length != total) return;
-        int k = 0;
+        int offset = 0;
         foreach (var tensor in new[] { _direction, _length, _bias })
         {
-            for (int i = 0; i < tensor.Length; i++, k++)
-                tensor[i] = NumOps.Subtract(tensor[i], NumOps.Multiply(learningRate, gradients[k]));
+            var gradTensor = new Tensor<T>(gradients.Slice(offset, tensor.Length), tensor.Shape.ToArray());
+            var updated = Engine.TensorSubtract(tensor, Engine.TensorMultiplyScalar(gradTensor, learningRate));
+            updated.AsSpan().CopyTo(tensor.AsWritableSpan());
+            offset += tensor.Length;
             tensor.IncrementVersion();
             Engine.InvalidatePersistentTensor(tensor);
         }

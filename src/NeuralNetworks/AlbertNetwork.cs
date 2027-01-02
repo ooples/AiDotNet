@@ -63,7 +63,7 @@ internal sealed class AlbertNetwork<T>
         WordEmbeddings = Add(new TiedEmbeddingLayer<T>(c.VocabSize, c.EmbeddingSize));
         if (c.PadTokenId >= 0)
         {
-            for (int column = 0; column < c.EmbeddingSize; column++) WordEmbeddings.Table[c.PadTokenId, column] = NumOps.Zero;
+            WordEmbeddings.Table.AsWritableSpan().Slice(c.PadTokenId * c.EmbeddingSize, c.EmbeddingSize).Fill(NumOps.Zero);
             _engine.InvalidatePersistentTensor(WordEmbeddings.Table);
         }
         PositionEmbeddings = Add(new TiedEmbeddingLayer<T>(c.MaxPositions, c.EmbeddingSize));
@@ -97,9 +97,9 @@ internal sealed class AlbertNetwork<T>
 
     private Tensor<T> Ids(IReadOnlyList<int> ids)
     {
-        var t = new Tensor<T>(new[] { ids.Count });
-        for (int i = 0; i < ids.Count; i++) t[i] = NumOps.FromDouble(ids[i]);
-        return t;
+        var doubleIds = new double[ids.Count];
+        for (int i = 0; i < ids.Count; i++) doubleIds[i] = ids[i];
+        return new Tensor<T>(new[] { ids.Count }, new Vector<T>(Array.ConvertAll(doubleIds, NumOps.FromDouble)));
     }
 
     private Tensor<T> Drop(Tensor<T> x, bool training, Random random) =>
@@ -120,9 +120,18 @@ internal sealed class AlbertNetwork<T>
             // to the token or its loaded value (Kokoro also uses ID 0 as a boundary).
             var mask = new Tensor<T>(new[] { length, c.EmbeddingSize });
             var frozen = new Tensor<T>(new[] { length, c.EmbeddingSize });
-            for (int row = 0; row < length; row++) for (int column = 0; column < c.EmbeddingSize; column++)
-                if (ids[row] == c.PadTokenId) frozen[row, column] = WordEmbeddings.Table[c.PadTokenId, column];
-                else mask[row, column] = NumOps.One;
+            var maskSpan = mask.AsWritableSpan();
+            var frozenSpan = frozen.AsWritableSpan();
+            var padRow = WordEmbeddings.Table.AsSpan().Slice(c.PadTokenId * c.EmbeddingSize, c.EmbeddingSize);
+            var one = NumOps.One;
+            for (int row = 0; row < length; row++)
+            {
+                int offset = row * c.EmbeddingSize;
+                if (ids[row] == c.PadTokenId)
+                    padRow.CopyTo(frozenSpan.Slice(offset, c.EmbeddingSize));
+                else
+                    maskSpan.Slice(offset, c.EmbeddingSize).Fill(one);
+            }
             words = _engine.TensorAdd(_engine.TensorMultiply(words, mask), frozen);
         }
         var x = _engine.TensorAdd(_engine.TensorAdd(words, TypeEmbeddings.Forward(Ids(new int[length]))),

@@ -267,17 +267,17 @@ public partial class MesaNetLayer<T> : LayerBase<T>, IShapeContract
         InitializeTensor2D(_valueWeights);
         _valueBias.Fill(NumOps.Zero);
 
-        T initScale = NumOps.FromDouble(0.01);
+        var innerData = new double[_numHeads * _headDimension * _headDimension];
+        int strideH = _headDimension * _headDimension;
         for (int h = 0; h < _numHeads; h++)
             for (int i = 0; i < _headDimension; i++)
                 for (int j = 0; j < _headDimension; j++)
                 {
-                    T val = i == j
-                        ? initScale
-                        : NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5),
-                            NumOps.FromDouble(0.001));
-                    _innerWeightsInit[new[] { h, i, j }] = val;
+                    innerData[h * strideH + i * _headDimension + j] = i == j
+                        ? 0.01
+                        : (Random.NextDouble() - 0.5) * 0.001;
                 }
+        Engine.TensorCopy(new Tensor<double>(innerData, _innerWeightsInit._shape).Cast<T>(), _innerWeightsInit);
 
         InitializeTensor2D(_outputGateWeights);
         _outputGateBias.Fill(NumOps.Zero);

@@ -81,8 +81,7 @@ public partial class LocationSensitiveAttentionLayer<T> : LayerBase<T>, IShapeCo
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         _locationKernel = new Tensor<T>(new[] { filters, 2, 1, kernelSize });
-        for (int i = 0; i < _locationKernel.Length; i++)
-            _locationKernel[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        ConversionsHelper.FillFromSamples(_locationKernel.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
         RegisterTrainableParameter(_locationKernel, PersistentTensorRole.Weights);
     }
 

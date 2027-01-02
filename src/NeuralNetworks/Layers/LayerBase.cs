@@ -162,12 +162,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         if (random is null) throw new ArgumentNullException(nameof(random));
         var tensor = new Tensor<T>(shape);
-        var ops = NumOps;
-        for (int i = 0; i < tensor.Length; i++)
+        ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () =>
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-            tensor[i] = ops.FromDouble(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2) * std);
-        }
+            return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2) * std;
+        });
         return tensor;
     }
 
@@ -890,8 +889,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             foreach (var tensor in tensors)
             {
                 hash = (hash ^ tensor.Length) * 1099511628211L;
-                for (int i = 0; i < tensor.Length; i++)
-                    hash = (hash ^ System.BitConverter.DoubleToInt64Bits(NumOps.ToDouble(tensor[i]))) * 1099511628211L;
+                var values = Array.ConvertAll(tensor.ToArray(), v => NumOps.ToDouble(v));
+                for (int i = 0; i < values.Length; i++)
+                    hash = (hash ^ System.BitConverter.DoubleToInt64Bits(values[i])) * 1099511628211L;
             }
 
             return hash;
@@ -7455,7 +7455,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // would leave those pointing at the pre-restore values.
             if (live.TryGetValue(name, out var target) && target.Length == length)
             {
-                for (int i = 0; i < length; i++) target[i] = NumOps.FromDouble(values[i]);
+                int tIdx = 0;
+                ConversionsHelper.FillFromSamples(target.AsWritableSpan(), () => values[tIdx++]);
                 continue;
             }
 
@@ -7467,7 +7468,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // only thing that knows which member the name belongs to. A layer without that map, or
             // with no member under this name, keeps the old behaviour and skips.
             var restored = new Tensor<T>(shape);
-            for (int i = 0; i < length; i++) restored[i] = NumOps.FromDouble(values[i]);
+            int rIdx = 0;
+            ConversionsHelper.FillFromSamples(restored.AsWritableSpan(), () => values[rIdx++]);
 
             // The generated map registers under the member's own state role; registering here
             // instead would take RegisterBuffer's default and change what the slot means.

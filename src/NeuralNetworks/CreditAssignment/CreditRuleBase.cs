@@ -306,10 +306,11 @@ public abstract class CreditRuleBase<T> : IFeedbackLearningRule<T>
     protected static Matrix<T> RandomGaussian(int rows, int cols, int fanForScale, Random random, INumericOperations<T> ops)
     {
         double std = 1.0 / Math.Sqrt(Math.Max(1, fanForScale));
+        var raw = new double[rows * cols];
+        for (int i = 0; i < raw.Length; i++)
+            raw[i] = NextGaussian(random) * std;
         var m = new Matrix<T>(rows, cols);
-        for (int i = 0; i < rows; i++)
-            for (int j = 0; j < cols; j++)
-                m[i, j] = ops.FromDouble(NextGaussian(random) * std);
+        Array.ConvertAll(raw, ops.FromDouble).AsSpan().CopyTo(m.AsWritableSpan());
         return m;
     }
 

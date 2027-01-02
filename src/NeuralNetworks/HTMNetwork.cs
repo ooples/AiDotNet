@@ -572,7 +572,7 @@ public partial class HTMNetwork<T> : VectorModelLayoutBase<T>
                     var anomalyOutput = anomalyLayer.Forward(Tensor<T>.FromVector(currentState)).ToVector();
                     if (anomalyOutput.Length > 0)
                     {
-                        anomalyScore = anomalyOutput[0];
+                        anomalyScore = anomalyOutput.AsSpan()[0];
                         return anomalyScore;
                     }
                 }

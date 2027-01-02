@@ -68,8 +68,8 @@ public partial class GroupedConv1DLayer<T> : LayerBase<T>, IShapeContract
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         _kernel = new Tensor<T>(new[] { outChannels, inChannels / groups, 1, kernelSize });
         _bias = new Tensor<T>(new[] { outChannels });
-        for (int i = 0; i < _kernel.Length; i++) _kernel[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
-        for (int i = 0; i < outChannels; i++) _bias[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        ConversionsHelper.FillFromSamples(_kernel.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+        ConversionsHelper.FillFromSamples(_bias.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
         RegisterTrainableParameter(_kernel, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
     }

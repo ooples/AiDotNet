@@ -462,13 +462,8 @@ public partial class HighwayLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, ISh
     /// </remarks>
     private void InitializeTensor(Tensor<T> tensor, T scale)
     {
-        for (int i = 0; i < tensor.Shape[0]; i++)
-        {
-            for (int j = 0; j < tensor.Shape[1]; j++)
-            {
-                tensor[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
+        double scaleD = NumOps.ToDouble(scale);
+        ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () => (Random.NextDouble() - 0.5) * scaleD);
     }
 
     /// <summary>

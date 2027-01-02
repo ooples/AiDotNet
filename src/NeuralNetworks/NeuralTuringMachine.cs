@@ -414,14 +414,13 @@ public partial class NeuralTuringMachine<T> : SequenceModelLayoutBase<T>, IAuxil
             : RandomHelper.CreateSecureRandom();
         for (int m = 0; m < _memories.Count; m++)
         {
-            for (int i = 0; i < _memorySize; i++)
+            var raw = new double[_memorySize * _memoryVectorSize];
+            for (int i = 0; i < raw.Length; i++)
             {
-                for (int j = 0; j < _memoryVectorSize; j++)
-                {
-                    // Normal(0, 0.1) via Box-Muller for better training stability.
-                    _memories[m][i, j] = NumOps.FromDouble(NextGaussian(rng, 0.0, 0.1));
-                }
+                // Normal(0, 0.1) via Box-Muller for better training stability.
+                raw[i] = NextGaussian(rng, 0.0, 0.1);
             }
+            Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(_memories[m].AsWritableSpan());
         }
 
         // Snapshot _memories[0] as the canonical initial memory. Every Predict
@@ -2107,11 +2106,8 @@ public partial class NeuralTuringMachine<T> : SequenceModelLayoutBase<T>, IAuxil
         // Reset attention weights to uniform distribution
         for (int b = 0; b < _readWeights.Count; b++)
         {
-            for (int i = 0; i < _memorySize; i++)
-            {
-                _readWeights[b][i] = uniformWeight;
-                _writeWeights[b][i] = uniformWeight;
-            }
+            _readWeights[b].AsWritableSpan().Fill(uniformWeight);
+            _writeWeights[b].AsWritableSpan().Fill(uniformWeight);
         }
 
         // Reset layer states

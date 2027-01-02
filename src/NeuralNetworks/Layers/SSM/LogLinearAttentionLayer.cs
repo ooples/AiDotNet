@@ -268,19 +268,19 @@ public partial class LogLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         _levelMixWeights.Fill(NumOps.FromDouble(1.0 / _numLevels));
 
         // Compression weights: initialize near identity
+        var compData = new double[_numLevels * _headDimension * _headDimension];
+        int strideL = _headDimension * _headDimension;
         for (int l = 0; l < _numLevels; l++)
         {
-            T scale = NumOps.FromDouble(0.9);
             for (int i = 0; i < _headDimension; i++)
                 for (int j = 0; j < _headDimension; j++)
                 {
-                    T val = i == j
-                        ? scale
-                        : NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5),
-                            NumOps.FromDouble(0.01));
-                    _compressionWeights[new[] { l, i, j }] = val;
+                    compData[l * strideL + i * _headDimension + j] = i == j
+                        ? 0.9
+                        : (Random.NextDouble() - 0.5) * 0.01;
                 }
         }
+        Engine.TensorCopy(new Tensor<double>(compData, _compressionWeights._shape).Cast<T>(), _compressionWeights);
 
         InitializeTensor2D(_outputGateWeights);
         _outputGateBias.Fill(NumOps.Zero);

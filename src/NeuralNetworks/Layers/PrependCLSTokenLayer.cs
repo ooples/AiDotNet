@@ -110,8 +110,10 @@ public partial class PrependCLSTokenLayer<T> : LayerBase<T>, IShapeContract
         var rng = (seed ?? RandomSeed).HasValue
             ? RandomHelper.CreateSeededRandom((seed ?? RandomSeed).GetValueOrDefault())
             : RandomHelper.CreateSecureRandom();
+        var clsData = new double[embedDim];
         for (int i = 0; i < embedDim; i++)
-            _cls[0, i] = NumOps.FromDouble(rng.NextGaussian() * initScale);
+            clsData[i] = rng.NextGaussian() * initScale;
+        Engine.TensorCopy(new Tensor<double>(clsData, new[] { 1, embedDim }).Cast<T>(), _cls);
     }
 
     /// <inheritdoc/>

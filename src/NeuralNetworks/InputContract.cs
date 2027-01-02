@@ -787,9 +787,10 @@ public static class InputContractValidator
         if (domain.Kind == LayerInputDomainKind.Continuous) return;
 
         var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < input.Length; i++)
+        var values = Array.ConvertAll(input.ToArray(), numOps.ToDouble);
+        for (int i = 0; i < values.Length; i++)
         {
-            double value = numOps.ToDouble(input[i]);
+            double value = values[i];
             bool valid = domain.Kind switch
             {
                 LayerInputDomainKind.IntegerIndices => !double.IsNaN(value) && !double.IsInfinity(value)
@@ -868,9 +869,10 @@ public static class InputContractTensorFactory
 
         var tensor = new Tensor<T>(shape);
         var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < tensor.Length; i++)
+        var values = new double[tensor.Length];
+        for (int i = 0; i < values.Length; i++)
         {
-            double value = domain.Kind switch
+            values[i] = domain.Kind switch
             {
                 LayerInputDomainKind.IntegerIndices =>
                     random.Next(domain.MinInclusive, domain.MaxExclusive),
@@ -884,8 +886,8 @@ public static class InputContractTensorFactory
                 // unconstrained default.
                 _ => random.NextDouble() * 2.0 - 1.0
             };
-            tensor[i] = numOps.FromDouble(value);
         }
+        Array.ConvertAll(values, numOps.FromDouble).AsSpan().CopyTo(tensor.AsWritableSpan());
 
         InputContractValidator.ValidateValues(tensor, domain, nameof(InputContractTensorFactory), "output");
         return tensor;

@@ -395,13 +395,19 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
     private Tensor<T> DeriveConditions(Tensor<T> realImages)
     {
         int batchSize = realImages.Shape[0];
+        int sampleStride = realImages.Length / batchSize;
+        var sampleFirsts = new T[batchSize];
+        var imageSpan = realImages.AsSpan();
+        for (int b = 0; b < batchSize; b++)
+            sampleFirsts[b] = imageSpan[b * sampleStride];
+        var firstDoubles = Array.ConvertAll(sampleFirsts, NumOps.ToDouble);
         var conditions = new Tensor<T>(new int[] { batchSize, _numConditionClasses });
+        var condSpan = conditions.AsWritableSpan();
+        var one = NumOps.One;
         for (int b = 0; b < batchSize; b++)
         {
-            double sampleVal = NumOps.ToDouble(realImages.GetFlatIndexValue(b * (realImages.Length / batchSize)));
-            int classIdx = ((int)(Math.Abs(sampleVal) * 1000)) % _numConditionClasses;
-            for (int c = 0; c < _numConditionClasses; c++)
-                conditions[b, c] = c == classIdx ? NumOps.One : NumOps.Zero;
+            int classIdx = ((int)(Math.Abs(firstDoubles[b]) * 1000)) % _numConditionClasses;
+            condSpan[b * _numConditionClasses + classIdx] = one;
         }
 
         return conditions;

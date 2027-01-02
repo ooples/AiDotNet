@@ -227,9 +227,14 @@ internal sealed partial class DiffusionConvolutionalGRULayer<T> : LayerBase<T>, 
     private Tensor<T> ToTensor(double[,] matrix)
     {
         var tensor = new Tensor<T>([_numNodes, _numNodes]);
-        for (int row = 0; row < _numNodes; row++)
-            for (int column = 0; column < _numNodes; column++)
-                tensor[row, column] = NumOps.FromDouble(matrix[row, column]);
+        int idx = 0;
+        ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () =>
+        {
+            int row = idx / _numNodes;
+            int col = idx % _numNodes;
+            idx++;
+            return matrix[row, col];
+        });
         return tensor;
     }
 

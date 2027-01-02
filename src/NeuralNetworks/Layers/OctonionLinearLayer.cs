@@ -181,15 +181,8 @@ public partial class OctonionLinearLayer<T> : LayerBase<T>, IShapeContract
         var scale = Math.Sqrt(2.0 / (InputFeatures + OutputFeatures));
         var random = RandomHelper.CreateSeededRandom(42);
 
-        for (int o = 0; o < OutputFeatures; o++)
-        {
-            for (int i = 0; i < InputFeatures; i++)
-            {
-                for (int c = 0; c < 8; c++)
-                    _weights[o, i, c] = NumOps.FromDouble((random.NextDouble() - 0.5) * 2 * scale);
-            }
-            // Initialize biases to zero (Tensor<T> is zero-initialized by default)
-        }
+        ConversionsHelper.FillFromSamples(_weights.AsWritableSpan(), () => (random.NextDouble() - 0.5) * 2 * scale);
+        // Initialize biases to zero (Tensor<T> is zero-initialized by default)
     }
 
     /// <summary>

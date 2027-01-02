@@ -76,26 +76,21 @@ public partial class ActNormFlowLayer<T> : LayerBase<T>, IInvertibleFlowStep<T>
     }
 
     // Data-dependent initialization: per-channel mean m and variance v over batch and time; s = -0.5 log(max(v, 1e-6)),
-    // b = -m e^{-s}, so the first batch comes out with zero mean and unit variance.
+    // b = -m e^{s}, so the first batch comes out with zero mean and unit variance.
     private void InitializeFromData(Tensor<T> x)
     {
         int batch = x.Shape[0], time = x.Shape[2];
-        double count = (double)batch * time;
-        for (int c = 0; c < _channels; c++)
-        {
-            double sum = 0, sumSq = 0;
-            for (int b = 0; b < batch; b++)
-                for (int t = 0; t < time; t++)
-                {
-                    double v = NumOps.ToDouble(x[b, c, t]);
-                    sum += v;
-                    sumSq += v * v;
-                }
-            double mean = sum / count, variance = sumSq / count - mean * mean;
-            double logs = 0.5 * Math.Log(Math.Max(variance, 1e-6));
-            _bias[c] = NumOps.FromDouble(-mean * Math.Exp(-logs));
-            _logScale[c] = NumOps.FromDouble(-logs);
-        }
+        var meanTensor = Engine.ReduceMean(x, new[] { 0, 2 }, keepDims: false);
+        var meanTiled = Engine.TensorTile(Engine.Reshape(meanTensor, new[] { 1, _channels, 1 }), new[] { batch, 1, time });
+        var diff = Engine.TensorSubtract(x, meanTiled);
+        var varTensor = Engine.ReduceMean(Engine.TensorMultiply(diff, diff), new[] { 0, 2 }, keepDims: false);
+        var epsTensor = Tensor<T>.CreateDefault(new[] { _channels }, NumOps.FromDouble(1e-6));
+        var safeVar = Engine.TensorMax(varTensor, epsTensor);
+        var logScale = Engine.TensorMultiplyScalar(Engine.TensorLog(safeVar), NumOps.FromDouble(-0.5));
+        var scale = Engine.TensorExp(logScale);
+        var bias = Engine.TensorNegate(Engine.TensorMultiply(meanTensor, scale));
+        logScale.AsSpan().CopyTo(_logScale.AsWritableSpan());
+        bias.AsSpan().CopyTo(_bias.AsWritableSpan());
         Engine.InvalidatePersistentTensor(_logScale);
         Engine.InvalidatePersistentTensor(_bias);
         _initialized = true;
@@ -106,11 +101,13 @@ public partial class ActNormFlowLayer<T> : LayerBase<T>, IInvertibleFlowStep<T>
     {
         var gradients = GetParameterGradients();
         if (gradients.Length != 2 * _channels) return;
-        for (int i = 0; i < _channels; i++)
-        {
-            _logScale[i] = NumOps.Subtract(_logScale[i], NumOps.Multiply(learningRate, gradients[i]));
-            _bias[i] = NumOps.Subtract(_bias[i], NumOps.Multiply(learningRate, gradients[_channels + i]));
-        }
+        var gradTensor = new Tensor<T>(new[] { 2 * _channels }, gradients);
+        var logScaleGrad = Engine.TensorSlice(gradTensor, new[] { 0 }, new[] { _channels });
+        var biasGrad = Engine.TensorSlice(gradTensor, new[] { _channels }, new[] { _channels });
+        var newLogScale = Engine.TensorSubtract(_logScale, Engine.TensorMultiplyScalar(logScaleGrad, learningRate));
+        var newBias = Engine.TensorSubtract(_bias, Engine.TensorMultiplyScalar(biasGrad, learningRate));
+        newLogScale.AsSpan().CopyTo(_logScale.AsWritableSpan());
+        newBias.AsSpan().CopyTo(_bias.AsWritableSpan());
         Engine.InvalidatePersistentTensor(_logScale);
         Engine.InvalidatePersistentTensor(_bias);
     }

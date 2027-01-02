@@ -53,14 +53,15 @@ public sealed partial class ScaledPositionalEncodingLayer<T> : LayerBase<T>
             throw new ArgumentException(
                 $"Expected [time, {_dimension}] or [batch, time, {_dimension}], got [{string.Join(", ", input.Shape)}].", nameof(input));
         int time = input.Shape[input.Rank - 2];
-        var encoding = new Tensor<T>(new[] { time * _dimension });
+        var encData = new double[time * _dimension];
         for (int pos = 0; pos < time; pos++)
             for (int i = 0; i < _dimension; i++)
             {
                 int pair = i / 2;   // sin and cos of one frequency share an index
                 double angle = pos / Math.Pow(10000.0, 2.0 * pair / _dimension);
-                encoding[pos * _dimension + i] = NumOps.FromDouble(i % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle));
+                encData[pos * _dimension + i] = i % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
             }
+        var encoding = new Tensor<double>(encData, new[] { time * _dimension }).Cast<T>();
         var scaled = Engine.TensorMultiply(encoding, Engine.TensorTile(_alpha, new[] { time * _dimension }));
         var shaped = Engine.Reshape(scaled, new[] { time, _dimension });
         if (input.Rank == 3)

@@ -87,7 +87,8 @@ public partial class LSTMCellLayer<T> : LayerBase<T>, IShapeContract
         source.CopyTransposedTo(weightHhName, gates, _hiddenSize, recurrent);
         var biasIh = source.Read(biasIhName, new[] { gates });
         var biasHh = source.Read(biasHhName, new[] { gates });
-        for (int g = 0; g < gates; g++) bias[g] = NumOps.FromDouble(biasIh[g] + biasHh[g]);
+        int gIdx = 0;
+        ConversionsHelper.FillFromSamples(bias.AsWritableSpan(), () => biasIh[gIdx] + biasHh[gIdx++]);
         Engine.InvalidatePersistentTensor(input);
         Engine.InvalidatePersistentTensor(bias);
         Engine.InvalidatePersistentTensor(recurrent);
@@ -105,12 +106,24 @@ public partial class LSTMCellLayer<T> : LayerBase<T>, IShapeContract
         var input = _input.GetWeights();                                                    // [input, 4H]
         var bias = _input.GetBiases();
         var recurrent = _recurrent.Weights;                                                 // [H, 4H]
-        for (int g = 0; g < gates; g++)
+        int inIdx = 0;
+        ConversionsHelper.FillFromSamples(input.AsWritableSpan(), () =>
         {
-            for (int i = 0; i < _inputSize; i++) input[i, g] = NumOps.FromDouble(weightIh[g * _inputSize + i]);
-            for (int h = 0; h < _hiddenSize; h++) recurrent[h, g] = NumOps.FromDouble(weightHh[g * _hiddenSize + h]);
-            bias[g] = NumOps.FromDouble(biasIh[g] + biasHh[g]);
-        }
+            int i = inIdx / gates;
+            int g = inIdx % gates;
+            inIdx++;
+            return weightIh[g * _inputSize + i];
+        });
+        int hIdx = 0;
+        ConversionsHelper.FillFromSamples(recurrent.AsWritableSpan(), () =>
+        {
+            int h = hIdx / gates;
+            int g = hIdx % gates;
+            hIdx++;
+            return weightHh[g * _hiddenSize + h];
+        });
+        int bIdx = 0;
+        ConversionsHelper.FillFromSamples(bias.AsWritableSpan(), () => biasIh[bIdx] + biasHh[bIdx++]);
         Engine.InvalidatePersistentTensor(input);
         Engine.InvalidatePersistentTensor(bias);
         Engine.InvalidatePersistentTensor(recurrent);

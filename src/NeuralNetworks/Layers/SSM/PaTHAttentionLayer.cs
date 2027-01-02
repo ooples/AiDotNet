@@ -239,19 +239,13 @@ public partial class PaTHAttentionLayer<T> : LayerBase<T>, IShapeContract
     private void InitializeHouseholderVectors()
     {
         // Initialize Householder vectors with small random values, then normalize
-        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(_headDimension));
-        for (int pos = 0; pos < _sequenceLength; pos++)
+        double scale = 1.0 / Math.Sqrt(_headDimension);
+        var hhData = new double[_sequenceLength * _numHeads * _headDimension];
+        for (int i = 0; i < hhData.Length; i++)
         {
-            for (int hi = 0; hi < _numHeads; hi++)
-            {
-                // Generate random direction (seeded draws in row-major order)
-                for (int di = 0; di < _headDimension; di++)
-                {
-                    T val = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-                    _householderVectors[new[] { pos, hi, di }] = val;
-                }
-            }
+            hhData[i] = (Random.NextDouble() - 0.5) * scale;
         }
+        Engine.TensorCopy(new Tensor<double>(hhData, _householderVectors._shape).Cast<T>(), _householderVectors);
 
         // Normalize each (position, head) direction to unit length: p / sqrt(|p|^2 + 1e-8).
         var norms = Engine.TensorSqrt(Engine.TensorAddScalar(

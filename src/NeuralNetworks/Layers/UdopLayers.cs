@@ -338,14 +338,18 @@ public partial class UdopTransformerLayer<T> : LayerBase<T>, IShapeContract
     internal (int[] Tokens, double[][] Boxes) Unpack(Tensor<T> packed)
     {
         int s = packed.Shape[0];
+        var packedDouble = packed.Cast<double>();
+        var tokenCol = Engine.TensorSlice(packedDouble, new[] { 0, 0 }, new[] { s, 1 }).AsSpan();
+        var boxCols = Engine.TensorDivideScalar(
+            Engine.TensorClamp(Engine.TensorSlice(packedDouble, new[] { 0, 1 }, new[] { s, 4 }), 0.0, CoordinateGrid),
+            (double)CoordinateGrid).AsSpan();
         var tokens = new int[s];
         var boxes = new double[s][];
         for (int i = 0; i < s; i++)
         {
-            tokens[i] = ClampToken((int)Math.Round(NumOps.ToDouble(packed[i, 0])));
+            tokens[i] = ClampToken((int)Math.Round(tokenCol[i]));
             boxes[i] = new double[4];
-            for (int c = 0; c < 4; c++)
-                boxes[i][c] = Math.Min(Math.Max(NumOps.ToDouble(packed[i, c + 1]), 0), CoordinateGrid) / CoordinateGrid;
+            boxCols.Slice(i * 4, 4).CopyTo(boxes[i]);
         }
         return (tokens, boxes);
     }

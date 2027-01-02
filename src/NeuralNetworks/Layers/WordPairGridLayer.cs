@@ -130,14 +130,17 @@ public partial class WordPairGridLayer<T> : LayerBase<T>, IShapeContract
         var grid = Engine.TensorAdd(Engine.TensorMultiply(Engine.TensorBroadcastTo(gain, new[] { b, s, s, d }), Engine.TensorBroadcastTo(Engine.Reshape(normalized, new[] { b, 1, s, d }), new[] { b, s, s, d })),
             Engine.TensorBroadcastTo(shift, new[] { b, s, s, d }));
         // Equation 3: distance and region embeddings, then the reducing MLP.
-        var distanceIds = new Tensor<T>(new[] { 1, s * s });
-        var regionIds = new Tensor<T>(new[] { 1, s * s });
+        var distanceData = new double[s * s];
+        var regionData = new double[s * s];
         for (int i = 0; i < s; i++)
             for (int j = 0; j < s; j++)
             {
-                distanceIds[0, i * s + j] = NumOps.FromDouble(DistanceBucket(i - j));
-                regionIds[0, i * s + j] = NumOps.FromDouble(j <= i ? 2 : 1);
+                int idx = i * s + j;
+                distanceData[idx] = DistanceBucket(i - j);
+                regionData[idx] = j <= i ? 2 : 1;
             }
+        var distanceIds = new Tensor<double>(distanceData, new[] { 1, s * s }).Cast<T>();
+        var regionIds = new Tensor<double>(regionData, new[] { 1, s * s }).Cast<T>();
         var distance = Engine.TensorBroadcastTo(Engine.Reshape(_distance.Forward(distanceIds), new[] { 1, s, s, EmbeddingDim }), new[] { b, s, s, EmbeddingDim });
         var region = Engine.TensorBroadcastTo(Engine.Reshape(_region.Forward(regionIds), new[] { 1, s, s, EmbeddingDim }), new[] { b, s, s, EmbeddingDim });
         var joined = Engine.Reshape(Engine.TensorConcatenate(new[] { grid, distance, region }, 3), new[] { b * s * s, d + 2 * EmbeddingDim });

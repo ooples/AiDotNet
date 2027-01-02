@@ -616,13 +616,11 @@ public partial class DepthwiseSeparableConvolutionalLayer<T> : LayerBase<T>, ISh
     /// </remarks>
     private void InitializeParameters()
     {
-        T depthwiseScale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(NumOps.FromDouble(2.0), NumOps.FromDouble((double)_kernelSize * _kernelSize)));
-        T pointwiseScale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(NumOps.FromDouble(2.0), NumOps.FromDouble(_inputDepth)));
+        double depthwiseScale = Math.Sqrt(2.0 / ((double)_kernelSize * _kernelSize));
+        double pointwiseScale = Math.Sqrt(2.0 / _inputDepth);
 
-        for (int i = 0; i < _depthwiseKernels.Length; i++)
-            _depthwiseKernels[i] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), depthwiseScale);
-        for (int i = 0; i < _pointwiseKernels.Length; i++)
-            _pointwiseKernels[i] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), pointwiseScale);
+        ConversionsHelper.FillFromSamples(_depthwiseKernels.AsWritableSpan(), () => (Random.NextDouble() - 0.5) * depthwiseScale);
+        ConversionsHelper.FillFromSamples(_pointwiseKernels.AsWritableSpan(), () => (Random.NextDouble() - 0.5) * pointwiseScale);
 
         _biases.Fill(NumOps.Zero);
     }
