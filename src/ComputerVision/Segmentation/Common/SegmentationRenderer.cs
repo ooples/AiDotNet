@@ -285,8 +285,8 @@ public static class SegmentationRenderer
 
         var anchors = new MaskAnchor[numMasks];
         int plane = height * width;
-        double[] rgbData = ConversionsHelper.ToDoubles<T>(rgb.AsSpan());
-        double[] maskData = ConversionsHelper.ToDoubles<T>(maskStack.AsSpan());
+        double[] rgbData = ConversionsHelper.ToDoubles<T>((rgb.IsContiguous ? rgb : rgb.Contiguous()).AsSpan());
+        double[] maskData = ConversionsHelper.ToDoubles<T>((maskStack.IsContiguous ? maskStack : maskStack.Contiguous()).AsSpan());
         double keep = 1.0 - alpha;
 
         for (int m = 0; m < numMasks; m++)
@@ -385,7 +385,7 @@ public static class SegmentationRenderer
         int count = boxes.Shape[0];
         int cols = boxes.Shape[1];
         int paletteSize = palette.GetLength(0);
-        double[] boxData = ConversionsHelper.ToDoubles<T>(boxes.AsSpan());
+        double[] boxData = ConversionsHelper.ToDoubles<T>((boxes.IsContiguous ? boxes : boxes.Contiguous()).AsSpan());
         var rgbSpan = rgb.AsWritableSpan();
 
         int drawnCount = keptInstances.Count;
@@ -486,7 +486,7 @@ public static class SegmentationRenderer
     /// </summary>
     private static double DetectImageScale<T>(Tensor<T> image, INumericOperations<T> numOps)
     {
-        double[] data = ConversionsHelper.ToDoubles<T>(image.AsSpan());
+        double[] data = ConversionsHelper.ToDoubles<T>((image.IsContiguous ? image : image.Contiguous()).AsSpan());
         for (int index = 0; index < data.Length; index++)
             if (data[index] > 1.0) return 255.0;
         return 1.0;
@@ -674,7 +674,7 @@ public static class SegmentationRenderer
         int channels = Math.Max(1, numClasses);
         var masks = new Tensor<T>([channels, height, width]);
         var maskSpan = masks.AsWritableSpan();
-        double[] mapData = ConversionsHelper.ToDoubles<T>(unbatched.AsSpan());
+        double[] mapData = ConversionsHelper.ToDoubles<T>((unbatched.IsContiguous ? unbatched : unbatched.Contiguous()).AsSpan());
         int plane = height * width;
         var one = numOps.One;
 

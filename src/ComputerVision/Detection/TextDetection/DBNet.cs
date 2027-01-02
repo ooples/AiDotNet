@@ -268,8 +268,8 @@ public partial class DBNet<T> : TextDetectorBase<T>
         int mapH = binaryMap.Shape[2];
         int mapW = binaryMap.Shape[3];
         int mapSize = mapH * mapW;
-        double[] binaryData = ConversionsHelper.ToDoubles<T>(binaryMap.AsSpan().Slice(0, mapSize));
-        double[] probData = ConversionsHelper.ToDoubles<T>(probMap.AsSpan().Slice(0, mapSize));
+        double[] binaryData = ConversionsHelper.ToDoubles<T>((binaryMap.IsContiguous ? binaryMap : binaryMap.Contiguous()).AsSpan().Slice(0, mapSize));
+        double[] probData = ConversionsHelper.ToDoubles<T>((probMap.IsContiguous ? probMap : probMap.Contiguous()).AsSpan().Slice(0, mapSize));
 
         double scaleX = (double)imageWidth / mapW;
         double scaleY = (double)imageHeight / mapH;

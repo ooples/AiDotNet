@@ -263,7 +263,7 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         }
 
         // Warp.
-        double[] srcData = ConversionsHelper.ToDoubles<T>(image.AsSpan());
+        double[] srcData = ConversionsHelper.ToDoubles<T>((image.IsContiguous ? image : image.Contiguous()).AsSpan());
         double[] dstData = new double[batch * channels * dstH * dstW];
         int srcPlane = srcH * srcW;
         int dstPlane = dstH * dstW;
@@ -283,7 +283,10 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
                         if (Math.Abs(w) < 1e-12) continue;
                         double xs = (h[0] * x + h[1] * y + h[2]) / w;
                         double ys = (h[3] * x + h[4] * y + h[5]) / w;
-                        if (xs < 0 || ys < 0 || xs > srcW - 1 || ys > srcH - 1) continue;
+                        if (double.IsNaN(xs) || double.IsInfinity(xs)) xs = 0.0;
+                        if (double.IsNaN(ys) || double.IsInfinity(ys)) ys = 0.0;
+                        xs = Math.Max(0.0, Math.Min(srcW - 1, xs));
+                        ys = Math.Max(0.0, Math.Min(srcH - 1, ys));
                         int x0 = (int)Math.Floor(xs);
                         int y0 = (int)Math.Floor(ys);
                         int x1 = Math.Min(x0 + 1, srcW - 1);

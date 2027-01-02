@@ -368,7 +368,7 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
     {
         int seqLen = logits.Shape[1];
         int numClasses = logits.Shape[2];
-        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, seqLen * numClasses));
+        double[] data = ConversionsHelper.ToDoubles<T>((logits.IsContiguous ? logits : logits.Contiguous()).AsSpan().Slice(0, seqLen * numClasses));
 
         var result = new List<char>();
         int prevIndex = 0;
@@ -414,7 +414,7 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
     {
         int seqLen = logits.Shape[1];
         int numClasses = logits.Shape[2];
-        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, seqLen * numClasses));
+        double[] data = ConversionsHelper.ToDoubles<T>((logits.IsContiguous ? logits : logits.Contiguous()).AsSpan().Slice(0, seqLen * numClasses));
 
         var result = new List<char>();
 
@@ -456,7 +456,7 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
 
         int seqLen = logits.Shape[1];
         int numClasses = logits.Shape[2];
-        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, seqLen * numClasses));
+        double[] data = ConversionsHelper.ToDoubles<T>((logits.IsContiguous ? logits : logits.Contiguous()).AsSpan().Slice(0, seqLen * numClasses));
 
         double totalConf = 0;
         int count = 0;
@@ -504,7 +504,7 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
         int srcH = input.Shape[2];
         int srcW = input.Shape[3];
 
-        double[] srcData = ConversionsHelper.ToDoubles<T>(input.AsSpan());
+        double[] srcData = ConversionsHelper.ToDoubles<T>((input.IsContiguous ? input : input.Contiguous()).AsSpan());
         double[] dstData = new double[batch * channels * targetH * targetW];
         int srcPlane = srcH * srcW;
         int dstPlane = targetH * targetW;

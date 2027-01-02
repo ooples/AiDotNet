@@ -158,7 +158,7 @@ public abstract class MedicalSegmentationBase<T> : SegmentationModelBase<T>, IMe
                     var patchResult = SegmentVolume(patch);
                     if (patchResult.Probabilities == null) continue;
 
-                    var probData = ConversionsHelper.ToDoubles<T>(patchResult.Probabilities.AsSpan());
+                    var probData = ConversionsHelper.ToDoubles<T>((patchResult.Probabilities.IsContiguous ? patchResult.Probabilities : patchResult.Probabilities.Contiguous()).AsSpan());
                     int probClasses = Math.Min(_numClasses, patchResult.Probabilities.Shape[0]);
                     int patchVoxels = pD * pH * pW;
 

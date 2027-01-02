@@ -384,8 +384,8 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         int scoreH = regionScore.Shape[2];
         int scoreW = regionScore.Shape[3];
         int mapSize = scoreH * scoreW;
-        double[] regionData = ConversionsHelper.ToDoubles<T>(regionScore.AsSpan().Slice(0, mapSize));
-        double[] affinityData = ConversionsHelper.ToDoubles<T>(affinityScore.AsSpan().Slice(0, mapSize));
+        double[] regionData = ConversionsHelper.ToDoubles<T>((regionScore.IsContiguous ? regionScore : regionScore.Contiguous()).AsSpan().Slice(0, mapSize));
+        double[] affinityData = ConversionsHelper.ToDoubles<T>((affinityScore.IsContiguous ? affinityScore : affinityScore.Contiguous()).AsSpan().Slice(0, mapSize));
 
         // Scale factors from score map to original image
         double scaleX = (double)imageWidth / scoreW;

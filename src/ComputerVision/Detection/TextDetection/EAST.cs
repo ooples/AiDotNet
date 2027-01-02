@@ -214,8 +214,8 @@ public partial class EAST<T> : TextDetectorBase<T>
         int scoreW = score.Shape[3];
         int mapSize = scoreH * scoreW;
         int geomChannels = geometry.Shape[1];
-        double[] scoreData = ConversionsHelper.ToDoubles<T>(score.AsSpan().Slice(0, mapSize));
-        double[] geomData = ConversionsHelper.ToDoubles<T>(geometry.AsSpan().Slice(0, geomChannels * mapSize));
+        double[] scoreData = ConversionsHelper.ToDoubles<T>((score.IsContiguous ? score : score.Contiguous()).AsSpan().Slice(0, mapSize));
+        double[] geomData = ConversionsHelper.ToDoubles<T>((geometry.IsContiguous ? geometry : geometry.Contiguous()).AsSpan().Slice(0, geomChannels * mapSize));
 
         double scaleX = (double)imageWidth / scoreW;
         double scaleY = (double)imageHeight / scoreH;

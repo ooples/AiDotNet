@@ -256,7 +256,7 @@ public partial class TrOCR<T> : OCRBase<T>
 
             var logits = _outputProjection.ForwardTokens(x);                      // [batch, 1, vocab]
             steps.Add(logits);
-            double[] logitsData = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
+            double[] logitsData = ConversionsHelper.ToDoubles<T>((logits.IsContiguous ? logits : logits.Contiguous()).AsSpan());
 
             bool allFinished = true;
             for (int b = 0; b < batch; b++)
@@ -525,7 +525,7 @@ public partial class TrOCR<T> : OCRBase<T>
                 $"Destination shape: [{string.Join(", ", dest._shape)}]");
         }
 
-        var srcSpan = source.AsSpan();
+        var srcSpan = (source.IsContiguous ? source : source.Contiguous()).AsSpan();
         var values = new double[srcSpan.Length];
         for (int i = 0; i < srcSpan.Length; i++)
         {
@@ -737,7 +737,7 @@ public partial class TrOCR<T> : OCRBase<T>
         if (target.Rank == 3 && target.Shape[2] == vocab)
         {
             int batch = target.Shape[0], length = target.Shape[1];
-            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+            double[] data = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
@@ -767,7 +767,7 @@ public partial class TrOCR<T> : OCRBase<T>
         if (target.Rank == 2)
         {
             int batch = target.Shape[0], length = target.Shape[1];
-            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
+            double[] data = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
