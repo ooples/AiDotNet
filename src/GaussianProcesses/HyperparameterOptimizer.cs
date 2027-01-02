@@ -378,8 +378,9 @@ public class HyperparameterOptimizer<T>
 
         // Fixed ordering so the dictionary can be mapped to and from a parameter vector.
         var names = new List<string>(initialParameters.Keys);
-        var start = new Vector<double>(names.Count);
-        for (int i = 0; i < names.Count; i++) start[i] = initialParameters[names[i]];
+        var startArr = new double[names.Count];
+        for (int i = 0; i < names.Count; i++) startArr[i] = initialParameters[names[i]];
+        var start = new Vector<double>(startArr);
 
         double bestLml = double.NegativeInfinity;
         var bestParameters = new Dictionary<string, double>(initialParameters);
@@ -387,8 +388,9 @@ public class HyperparameterOptimizer<T>
 
         Dictionary<string, double> ToParameterDictionary(Vector<double> point)
         {
+            var pointSpan = point.AsSpan();
             var result = new Dictionary<string, double>(names.Count);
-            for (int i = 0; i < names.Count; i++) result[names[i]] = point[i];
+            for (int i = 0; i < names.Count; i++) result[names[i]] = pointSpan[i];
             return result;
         }
 
@@ -399,7 +401,7 @@ public class HyperparameterOptimizer<T>
             BuildCancellation.ThrowIfRequested();
             evaluations++;
             var current = ToParameterDictionary(point);
-            var gradientVector = new Vector<double>(names.Count);
+            var gradArr = new double[names.Count];
 
             try
             {
@@ -412,10 +414,10 @@ public class HyperparameterOptimizer<T>
 
                 for (int i = 0; i < names.Count; i++)
                 {
-                    gradientVector[i] = gradient.TryGetValue(names[i], out double g) ? -g : 0.0;
+                    gradArr[i] = gradient.TryGetValue(names[i], out double g) ? -g : 0.0;
                 }
 
-                return (-lml, gradientVector);
+                return (-lml, new Vector<double>(gradArr));
             }
             catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException and not OperationCanceledException)
             {
@@ -428,23 +430,25 @@ public class HyperparameterOptimizer<T>
                 // implementation instead halved the learning rate on every failure, which
                 // permanently degraded the step size for the rest of the run even after the search
                 // had returned to a well-conditioned region.
+                var pointSpan = point.AsSpan();
                 for (int i = 0; i < names.Count; i++)
                 {
-                    double best = bestParameters.TryGetValue(names[i], out double b) ? b : point[i];
-                    gradientVector[i] = point[i] - best;
+                    double best = bestParameters.TryGetValue(names[i], out double b) ? b : pointSpan[i];
+                    gradArr[i] = pointSpan[i] - best;
                 }
 
-                return (InfeasiblePointPenalty, gradientVector);
+                return (InfeasiblePointPenalty, new Vector<double>(gradArr));
             }
         }
 
         Vector<double> Project(Vector<double> point)
         {
-            var projected = new Vector<double>(names.Count);
+            var pointSpan = point.AsSpan();
+            var projArr = new double[names.Count];
             for (int i = 0; i < names.Count; i++)
             {
                 string name = names[i];
-                double value = point[i];
+                double value = pointSpan[i];
                 bool requiresPositive =
                     name.Contains("variance", StringComparison.OrdinalIgnoreCase) ||
                     name.Contains("length", StringComparison.OrdinalIgnoreCase) ||
@@ -480,10 +484,10 @@ public class HyperparameterOptimizer<T>
                     value = Math.Max(MinimumPositiveHyperparameter, value);
                 }
 
-                projected[i] = value;
+                projArr[i] = value;
             }
 
-            return projected;
+            return new Vector<double>(projArr);
         }
 
         // Uses the library's Adam optimizer rather than a private reimplementation of the update
@@ -615,9 +619,7 @@ public class HyperparameterOptimizer<T>
                 var terms = engine.TensorAdd(
                     engine.TensorLog(engine.TensorMultiplyScalar(varianceTensor, twoPi)),
                     engine.TensorDivide(engine.TensorSquare(diff), varianceTensor));
-                T testLl = _numOps.Multiply(minusHalf, engine.TensorSum(terms));
-
-                foldScores.Add(_numOps.ToDouble(testLl) / foldSize);
+                foldScores.Add(ComputeFoldScore(terms, foldSize, minusHalf));
             }
             catch
             {
@@ -637,6 +639,12 @@ public class HyperparameterOptimizer<T>
         double std = Math.Sqrt(variance);
 
         return (mean, std);
+    }
+
+    private double ComputeFoldScore(Tensor<T> terms, int foldSize, T minusHalf)
+    {
+        T testLl = _numOps.Multiply(minusHalf, AiDotNetEngine.Current.TensorSum(terms));
+        return _numOps.ToDouble(testLl) / foldSize;
     }
 
     /// <summary>

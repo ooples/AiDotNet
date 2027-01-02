@@ -316,45 +316,40 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 
         // Center targets: standard GP practice to make zero-mean prior valid.
         // This ensures scaling/translation equivariance regardless of MCMC convergence.
+        double[] yDoubles = Array.ConvertAll(y.ToArray(), _numOps.ToDouble);
         _yMean = 0;
         for (int i = 0; i < n; i++)
-            _yMean += _numOps.ToDouble(y[i]);
+            _yMean += yDoubles[i];
         _yMean /= n;
 
         double sumSqDev = 0;
         for (int i = 0; i < n; i++)
         {
-            double d = _numOps.ToDouble(y[i]) - _yMean;
+            double d = yDoubles[i] - _yMean;
             sumSqDev += d * d;
         }
         _yStd = Math.Max(Math.Sqrt(sumSqDev / Math.Max(n - 1, 1)), 1e-10);
 
         // Store centered targets
-        var centeredY = new Vector<T>(n);
+        _centeredYDouble = new double[n];
         for (int i = 0; i < n; i++)
-            centeredY[i] = _numOps.FromDouble((_numOps.ToDouble(y[i]) - _yMean) / _yStd);
-        _y = centeredY;
+            _centeredYDouble[i] = (yDoubles[i] - _yMean) / _yStd;
+        _y = new Vector<T>(Array.ConvertAll(_centeredYDouble, _numOps.FromDouble));
 
         // Precompute the invariant base kernel structure + centered targets in double for the MCMC
         // hot loop. k(xi, xj) does not depend on the sampled outputVar/noiseVar (BuildKernelMatrix
         // scales by outputVar and adds noiseVar to the diagonal), so it is constant across every
         // ComputeLogPosterior evaluation — computing it once here removes ~n^2/2 generic kernel calls
         // and all per-element boxing from each of the ~10^6 slice-sampling evaluations.
-        _centeredYDouble = new double[n];
-        for (int i = 0; i < n; i++)
-            _centeredYDouble[i] = _numOps.ToDouble(_y[i]);
-
+        var baseKernelMatrix = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), FittedX, FittedX);
+        double[] baseKernelFlat = Array.ConvertAll(baseKernelMatrix.AsSpan().ToArray(), _numOps.ToDouble);
         _baseKernelDouble = new double[n, n];
-        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < n; i++)
         {
-            BuildCancellation.ThrowIfRequested();
-            var xi = GetRow(FittedX, i);
-            for (int j = i; j < n; j++)
+            int rowOff = i * n;
+            for (int j = 0; j < n; j++)
             {
-                double kval = _numOps.ToDouble(selectedKernel.Calculate(xi, GetRow(FittedX, j)));
-                _baseKernelDouble[i, j] = kval;
-                _baseKernelDouble[j, i] = kval;
+                _baseKernelDouble[i, j] = baseKernelFlat[rowOff + j];
             }
         }
 
@@ -435,8 +430,10 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             throw new InvalidOperationException("Model must be trained first.");
 
         int numSamples = _samples.Count;
-        double[] means = new double[numSamples];
-        double[] variances = new double[numSamples];
+        var sampleMeansT = new T[numSamples];
+        var sampleDotVsT = new T[numSamples];
+        var kxxValues = new double[numSamples];
+        var engine = Engine;
 
         for (int s = 0; s < numSamples; s++)
         {
@@ -449,25 +446,22 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             var kstar = ComputeCrossCovariance(x, lengthscale, outputVar);
 
             // Mean: k* · alpha
-            double mean = 0;
-            for (int i = 0; i < _X.Rows; i++)
-            {
-                mean += _numOps.ToDouble(kstar[i]) * _numOps.ToDouble(_alphaVectors[s][i]);
-            }
-            means[s] = mean;
+            sampleMeansT[s] = engine.DotProduct(kstar, _alphaVectors[s]);
 
             // Variance: k(x,x) - k*' · L^{-1} · L^{-T} · k*
-            double kxx = outputVar + noiseVar;
+            kxxValues[s] = outputVar + noiseVar;
 
             // Solve L · v = k*
             var v = SolveLowerTriangular(_choleskyFactors[s], kstar);
-            double dotV = 0;
-            for (int i = 0; i < v.Length; i++)
-            {
-                double vi = _numOps.ToDouble(v[i]);
-                dotV += vi * vi;
-            }
-            variances[s] = Math.Max(kxx - dotV, 1e-10);
+            sampleDotVsT[s] = engine.DotProduct(v, v);
+        }
+
+        double[] means = Array.ConvertAll(sampleMeansT, _numOps.ToDouble);
+        double[] dotVs = Array.ConvertAll(sampleDotVsT, _numOps.ToDouble);
+        double[] variances = new double[numSamples];
+        for (int s = 0; s < numSamples; s++)
+        {
+            variances[s] = Math.Max(kxxValues[s] - dotVs[s], 1e-10);
         }
 
         // Law of total variance: E[Var] + Var[E]
@@ -504,8 +498,8 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             throw new InvalidOperationException("Model must be trained first.");
 
         int m = Xtest.Rows;
-        var means = new Vector<T>(m);
-        var variances = new Vector<T>(m);
+        var means = new T[m];
+        var variances = new T[m];
 
         for (int i = 0; i < m; i++)
         {
@@ -515,7 +509,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             variances[i] = variance;
         }
 
-        return (means, variances);
+        return (new Vector<T>(means), new Vector<T>(variances));
     }
 
     /// <summary>
@@ -768,32 +762,9 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private Matrix<T> BuildKernelMatrix(double lengthscale, double outputVar, double noiseVar)
     {
-        int n = FittedX.Rows;
-        var K = new Matrix<T>(n, n);
-
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < n; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var xi = GetRow(FittedX, i);
-            for (int j = i; j < n; j++)
-            {
-                var xj = GetRow(FittedX, j);
-
-                // Scale kernel output by MCMC-sampled outputVar.
-                // The base kernel provides correlation structure; outputVar scales magnitude.
-                double kval = _numOps.ToDouble(selectedKernel.Calculate(xi, xj)) * outputVar;
-
-                // Add noise variance to diagonal
-                if (i == j)
-                    kval += noiseVar;
-
-                K[i, j] = _numOps.FromDouble(kval);
-                K[j, i] = _numOps.FromDouble(kval);
-            }
-        }
-
-        return K;
+        var baseK = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), FittedX, FittedX);
+        var scaled = Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(baseK), _numOps.FromDouble(outputVar)).ToMatrix();
+        return GaussianProcessEngineOps.AddToDiagonal(scaled, _numOps.FromDouble(noiseVar));
     }
 
     /// <summary>
@@ -801,20 +772,8 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private Vector<T> ComputeCrossCovariance(Vector<T> x, double lengthscale, double outputVar)
     {
-        int n = FittedX.Rows;
-        var kstar = new Vector<T>(n);
-
-        // Scale kernel output by MCMC-sampled output variance.
-        // The base kernel provides the correlation structure; outputVar scales the magnitude.
-        T scale = _numOps.FromDouble(outputVar);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < n; i++)
-        {
-            var xi = GetRow(FittedX, i);
-            kstar[i] = _numOps.Multiply(selectedKernel.Calculate(x, xi), scale);
-        }
-
-        return kstar;
+        var kstar = GaussianProcessEngineOps.CalculateKernelVector(OnSelection(_kernel), FittedX, x);
+        return Engine.Multiply(kstar, _numOps.FromDouble(outputVar));
     }
 
     /// <summary>
@@ -822,34 +781,8 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private Matrix<T> CholeskyDecomposition(Matrix<T> A)
     {
-        int n = A.Rows;
-        var L = new Matrix<T>(n, n);
-
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j <= i; j++)
-            {
-                double sum = 0;
-                for (int k = 0; k < j; k++)
-                {
-                    sum += _numOps.ToDouble(L[i, k]) * _numOps.ToDouble(L[j, k]);
-                }
-
-                if (i == j)
-                {
-                    double diag = _numOps.ToDouble(A[i, i]) - sum;
-                    if (diag <= 0)
-                        throw new InvalidOperationException("Matrix is not positive definite.");
-                    L[i, j] = _numOps.FromDouble(Math.Sqrt(diag));
-                }
-                else
-                {
-                    double ljj = _numOps.ToDouble(L[j, j]);
-                    L[i, j] = _numOps.FromDouble((_numOps.ToDouble(A[i, j]) - sum) / ljj);
-                }
-            }
-        }
-
+        if (!GaussianProcessEngineOps.TryCholeskyLower(A, out var L))
+            throw new InvalidOperationException("Matrix is not positive definite.");
         return L;
     }
 
@@ -858,20 +791,10 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private Vector<T> SolveLowerTriangular(Matrix<T> L, Vector<T> b)
     {
-        int n = b.Length;
-        var x = new Vector<T>(n);
-
-        for (int i = 0; i < n; i++)
-        {
-            double sum = 0;
-            for (int j = 0; j < i; j++)
-            {
-                sum += _numOps.ToDouble(L[i, j]) * _numOps.ToDouble(x[j]);
-            }
-            x[i] = _numOps.FromDouble((_numOps.ToDouble(b[i]) - sum) / _numOps.ToDouble(L[i, i]));
-        }
-
-        return x;
+        return LinalgDispatch<T>.SolveTriangular(
+            Tensor<T>.FromMatrix(L),
+            Tensor<T>.FromVector(b).Reshape(new[] { b.Length, 1 }),
+            upper: false).Reshape(new[] { b.Length }).ToVector();
     }
 
     /// <summary>
@@ -879,20 +802,11 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private Vector<T> SolveUpperTriangular(Matrix<T> L, Vector<T> b)
     {
-        int n = b.Length;
-        var x = new Vector<T>(n);
-
-        for (int i = n - 1; i >= 0; i--)
-        {
-            double sum = 0;
-            for (int j = i + 1; j < n; j++)
-            {
-                sum += _numOps.ToDouble(L[j, i]) * _numOps.ToDouble(x[j]);
-            }
-            x[i] = _numOps.FromDouble((_numOps.ToDouble(b[i]) - sum) / _numOps.ToDouble(L[i, i]));
-        }
-
-        return x;
+        var engine = Engine;
+        return LinalgDispatch<T>.SolveTriangular(
+            engine.TensorTranspose(Tensor<T>.FromMatrix(L)),
+            Tensor<T>.FromVector(b).Reshape(new[] { b.Length, 1 }),
+            upper: true).Reshape(new[] { b.Length }).ToVector();
     }
 
     /// <summary>
@@ -900,12 +814,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private Vector<T> GetRow(Matrix<T> matrix, int row)
     {
-        var result = new Vector<T>(matrix.Columns);
-        for (int j = 0; j < matrix.Columns; j++)
-        {
-            result[j] = matrix[row, j];
-        }
-        return result;
+        return matrix.GetRow(row);
     }
 
     /// <summary>

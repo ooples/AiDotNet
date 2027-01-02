@@ -278,11 +278,12 @@ public partial class BayesianGPLVM<T>
         for (int k = 0; k < effectiveLatentDims; k++)
         {
             // Initialize random vector (uniform draws in [-0.5, 0.5) from the seeded generator)
-            var v = new Vector<T>(d);
+            var initDoubles = new double[d];
             for (int i = 0; i < d; i++)
             {
-                v[i] = _numOps.FromDouble(rand.NextDouble() - 0.5);
+                initDoubles[i] = rand.NextDouble() - 0.5;
             }
+            var v = new Vector<T>(Array.ConvertAll(initDoubles, _numOps.FromDouble));
 
             // Power iteration
             for (int iter = 0; iter < 100; iter++)
@@ -320,16 +321,13 @@ public partial class BayesianGPLVM<T>
         int extraDims = _latentDimensions - effectiveLatentDims;
         if (extraDims > 0)
         {
-            var extraValues = new Matrix<T>(n, extraDims);
-            for (int i = 0; i < n; i++)
+            var extraDoubles = new double[n * extraDims];
+            for (int idx = 0; idx < extraDoubles.Length; idx++)
             {
-                for (int q = 0; q < extraDims; q++)
-                {
-                    extraValues[i, q] = _numOps.FromDouble(0.01 * (rand.NextDouble() - 0.5));
-                }
+                extraDoubles[idx] = 0.01 * (rand.NextDouble() - 0.5);
             }
 
-            var extra = Tensor<T>.FromMatrix(extraValues);
+            var extra = new Tensor<T>(Array.ConvertAll(extraDoubles, _numOps.FromDouble), new[] { n, extraDims });
             latent = engine.TensorConcatenate(new[] { latent, extra }, 1);
         }
 
@@ -559,18 +557,7 @@ public partial class BayesianGPLVM<T>
     /// </summary>
     private Matrix<T> ComputeKernelMatrix(Matrix<T> A, Matrix<T> B)
     {
-        var K = new Matrix<T>(A.Rows, B.Rows);
-
-        for (int i = 0; i < A.Rows; i++)
-        {
-            var ai = A.GetRow(i);
-            for (int j = 0; j < B.Rows; j++)
-            {
-                K[i, j] = _kernel.Calculate(ai, B.GetRow(j));
-            }
-        }
-
-        return K;
+        return GaussianProcessEngineOps.CalculateKernelMatrix(_kernel, A, B);
     }
 
     /// <summary>

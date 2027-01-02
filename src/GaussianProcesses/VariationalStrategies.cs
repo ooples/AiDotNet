@@ -221,12 +221,9 @@ public class VariationalStrategies<T>
         var remainingIndices = new HashSet<int>(Enumerable.Range(0, n));
 
         // Compute diagonal of kernel matrix (prior variances)
-        var priorVariances = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            var xi = GetRow(X, i);
-            priorVariances[i] = _numOps.ToDouble(kernel.Calculate(xi, xi));
-        }
+        var priorDiag = GaussianProcessEngineOps.CalculateKernelDiagonal(kernel, X);
+        var priorVariances = Array.ConvertAll(priorDiag.ToArray(), _numOps.ToDouble);
+        var sumSq = new double[n];
 
         // Greedy selection
         for (int k = 0; k < m; k++)
@@ -234,30 +231,14 @@ public class VariationalStrategies<T>
             // Find point with maximum remaining variance
             int bestIdx = -1;
             double maxVariance = -1;
+            double denom = selectedIndices.Count + 1e-6;
 
             foreach (int i in remainingIndices)
             {
                 double variance = priorVariances[i];
-
-                // Subtract variance explained by current inducing points
                 if (selectedIndices.Count > 0)
                 {
-                    var xi = GetRow(X, i);
-                    var Kiu = new Vector<T>(selectedIndices.Count);
-                    for (int j = 0; j < selectedIndices.Count; j++)
-                    {
-                        var xj = GetRow(X, selectedIndices[j]);
-                        Kiu[j] = kernel.Calculate(xi, xj);
-                    }
-
-                    // Approximate variance reduction
-                    double reduction = 0;
-                    for (int j = 0; j < Kiu.Length; j++)
-                    {
-                        double kij = _numOps.ToDouble(Kiu[j]);
-                        reduction += kij * kij;
-                    }
-                    variance -= reduction / (selectedIndices.Count + 1e-6);
+                    variance -= sumSq[i] / denom;
                 }
 
                 if (variance > maxVariance)
@@ -271,6 +252,16 @@ public class VariationalStrategies<T>
             {
                 selectedIndices.Add(bestIdx);
                 remainingIndices.Remove(bestIdx);
+
+                if (selectedIndices.Count < m)
+                {
+                    var kCol = GaussianProcessEngineOps.CalculateKernelVector(kernel, X, GetRow(X, bestIdx));
+                    var kColD = Array.ConvertAll(kCol.ToArray(), _numOps.ToDouble);
+                    for (int i = 0; i < n; i++)
+                    {
+                        sumSq[i] += kColD[i] * kColD[i];
+                    }
+                }
             }
         }
 
@@ -392,12 +383,7 @@ public class VariationalStrategies<T>
             _numOps.Multiply(halfBeta, engine.TensorSumOfSquares(residuals)));
 
         // Trace term for variance correction: Σ_i (k_ii - Σ_j alpha[j,i]²)
-        var selfKernel = new Vector<T>(X.Rows);
-        for (int ri = 0; ri < X.Rows; ri++)
-        {
-            var rowA = X.GetRow(ri);
-            selfKernel[ri] = kernel.Calculate(rowA, rowA);
-        }
+        var selfKernel = GaussianProcessEngineOps.CalculateKernelDiagonal(kernel, X);
 
         var kernelDiagonal = Tensor<T>.FromVector(selfKernel);
         T traceTerm = _numOps.Subtract(engine.TensorSum(kernelDiagonal), engine.TensorSumOfSquares(alpha));
@@ -434,21 +420,7 @@ public class VariationalStrategies<T>
     /// </summary>
     private Matrix<T> ComputeKernelMatrix(Matrix<T> A, Matrix<T> B, IKernelFunction<T> kernel)
     {
-        int n = A.Rows;
-        int m = B.Rows;
-        var K = new Matrix<T>(n, m);
-
-        for (int i = 0; i < n; i++)
-        {
-            var ai = GetRow(A, i);
-            for (int j = 0; j < m; j++)
-            {
-                var bj = GetRow(B, j);
-                K[i, j] = kernel.Calculate(ai, bj);
-            }
-        }
-
-        return K;
+        return GaussianProcessEngineOps.CalculateKernelMatrix(kernel, A, B);
     }
 
     /// <summary>

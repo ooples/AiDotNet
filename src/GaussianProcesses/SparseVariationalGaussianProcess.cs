@@ -364,41 +364,51 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
 
         double best = _numOps.ToDouble(ComputeELBOCore(CalculateKernelMatrix(_inducingPoints, _X)));
 
+        var engine = Engine;
+        int rows = _inducingPoints.Rows;
+        int cols = _inducingPoints.Columns;
+
         for (int sweep = 0; sweep < sweeps; sweep++)
         {
             BuildCancellation.ThrowIfRequested();
             bool improvedThisSweep = false;
 
-            for (int i = 0; i < _inducingPoints.Rows; i++)
+            var baseTensor = Tensor<T>.FromMatrix(_inducingPoints);
+            var plusMatrix = engine.TensorAddScalar(baseTensor, _numOps.FromDouble(step)).ToMatrix();
+            var minusMatrix = engine.TensorAddScalar(baseTensor, _numOps.FromDouble(-step)).ToMatrix();
+
+            for (int i = 0; i < rows; i++)
             {
                 BuildCancellation.ThrowIfRequested();
-                for (int d = 0; d < _inducingPoints.Columns; d++)
+                for (int d = 0; d < cols; d++)
                 {
-                    T original = _inducingPoints[i, d];
+                    int flatIdx = i * cols + d;
+                    T original = _inducingPoints.AsSpan()[flatIdx];
+                    T plusVal = plusMatrix.AsSpan()[flatIdx];
+                    T minusVal = minusMatrix.AsSpan()[flatIdx];
 
-                    foreach (double direction in new[] { step, -step })
+                    foreach (T trial in new[] { plusVal, minusVal })
                     {
-                        _inducingPoints[i, d] =
-                            _numOps.Add(original, _numOps.FromDouble(direction));
+                        _inducingPoints.AsWritableSpan()[flatIdx] = trial;
 
                         if (!TryRefitAtCurrentInducingPoints(out double candidate))
                         {
-                            _inducingPoints[i, d] = original;
+                            _inducingPoints.AsWritableSpan()[flatIdx] = original;
                             continue;
                         }
 
                         if (candidate > best)
                         {
                             best = candidate;
-                            original = _inducingPoints[i, d];
+                            original = trial;
                             improvedThisSweep = true;
                             break;
                         }
 
-                        _inducingPoints[i, d] = original;
+                        _inducingPoints.AsWritableSpan()[flatIdx] = original;
                     }
 
-                    _inducingPoints[i, d] = original;
+                    _inducingPoints.AsWritableSpan()[flatIdx] = original;
                 }
             }
 
@@ -774,17 +784,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     /// </summary>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
-            }
-        }
-        return K;
+        return GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), X1, X2);
     }
 
     /// <summary>
@@ -792,14 +792,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     /// </summary>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
-        var k = new Vector<T>(X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
-        }
-        return k;
+        return GaussianProcessEngineOps.CalculateKernelVector(OnSelection(_kernel), X, x);
     }
 
     /// <summary>

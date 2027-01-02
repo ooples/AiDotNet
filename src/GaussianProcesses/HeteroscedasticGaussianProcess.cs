@@ -338,17 +338,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         if (_X is null || _y is null || _noiseVariances is null) return;
 
         // Kernel matrix with heteroscedastic noise + jitter on the diagonal
-        var meanKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedMeanKernel = OnSelection(_meanKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                meanKernelMatrix[ri, cj] = selectedMeanKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var meanKernelMatrix = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_meanKernel), _X, _X);
 
         var K = GaussianProcessEngineOps.AddToDiagonal(
             GaussianProcessEngineOps.AddToDiagonal(meanKernelMatrix, _noiseVariances),
@@ -384,17 +374,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         int n = _X.Rows;
 
         // Residuals of the mean GP at the training inputs
-        var meanKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedMeanKernel = OnSelection(_meanKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                meanKernelMatrix[ri, cj] = selectedMeanKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var meanKernelMatrix = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_meanKernel), _X, _X);
 
         var predictions = engine.MatrixVectorMultiply(meanKernelMatrix, _alpha);
         var residuals = Tensor<T>.FromVector(engine.Subtract(_y, predictions));
@@ -406,17 +386,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             _numOps.FromDouble(-23.0));
 
         // Solve noise GP
-        var rawNoiseKernel = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedNoiseKernel = OnSelection(_noiseKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                rawNoiseKernel[ri, cj] = selectedNoiseKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var rawNoiseKernel = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_noiseKernel), _X, _X);
         var L_noise = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
             rawNoiseKernel, _numOps.FromDouble(_noisePriorVariance + _jitter)));
         var alpha_noise = LinalgDispatch<T>.CholeskySolve(logResidualsSq.Reshape(new[] { n, 1 }), L_noise, upper: false);
@@ -491,17 +461,8 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         int nNew = XNew.Rows;
 
         // For noise GP prediction
-        var noiseKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
         var selectedNoiseKernel = OnSelection(_noiseKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                noiseKernelMatrix[ri, cj] = selectedNoiseKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var noiseKernelMatrix = GaussianProcessEngineOps.CalculateKernelMatrix(selectedNoiseKernel, _X, _X);
 
         var L_noise = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
             noiseKernelMatrix, _numOps.FromDouble(_noisePriorVariance + _jitter)));
@@ -509,28 +470,9 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             Tensor<T>.FromVector(_noiseLatentValues).Reshape(new[] { n, 1 }), L_noise, upper: false);
 
         // k_* rows: covariance between each new point and the training points, [nNew, n]
-        var meanCross = new Matrix<T>(XNew.Rows, _X.Rows);
         var selectedMeanKernel = OnSelection(_meanKernel);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var rowA = XNew.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                meanCross[ri, cj] = selectedMeanKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
-
-        var noiseCross = new Matrix<T>(XNew.Rows, _X.Rows);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var rowA = XNew.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                noiseCross[ri, cj] = selectedNoiseKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var meanCross = GaussianProcessEngineOps.CalculateKernelMatrix(selectedMeanKernel, XNew, _X);
+        var noiseCross = GaussianProcessEngineOps.CalculateKernelMatrix(selectedNoiseKernel, XNew, _X);
 
         var kStar = Tensor<T>.FromMatrix(meanCross);
         var kStarNoise = Tensor<T>.FromMatrix(noiseCross);
@@ -542,12 +484,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         // Predictive variance: k_** - k_*^T * K^{-1} * k_* = k_** - ||L^{-1} k_*||^2
         var v = LinalgDispatch<T>.SolveTriangular(Tensor<T>.FromMatrix(_L), engine.TensorTranspose(kStar), upper: false);
         var vTv = engine.ReduceSum(engine.TensorSquare(v), new[] { 0 }, keepDims: false);
-        var meanSelf = new Vector<T>(XNew.Rows);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            var rowA = XNew.GetRow(ri);
-            meanSelf[ri] = selectedMeanKernel.Calculate(rowA, rowA);
-        }
+        var meanSelf = GaussianProcessEngineOps.CalculateKernelDiagonal(selectedMeanKernel, XNew);
 
         var kStarStar = Tensor<T>.FromVector(meanSelf);
         var predictiveVar = engine.TensorMax(engine.TensorSubtract(kStarStar, vTv), NumericTolerance.Of<T>(1e-10));
@@ -637,30 +574,34 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             return unclamped;
 
         int n = K.Rows;
-        // Fallback: column-by-column factorization with the pivot floor applied as each pivot is formed.
-        var L = new Matrix<T>(n, n);
+        double floorD = numOps.ToDouble(floor);
+        double[] kData = Array.ConvertAll(K.AsSpan().ToArray(), numOps.ToDouble);
+        double[] lData = new double[n * n];
         for (int i = 0; i < n; i++)
         {
             BuildCancellation.ThrowIfRequested();
-            var rowI = L.GetRow(i);
+            int rowIOff = i * n;
             for (int j = 0; j <= i; j++)
             {
-                // Entries of row i at and past column j are still zero, so the full dot products are Σ_{k<j}.
-                T sum = engine.DotProduct(rowI, j == i ? rowI : L.GetRow(j));
+                int rowJOff = j * n;
+                double sum = 0.0;
+                for (int k = 0; k < j; k++)
+                {
+                    sum += lData[rowIOff + k] * lData[rowJOff + k];
+                }
+
                 if (i == j)
                 {
-                    rowI[j] = numOps.Sqrt(MathHelper.Max(numOps.Subtract(K[i, i], sum), floor));
+                    lData[rowIOff + j] = Math.Sqrt(Math.Max(kData[rowIOff + i] - sum, floorD));
                 }
                 else
                 {
-                    rowI[j] = numOps.Divide(numOps.Subtract(K[i, j], sum), L[j, j]);
+                    lData[rowIOff + j] = (kData[rowIOff + j] - sum) / lData[rowJOff + j];
                 }
             }
-
-            L.SetRow(i, rowI);
         }
 
-        return Tensor<T>.FromMatrix(L);
+        return new Tensor<T>(Array.ConvertAll(lData, numOps.FromDouble), new[] { n, n });
     }
 
     #endregion

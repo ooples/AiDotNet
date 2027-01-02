@@ -345,16 +345,7 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
         }
 
         // Input kernel matrix Kx[i, j] = k(x_i, x_j) over the training inputs
-        var inputKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                inputKernelMatrix[ri, cj] = selectedKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var inputKernelMatrix = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), _X, _X);
 
         var inputKernel = Tensor<T>.FromMatrix(inputKernelMatrix);
 
@@ -560,16 +551,7 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
         int totalSize = n * _numTasks;
 
         // Compute input kernel matrix
-        var Kx = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                Kx[ri, cj] = selectedKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var Kx = GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), _X, _X);
 
         // Build combined kernel using Kronecker structure: K[t1·n + i, t2·n + j] = B[t1, t2] · Kx[i, j]
         var engine = Engine;
@@ -641,12 +623,8 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
         int n = _X.Rows;
 
         // Compute kernel vector between test point and training points
-        var kStar = new Vector<T>(_X.Rows);
         var selectedKernel = OnSelection(_kernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            kStar[ri] = selectedKernel.Calculate(x, _X.GetRow(ri));
-        }
+        var kStar = GaussianProcessEngineOps.CalculateKernelVector(selectedKernel, _X, x);
 
         var engine = Engine;
         var taskCovariance = Tensor<T>.FromMatrix(_taskCovariance);

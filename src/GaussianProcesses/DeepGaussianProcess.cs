@@ -437,8 +437,9 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         // Mixed by hand, not with HashCode.Combine: its seed is randomized per process, so the "reproducible"
         // prediction changed on every run (#2361). double.GetHashCode is a function of the bits alone.
         int seed = 0;
-        for (int i = 0; i < x.Length; i++)
-            seed = unchecked(seed * 31 + _numOps.ToDouble(x[i]).GetHashCode());
+        double[] xDoubles = Array.ConvertAll(x.ToArray(), _numOps.ToDouble);
+        for (int i = 0; i < xDoubles.Length; i++)
+            seed = unchecked(seed * 31 + xDoubles[i].GetHashCode());
         var random = RandomHelper.CreateSeededRandom(seed);
 
         // Create input matrix from single vector
@@ -801,15 +802,13 @@ internal class DGPLayer<T>
         int m = Math.Min(_numInducingPoints, numDataPoints);
 
         // Initialize inducing inputs randomly
-        _inducingInputs = new Matrix<T>(m, inputDim);
         var random = RandomHelper.CreateSecureRandom();
-        for (int i = 0; i < m; i++)
+        var initDoubles = new double[m * inputDim];
+        for (int idx = 0; idx < initDoubles.Length; idx++)
         {
-            for (int j = 0; j < inputDim; j++)
-            {
-                _inducingInputs[i, j] = _numOps.FromDouble(random.NextDouble() * 2 - 1);
-            }
+            initDoubles[idx] = random.NextDouble() * 2 - 1;
         }
+        _inducingInputs = new Tensor<T>(Array.ConvertAll(initDoubles, _numOps.FromDouble), new[] { m, inputDim }).ToMatrix();
 
         // Initialize variational parameters
         _variationalMean = new Matrix<T>(m, _outputDim);
@@ -862,16 +861,7 @@ internal class DGPLayer<T>
     internal void ComputeKuu()
     {
         // Kernel matrix of the inducing inputs k(z_i, z_j)
-        var kernelUU = new Matrix<T>(_inducingInputs.Rows, _inducingInputs.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < _inducingInputs.Rows; i++)
-        {
-            var ai = _inducingInputs.GetRow(i);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                kernelUU[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
+        var kernelUU = GaussianProcessEngineOps.CalculateKernelMatrix(ActiveKernel, _inducingInputs, _inducingInputs);
 
         // plus jitter on the diagonal
         _Kuu = GaussianProcessEngineOps.AddToDiagonal(kernelUU, _numOps.FromDouble(1e-6));
@@ -880,30 +870,13 @@ internal class DGPLayer<T>
     public Matrix<T> Forward(Matrix<T> input, int numSamples, Random random)
     {
         // Compute kernel between input and inducing points
-        var Kxu = new Matrix<T>(input.Rows, _inducingInputs.Rows);
         var selectedKernel = ActiveKernel;
-        for (int i = 0; i < input.Rows; i++)
-        {
-            var ai = input.GetRow(i);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                Kxu[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
-
+        var Kxu = GaussianProcessEngineOps.CalculateKernelMatrix(selectedKernel, input, _inducingInputs);
 
         // Compute predictive mean: Kxu * Kuu^(-1) * m, with Kuu jittered for numerical stability.
         // One Cholesky factor of Kuu solves all output dimensions at once.
         // Kernel matrix of the inducing inputs k(z_i, z_j)
-        var kernelUU = new Matrix<T>(_inducingInputs.Rows, _inducingInputs.Rows);
-        for (int r = 0; r < _inducingInputs.Rows; r++)
-        {
-            var ai = _inducingInputs.GetRow(r);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                kernelUU[r, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
+        var kernelUU = GaussianProcessEngineOps.CalculateKernelMatrix(selectedKernel, _inducingInputs, _inducingInputs);
 
         var Kuu = GaussianProcessEngineOps.AddToDiagonal(kernelUU, _numOps.FromDouble(1e-6));
         var alpha = LinalgDispatch<T>.CholeskySolve(Tensor<T>.FromMatrix(_variationalMean), Factor(Kuu), upper: false);
@@ -969,16 +942,7 @@ internal class DGPLayer<T>
         int m = _Kuu.Rows;
 
         // Compute Kuf (kernel between inducing and input points)
-        var Kuf = new Matrix<T>(_inducingInputs.Rows, layerInput.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < _inducingInputs.Rows; i++)
-        {
-            var ai = _inducingInputs.GetRow(i);
-            for (int j = 0; j < layerInput.Rows; j++)
-            {
-                Kuf[i, j] = selectedKernel.Calculate(ai, layerInput.GetRow(j));
-            }
-        }
+        var Kuf = GaussianProcessEngineOps.CalculateKernelMatrix(ActiveKernel, _inducingInputs, layerInput);
 
         var L = Factor(_Kuu);
 
@@ -1009,16 +973,7 @@ internal class DGPLayer<T>
         // This is approximated by computing the kernel-weighted influence
         var engine = AiDotNetEngine.Current;
         // Kernel between input and inducing points
-        var Kxu = new Matrix<T>(input.Rows, _inducingInputs.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < input.Rows; i++)
-        {
-            var ai = input.GetRow(i);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                Kxu[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
+        var Kxu = GaussianProcessEngineOps.CalculateKernelMatrix(ActiveKernel, input, _inducingInputs);
 
 
         // Update variational mean based on gradient signal from next layer

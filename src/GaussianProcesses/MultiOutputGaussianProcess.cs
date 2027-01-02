@@ -386,18 +386,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
 
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
-            }
-        }
-
-        return K;
+        return GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), X1, X2);
     }
 
     /// <summary>
@@ -425,14 +414,6 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
-        var k = new Vector<T>(X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
-        }
-
-        return k;
+        return GaussianProcessEngineOps.CalculateKernelVector(OnSelection(_kernel), X, x);
     }
 }

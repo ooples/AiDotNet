@@ -274,10 +274,15 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var KyBaseline = Ky.Clone();
 
         Vector<T>? alpha = null;
-        double[] jitterSchedule = { 1e-6, 1e-4, 1e-2, 1e-1 };
-        foreach (var scale in jitterSchedule)
+        T[] jitterAmts =
         {
-            T jitterAmt = _numOps.Multiply(traceScale, _numOps.FromDouble(scale));
+            _numOps.Multiply(traceScale, _numOps.FromDouble(1e-6)),
+            _numOps.Multiply(traceScale, _numOps.FromDouble(1e-4)),
+            _numOps.Multiply(traceScale, _numOps.FromDouble(1e-2)),
+            _numOps.Multiply(traceScale, _numOps.FromDouble(1e-1))
+        };
+        foreach (var jitterAmt in jitterAmts)
+        {
             GaussianProcessEngineOps.AddToDiagonalInPlace(Ky, jitterAmt);
             try
             {

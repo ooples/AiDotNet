@@ -693,13 +693,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
             engine.TensorMatMul(Tensor<T>.FromMatrix(_posteriorCov), projection)),
             new[] { 0 }, keepDims: false);
 
-        var selfKernel = new Vector<T>(XNew.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            var rowA = XNew.GetRow(ri);
-            selfKernel[ri] = selectedKernel.Calculate(rowA, rowA);
-        }
+        var selfKernel = GaussianProcessEngineOps.CalculateKernelDiagonal(OnSelection(_kernel), XNew);
 
         var kStarStar = Tensor<T>.FromVector(selfKernel);
         // Student-t scale is not its standard deviation. Observation noise
@@ -720,19 +714,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     /// </summary>
     private Matrix<T> ComputeKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            var xi = GetRow(X1, i);
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                var xj = GetRow(X2, j);
-                K[i, j] = selectedKernel.Calculate(xi, xj);
-            }
-        }
-        return K;
+        return GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), X1, X2);
     }
 
     /// <summary>

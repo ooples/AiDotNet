@@ -196,15 +196,15 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     public override Vector<T> Predict(Matrix<T> input)
     {
         var selected = SelectInput(input);
-        var predictions = new Vector<T>(selected.Rows);
+        var means = new T[selected.Rows];
         for (int i = 0; i < selected.Rows; i++)
         {
             BuildCancellation.ThrowIfRequested();
             var row = selected.GetRow(i);
             var (mean, _) = PredictCore(row);
-            predictions[i] = mean;
+            means[i] = mean;
         }
-        return predictions;
+        return new Vector<T>(means);
     }
 
     /// <inheritdoc/>

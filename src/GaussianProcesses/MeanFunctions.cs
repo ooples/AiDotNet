@@ -255,12 +255,7 @@ public class LinearMean<T> : IMeanFunction<T>
             throw new ArgumentException("Weights array cannot be empty.", nameof(weights));
 
         _numOps = MathHelper.GetNumericOperations<T>();
-        _weights = new Vector<T>(weights.Length);
-        for (int i = 0; i < weights.Length; i++)
-        {
-            _weights[i] = _numOps.FromDouble(weights[i]);
-        }
-
+        _weights = new Vector<T>(Array.ConvertAll(weights, _numOps.FromDouble));
         _bias = _numOps.FromDouble(bias);
     }
 
@@ -443,6 +438,7 @@ public class LinearMean<T> : IMeanFunction<T>
 public class PolynomialMean<T> : IMeanFunction<T>
 {
     private readonly double[] _coefficients;
+    private readonly T[] _coefficientsT;
     private readonly int _degree;
     private readonly INumericOperations<T> _numOps;
 
@@ -473,6 +469,7 @@ public class PolynomialMean<T> : IMeanFunction<T>
         _coefficients = (double[])coefficients.Clone();
         _degree = coefficients.Length - 1;
         _numOps = MathHelper.GetNumericOperations<T>();
+        _coefficientsT = Array.ConvertAll(_coefficients, _numOps.FromDouble);
     }
 
     /// <summary>
@@ -528,20 +525,17 @@ public class PolynomialMean<T> : IMeanFunction<T>
         if (X.Columns == 0)
             throw new ArgumentException("Input matrix must have at least one column.", nameof(X));
 
-        var result = new Vector<T>(X.Rows);
-        for (int i = 0; i < X.Rows; i++)
-        {
-            double xVal = _numOps.ToDouble(X[i, 0]);
+        if (X.Rows == 0)
+            return new Vector<T>(0);
 
-            // Horner's method
-            double value = _coefficients[_degree];
-            for (int j = _degree - 1; j >= 0; j--)
-            {
-                value = value * xVal + _coefficients[j];
-            }
-            result[i] = _numOps.FromDouble(value);
+        var engine = AiDotNetEngine.Current;
+        var xCol = Tensor<T>.FromVector(X.GetColumn(0));
+        var acc = Tensor<T>.CreateDefault(new[] { X.Rows }, _coefficientsT[_degree]);
+        for (int j = _degree - 1; j >= 0; j--)
+        {
+            acc = engine.TensorAddScalar(engine.TensorMultiply(acc, xCol), _coefficientsT[j]);
         }
 
-        return result;
+        return acc.ToVector();
     }
 }
