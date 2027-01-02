@@ -98,72 +98,83 @@ public partial class MOCAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         var losses = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
+        T momentum = NumOps.FromDouble(_algoOptions.HistoryMomentum);
+        T keep = NumOps.FromDouble(1.0 - _algoOptions.HistoryMomentum);
+        T complementaryWeight = NumOps.FromDouble(_algoOptions.ComplementaryWeight);
 
         foreach (var task in taskBatch.Tasks)
         {
-            // === Original task adaptation ===
-            var adaptedOriginal = initParams.Clone();
-
-            Vector<T>? lastGrad = null;
-            for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
-            {
-                ParamModel.SetParameters(adaptedOriginal);
-                lastGrad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-                adaptedOriginal = ApplyInnerGradients(adaptedOriginal, lastGrad, _algoOptions.InnerLearningRate, step == 0);
-            }
-
-            // Update gradient history
-            if (lastGrad != null)
-            {
-                // EMA of the gradient and of its squared deviation from the previous mean
-                T momentum = NumOps.FromDouble(_algoOptions.HistoryMomentum);
-                T keep = NumOps.FromDouble(1.0 - _algoOptions.HistoryMomentum);
-                var g = lastGrad.Length == _paramDim ? lastGrad : lastGrad.GetSubVector(0, _paramDim);
-                var diff = Engine.Subtract(g, _gradMean);
-                _gradMean = Engine.Add(Engine.Multiply(_gradMean, momentum), Engine.Multiply(g, keep));
-                _gradVar = Engine.Add(Engine.Multiply(_gradVar, momentum), Engine.Multiply(Engine.Multiply(diff, diff), keep));
-            }
-
-            ParamModel.SetParameters(adaptedOriginal);
-            var originalLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // === Augmented task adaptation(s) ===
-            var augLosses = new List<T>();
-            for (int aug = 0; aug < _algoOptions.NumAugmentedTasks; aug++)
-            {
-                var adaptedAug = initParams.Clone();
-
-                for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
-                {
-                    ParamModel.SetParameters(adaptedAug);
-                    var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-
-                    // Create complementary perturbation orthogonal to gradient
-                    var augGrad = CreateAugmentedGradient(grad);
-                    adaptedAug = ApplyInnerGradients(adaptedAug, augGrad, _algoOptions.InnerLearningRate, step == 0);
-                }
-
-                ParamModel.SetParameters(adaptedAug);
-                augLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-            }
-
-            // Combine original and augmented losses
-            T totalLoss = originalLoss;
-            if (augLosses.Count > 0)
-            {
-                T augMean = ComputeMean(augLosses);
-                totalLoss = NumOps.Add(originalLoss,
-                    NumOps.Multiply(NumOps.FromDouble(_algoOptions.ComplementaryWeight), augMean));
-            }
-
-            losses.Add(totalLoss);
-            ParamModel.SetParameters(adaptedOriginal);
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            var (taskLoss, taskGrad) = EvaluateMOCATask(task, initParams, momentum, keep, complementaryWeight);
+            losses.Add(taskLoss);
+            metaGradients.Add(taskGrad);
         }
 
         ApplyOuterUpdate(initParams, metaGradients, _algoOptions.OuterLearningRate);
 
         return ComputeMean(losses);
+    }
+
+    private (T Loss, Vector<T> Gradient) EvaluateMOCATask(
+        IMetaLearningTask<T, TInput, TOutput> task,
+        Vector<T> initParams,
+        T momentum,
+        T keep,
+        T complementaryWeight)
+    {
+        // === Original task adaptation ===
+        var adaptedOriginal = initParams.Clone();
+
+        Vector<T>? lastGrad = null;
+        for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
+        {
+            ParamModel.SetParameters(adaptedOriginal);
+            lastGrad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+            adaptedOriginal = ApplyInnerGradients(adaptedOriginal, lastGrad, _algoOptions.InnerLearningRate, step == 0);
+        }
+
+        // Update gradient history
+        if (lastGrad != null)
+        {
+            // EMA of the gradient and of its squared deviation from the previous mean
+            var g = lastGrad.Length == _paramDim ? lastGrad : lastGrad.GetSubVector(0, _paramDim);
+            var diff = Engine.Subtract(g, _gradMean);
+            _gradMean = Engine.Add(Engine.Multiply(_gradMean, momentum), Engine.Multiply(g, keep));
+            _gradVar = Engine.Add(Engine.Multiply(_gradVar, momentum), Engine.Multiply(Engine.Multiply(diff, diff), keep));
+        }
+
+        ParamModel.SetParameters(adaptedOriginal);
+        var originalLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+
+        // === Augmented task adaptation(s) ===
+        var augLosses = new List<T>();
+        for (int aug = 0; aug < _algoOptions.NumAugmentedTasks; aug++)
+        {
+            var adaptedAug = initParams.Clone();
+
+            for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
+            {
+                ParamModel.SetParameters(adaptedAug);
+                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+
+                // Create complementary perturbation orthogonal to gradient
+                var augGrad = CreateAugmentedGradient(grad);
+                adaptedAug = ApplyInnerGradients(adaptedAug, augGrad, _algoOptions.InnerLearningRate, step == 0);
+            }
+
+            ParamModel.SetParameters(adaptedAug);
+            augLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+        }
+
+        // Combine original and augmented losses
+        T totalLoss = originalLoss;
+        if (augLosses.Count > 0)
+        {
+            T augMean = ComputeMean(augLosses);
+            totalLoss = NumOps.Add(originalLoss, NumOps.Multiply(complementaryWeight, augMean));
+        }
+
+        ParamModel.SetParameters(adaptedOriginal);
+        return (totalLoss, ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
     }
 
     /// <inheritdoc/>
@@ -190,44 +201,29 @@ public partial class MOCAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </summary>
     private Vector<T> CreateAugmentedGradient(Vector<T> grad)
     {
-        var augGrad = new Vector<T>(_paramDim);
+        if (_paramDim == 0) return new Vector<T>(0);
+        var g = grad.Length == _paramDim ? grad : grad.GetSubVector(0, _paramDim);
 
         // Generate random noise
-        var noise = new double[_paramDim];
-        for (int d = 0; d < _paramDim; d++)
-            noise[d] = SampleNormal();
+        var noiseTensor = new Tensor<T>(new[] { _paramDim });
+        Engine.TensorNormalInPlace(noiseTensor, 0.0, 1.0, RandomGenerator.Next());
+        var noise = noiseTensor.ToVector();
 
         // Gram-Schmidt: project out the gradient direction to get orthogonal component
-        double gradNormSq = 0;
-        double dotProduct = 0;
-        for (int d = 0; d < _paramDim; d++)
-        {
-            double gVal = NumOps.ToDouble(grad[d]);
-            gradNormSq += gVal * gVal;
-            dotProduct += noise[d] * gVal;
-        }
-
+        double gradNormSq = NumOps.ToDouble(Engine.DotProduct(g, g));
         if (gradNormSq > 1e-10)
         {
-            double scale = dotProduct / gradNormSq;
-            for (int d = 0; d < _paramDim; d++)
-                noise[d] -= scale * NumOps.ToDouble(grad[d]);
+            double dotProduct = NumOps.ToDouble(Engine.DotProduct(noise, g));
+            noise = Engine.Subtract(noise, Engine.Multiply(g, NumOps.FromDouble(dotProduct / gradNormSq)));
         }
 
         // Normalize the orthogonal component
-        double noiseNorm = 0;
-        for (int d = 0; d < _paramDim; d++) noiseNorm += noise[d] * noise[d];
-        noiseNorm = Math.Sqrt(noiseNorm) + 1e-10;
+        double noiseNorm = Math.Sqrt(NumOps.ToDouble(Engine.DotProduct(noise, noise))) + 1e-10;
 
         // Scale by augmentation strength and historical variance
-        for (int d = 0; d < _paramDim; d++)
-        {
-            double perturbation = _algoOptions.AugmentationStrength
-                                * NumOps.ToDouble(NumOps.Sqrt(NumOps.Add(_gradVar[d], NumOps.FromDouble(1e-10))))
-                                * noise[d] / noiseNorm;
-            augGrad[d] = NumOps.Add(grad[d], NumOps.FromDouble(perturbation));
-        }
-
-        return augGrad;
+        var eps = Vector<T>.CreateDefault(_paramDim, NumOps.FromDouble(1e-10));
+        var std = Engine.Sqrt(Engine.Add(_gradVar, eps));
+        var scaled = Engine.Multiply(Engine.Multiply(std, noise), NumOps.FromDouble(_algoOptions.AugmentationStrength / noiseNorm));
+        return Engine.Add(g, scaled);
     }
 }

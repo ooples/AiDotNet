@@ -77,16 +77,19 @@ public class CurriculumTaskSampler<T, TInput, TOutput> : ITaskSampler<T, TInput,
     /// <inheritdoc/>
     public TaskBatch<T, TInput, TOutput> SampleBatch(int batchSize)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         var tasks = new IMetaLearningTask<T, TInput, TOutput>[batchSize];
-        var difficulties = new T[batchSize];
+        var rawDifficulties = new double[batchSize];
 
         for (int i = 0; i < batchSize; i++)
         {
             var episode = SampleOne();
             tasks[i] = episode.Task;
-            difficulties[i] = numOps.FromDouble(episode.Difficulty ?? _currentDifficulty);
+            rawDifficulties[i] = episode.Difficulty ?? _currentDifficulty;
         }
+
+        var difficulties = batchSize > 0
+            ? new Tensor<double>(rawDifficulties, new[] { batchSize }).Cast<T>().ToArray()
+            : Array.Empty<T>();
 
         var stage = _currentDifficulty < 0.33 ? CurriculumStage.Easy
             : _currentDifficulty < 0.66 ? CurriculumStage.Medium

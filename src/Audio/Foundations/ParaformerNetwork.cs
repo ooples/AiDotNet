@@ -262,9 +262,9 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
 
     private static int ArgMax(Tensor<T> logits, int row)
     {
-        int best = 0;
-        for (int v = 1; v < logits.Shape[1]; v++) if (NumOps.GreaterThan(logits[row, v], logits[row, best])) best = v;
-        return best;
+        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
+        var rowSlice = AiDotNetEngine.Current.TensorSlice(logits, new[] { row, 0 }, new[] { 1, logits.Shape[1] });
+        return AiDotNetEngine.Current.TensorArgMax(rowSlice, axis: 1).GetFlat(0);
     }
 
     /// <summary>
@@ -325,10 +325,11 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
                     if (replace > 0)
                     {
                         var chosen = Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(replace).ToArray();
-                        var mask = new Tensor<T>(new[] { n, _o.Width });
-                        var keep = new Tensor<T>(new[] { n, _o.Width });
-                        for (int i = 0; i < n; i++) for (int k = 0; k < _o.Width; k++) keep[i, k] = NumOps.One;
-                        foreach (int i in chosen) for (int k = 0; k < _o.Width; k++) { mask[i, k] = NumOps.One; keep[i, k] = NumOps.Zero; }
+                        var maskValues = new double[n];
+                        foreach (int i in chosen) maskValues[i] = 1.0;
+                        var maskCol = new Tensor<T>(ConversionsHelper.FromDoubles<T>(maskValues), new[] { n, 1 });
+                        var mask = _engine.TensorTile(maskCol, new[] { 1, _o.Width });
+                        var keep = _engine.TensorAddScalar(_engine.TensorNegate(mask), NumOps.One);
                         inputs = _engine.TensorAdd(_engine.TensorMultiply(acoustic, keep), _engine.TensorMultiply(TargetEmbeddings(targets), mask));
                     }
                 }

@@ -663,7 +663,8 @@ internal sealed class RelationScorer<T>
         int hidden = _heads[head].Hidden;
         var mask = new Tensor<T>(new[] { rows, hidden });
         T keep = Ops.FromDouble(1.0 / (1.0 - _dropout));
-        for (int i = 0; i < mask.Length; i++) mask[i] = _dropoutRandom.NextDouble() >= _dropout ? keep : Ops.Zero;
+        var maskSpan = mask.AsWritableSpan();
+        for (int i = 0; i < maskSpan.Length; i++) maskSpan[i] = _dropoutRandom.NextDouble() >= _dropout ? keep : Ops.Zero;
         _masks[(head, rows)] = mask;
         return mask;
     }

@@ -115,9 +115,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     public void TrainOnSeries(Tensor<T> series)
     {
         if (series is null) throw new ArgumentNullException(nameof(series));
-        var values = new double[series.Length];
-        var span = series.Data.Span;
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(span[i]);
+        var values = Array.ConvertAll(series.ToArray(), NumOps.ToDouble);
         var random = TrainingRandom;
         SetTrainingMode(true);
         try
@@ -190,7 +188,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
 
     private double[][] Rows(Tensor<T> values, string name)
     {
-        var data = values.Data.Span;
+        var flat = Array.ConvertAll(values.ToArray(), NumOps.ToDouble);
         int rank = values.Rank;
         int rows, length;
         if (rank == 1) (rows, length) = (1, values.Shape[0]);
@@ -202,8 +200,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         for (int r = 0; r < rows; r++)
         {
             var row = new double[length];
-            int rowOffset = r * length;
-            for (int t = 0; t < length; t++) row[t] = NumOps.ToDouble(data[rowOffset + t]);
+            Array.Copy(flat, r * length, row, 0, length);
             result[r] = row;
         }
         return result;
@@ -212,10 +209,12 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     private Tensor<T> Shaped(Tensor<T> input, double[][] rows, int width)
     {
         bool single = input.Rank == 1;
-        var output = new Tensor<T>(single ? new[] { width } : new[] { rows.Length, width });
+        var flat = new double[rows.Length * width];
         for (int r = 0; r < rows.Length; r++)
-            for (int h = 0; h < width; h++) output[r * width + h] = NumOps.FromDouble(rows[r][h]);
-        return output;
+            Array.Copy(rows[r], 0, flat, r * width, width);
+        return new Tensor<T>(
+            single ? new[] { width } : new[] { rows.Length, width },
+            new Vector<T>(Array.ConvertAll(flat, NumOps.FromDouble)));
     }
 
     private double[][] Medians(double[][] contexts, int steps)
@@ -302,8 +301,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var rows = Rows(series, nameof(series));
         if (rows.Length != 1) throw new ArgumentException("Embed reads one series.", nameof(series));
         var (ids, mask, _) = Core.Tokenizer.Context(rows[0]);
-        var tokens = new Tensor<T>(new[] { ids.Length });
-        for (int i = 0; i < ids.Length; i++) tokens[i] = NumOps.FromDouble(ids[i]);
+        var tokens = new Tensor<T>(new[] { ids.Length }, new Vector<T>(Array.ConvertAll(ids, id => NumOps.FromDouble(id))));
         return Core.Network.Encode(tokens, IsTrainingMode, TrainingRandom, mask);
     }
 

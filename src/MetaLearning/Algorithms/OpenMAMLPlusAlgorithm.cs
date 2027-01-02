@@ -129,59 +129,14 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
         var entropyLoss = new PredictionEntropyLoss<T>();
+        var multiStepWeight = NumOps.FromDouble(_algoOptions.MultiStepLossWeight);
+        var entropyWeight = NumOps.FromDouble(_algoOptions.EntropyRegWeight);
 
         foreach (var task in taskBatch.Tasks)
         {
-            var adaptedParams = initParams.GetSubVector(0, _paramDim);
-
-            var multiStepLosses = new List<T>();
-            var multiStepGradients = new List<Vector<T>>();
-
-            // Inner loop with per-parameter LR (MAML++ style)
-            for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
-            {
-                ParamModel.SetParameters(adaptedParams);
-                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
-                adaptedParams = InnerStep(adaptedParams, grad, step);
-
-                // Multi-step loss: the query loss at each intermediate step, with its gradient
-                if (step < _algoOptions.AdaptationSteps - 1)
-                {
-                    ParamModel.SetParameters(adaptedParams);
-                    multiStepLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
-                    if (_algoOptions.MultiStepLossWeight != 0)
-                        multiStepGradients.Add(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
-                }
-            }
-
-            // Final step query loss
-            ParamModel.SetParameters(adaptedParams);
-            var queryPrediction = MetaModel.Predict(task.QueryInput);
-            var finalLoss = ComputeLossFromOutput(queryPrediction, task.QueryOutput);
-            var metaGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-
-            // Multi-step loss: final + weighted intermediate
-            var totalTaskLoss = finalLoss;
-            if (multiStepLosses.Count > 0)
-            {
-                var weight = NumOps.FromDouble(_algoOptions.MultiStepLossWeight);
-                totalTaskLoss = NumOps.Add(finalLoss, NumOps.Multiply(weight, ComputeMean(multiStepLosses)));
-                if (multiStepGradients.Count > 0)
-                    metaGradient = Engine.Add(metaGradient, Engine.Multiply(AverageVectors(multiStepGradients), weight));
-            }
-
-            // Entropy regularization on the final predictions
-            double entropy = ComputePredictionEntropy(queryPrediction);
-            totalTaskLoss = NumOps.Add(totalTaskLoss, NumOps.FromDouble(_algoOptions.EntropyRegWeight * entropy));
-            if (_algoOptions.EntropyRegWeight != 0)
-            {
-                var entropyGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, entropyLoss);
-                metaGradient = Engine.Add(metaGradient,
-                    Engine.Multiply(entropyGradient, NumOps.FromDouble(_algoOptions.EntropyRegWeight)));
-            }
-
-            losses.Add(totalTaskLoss);
-            metaGradients.Add(ClipGradients(metaGradient));
+            var (taskLoss, taskGrad) = EvaluateOpenMAMLPlusTask(task, initParams, entropyLoss, multiStepWeight, entropyWeight);
+            losses.Add(taskLoss);
+            metaGradients.Add(taskGrad);
         }
 
         // Outer loop
@@ -192,6 +147,62 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
             UpdateAuxiliaryParamsSPSA(taskBatch, ref _perParamLR, _algoOptions.OuterLearningRate * 0.01, ComputeOpenMAMLLoss);
 
         return ComputeMean(losses);
+    }
+
+    private (T Loss, Vector<T> Gradient) EvaluateOpenMAMLPlusTask(
+        IMetaLearningTask<T, TInput, TOutput> task,
+        Vector<T> initParams,
+        PredictionEntropyLoss<T> entropyLoss,
+        T multiStepWeight,
+        T entropyWeight)
+    {
+        var adaptedParams = initParams.GetSubVector(0, _paramDim);
+
+        var multiStepLosses = new List<T>();
+        var multiStepGradients = new List<Vector<T>>();
+
+        // Inner loop with per-parameter LR (MAML++ style)
+        for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
+        {
+            ParamModel.SetParameters(adaptedParams);
+            var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+            adaptedParams = InnerStep(adaptedParams, grad, step);
+
+            // Multi-step loss: the query loss at each intermediate step, with its gradient
+            if (step < _algoOptions.AdaptationSteps - 1)
+            {
+                ParamModel.SetParameters(adaptedParams);
+                multiStepLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+                if (_algoOptions.MultiStepLossWeight != 0)
+                    multiStepGradients.Add(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
+            }
+        }
+
+        // Final step query loss
+        ParamModel.SetParameters(adaptedParams);
+        var queryPrediction = MetaModel.Predict(task.QueryInput);
+        var finalLoss = ComputeLossFromOutput(queryPrediction, task.QueryOutput);
+        var metaGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
+
+        // Multi-step loss: final + weighted intermediate
+        var totalTaskLoss = finalLoss;
+        if (multiStepLosses.Count > 0)
+        {
+            totalTaskLoss = NumOps.Add(finalLoss, NumOps.Multiply(multiStepWeight, ComputeMean(multiStepLosses)));
+            if (multiStepGradients.Count > 0)
+                metaGradient = Engine.Add(metaGradient, Engine.Multiply(AverageVectors(multiStepGradients), multiStepWeight));
+        }
+
+        // Entropy regularization on the final predictions
+        double entropy = ComputePredictionEntropy(queryPrediction);
+        totalTaskLoss = NumOps.Add(totalTaskLoss, NumOps.FromDouble(_algoOptions.EntropyRegWeight * entropy));
+        if (_algoOptions.EntropyRegWeight != 0)
+        {
+            var entropyGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, entropyLoss);
+            metaGradient = Engine.Add(metaGradient, Engine.Multiply(entropyGradient, entropyWeight));
+        }
+
+        return (totalTaskLoss, ClipGradients(metaGradient));
     }
 
     /// <inheritdoc/>

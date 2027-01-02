@@ -225,8 +225,9 @@ public class CompressionLemmaKLEstimator<T>
 
             // Rademacher directions, as SPSA requires: one NextDouble per weight; the loop only stores them.
             var delta = new Vector<T>(_omega.Length);
-            for (int i = 0; i < _omega.Length; i++)
-                delta[i] = random.NextDouble() < 0.5 ? minusOne : plusOne;
+            var deltaSpan = delta.AsWritableSpan();
+            for (int i = 0; i < deltaSpan.Length; i++)
+                deltaSpan[i] = random.NextDouble() < 0.5 ? minusOne : plusOne;
 
             double fPlus = ObjectiveWith(Along(delta, c), posterior, prior);
             double fMinus = ObjectiveWith(Along(delta, -c), posterior, prior);

@@ -263,9 +263,10 @@ internal sealed class OpenAiWhisperNetwork<T> : IWhisperNetwork<T>
         {
             // mask[:n_ctx, :n_ctx]: -inf above the diagonal (only when the queries start at position 0, as the reference's
             // decoding always does).
-            var mask = new Tensor<T>(new[] { 1, n, m });
+            var maskValues = new double[n * m];
             for (int i = 0; i < n; i++)
-                for (int j = i + 1; j < Math.Min(n, m); j++) mask[0, i, j] = NumOps.FromDouble(double.NegativeInfinity);
+                for (int j = i + 1; j < Math.Min(n, m); j++) maskValues[i * m + j] = double.NegativeInfinity;
+            var mask = new Tensor<T>(ConversionsHelper.FromDoubles<T>(maskValues), new[] { 1, n, m });
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { batch * heads, n, m }));
         }
         var weights = _engine.Softmax(scores, axis: 2);

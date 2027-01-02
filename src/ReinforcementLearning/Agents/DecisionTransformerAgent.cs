@@ -151,16 +151,18 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
 
     private void AddTrajectory(List<(Vector<T> state, Vector<T> action, T reward)> trajectory)
     {
-        var returnsToGo = new T[trajectory.Count];
-        T returnToGo = NumOps.Zero;
-        for (int i = trajectory.Count - 1; i >= 0; i--)
-        {
-            returnToGo = NumOps.Add(trajectory[i].reward, returnToGo);
-            returnsToGo[i] = returnToGo;
-        }
+        var rewardArr = new T[trajectory.Count];
+        for (int i = 0; i < trajectory.Count; i++)
+            rewardArr[i] = trajectory[i].reward;
+        var onesArr = new T[trajectory.Count];
+        ArrayPolyfill.Fill(onesArr, NumOps.One);
+        var returnsToGo = trajectory.Count > 0
+            ? RLTensorOps.ReverseLinearRecurrence(new Vector<T>(rewardArr), new Vector<T>(onesArr)).ToArray()
+            : Array.Empty<T>();
+        T returnToGo = returnsToGo.Length > 0 ? returnsToGo[0] : NumOps.Zero;
         for (int i = 0; i < trajectory.Count; i++)
             _trajectoryBuffer.Add((trajectory[i].state, trajectory[i].action, trajectory[i].reward, returnsToGo[i], i));
-        if (trajectory.Count > 0 && (!_hasEpisodeReturn || NumOps.GreaterThan(returnToGo, _bestEpisodeReturn)))
+        if (trajectory.Count > 0 && (_hasEpisodeReturn == false || NumOps.GreaterThan(returnToGo, _bestEpisodeReturn)))
         {
             _bestEpisodeReturn = returnToGo;
             _hasEpisodeReturn = true;
@@ -206,8 +208,7 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
         }
         _transformerNetwork.SetTrainingMode(false);
         var output = _transformerNetwork.Predict(input);
-        var predicted = new Vector<T>(_options.ActionSize);
-        for (int j = 0; j < _options.ActionSize; j++) predicted[j] = output[(k - 1) * _options.ActionSize + j];
+        var predicted = new Vector<T>(output.AsSpan().Slice((k - 1) * _options.ActionSize, _options.ActionSize).ToArray());
         var chosen = _options.IsContinuous ? predicted : OneHot(ArgMax(predicted));
         _currentContext.Actions.Add(chosen);
         return chosen;
@@ -220,24 +221,23 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
         return v;
     }
 
-    private static int ArgMax(Vector<T> v)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        int best = 0;
-        for (int i = 1; i < v.Length; i++) if (ops.GreaterThan(v[i], v[best])) best = i;
-        return best;
-    }
+    private static int ArgMax(Vector<T> v) => RLTensorOps.ArgMax(v);
 
     // One packed timestep [R / scale, s, a, t]; a null action is zero.
     private void Pack(Tensor<T> input, int b, int position, T returnToGo, Vector<T> state, Vector<T>? action, int timestep)
     {
         int w = _transformerNetwork.StepWidth;
-        var span = input;
+        var span = input.AsWritableSpan();
         int offset = (b * input.Shape[1] + position) * w;
         span[offset] = NumOps.FromDouble(NumOps.ToDouble(returnToGo) / _options.ReturnScale);
-        for (int j = 0; j < _options.StateSize; j++) span[offset + 1 + j] = _options.NormalizeStates
-            ? NumOps.Divide(NumOps.Subtract(state[j], _stateMean[j]), _stateStd[j]) : state[j];
-        if (action is not null) for (int j = 0; j < _options.ActionSize; j++) span[offset + 1 + _options.StateSize + j] = action[j];
+        var stateVec = _options.NormalizeStates
+            ? Engine.Divide(Engine.Subtract(state, _stateMean), _stateStd)
+            : state;
+        stateVec.AsSpan().Slice(0, _options.StateSize).CopyTo(span.Slice(offset + 1, _options.StateSize));
+        if (action is not null)
+        {
+            action.AsSpan().Slice(0, _options.ActionSize).CopyTo(span.Slice(offset + 1 + _options.StateSize, _options.ActionSize));
+        }
         span[offset + w - 1] = NumOps.FromDouble(Math.Min(Math.Max(timestep, 0), _options.MaxEpisodeLength - 1));
     }
 
@@ -295,11 +295,9 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
             {
                 var step = _trajectoryBuffer[start + i];
                 Pack(input, b, pad + i, step.returnToGo, step.state, step.action, step.timestep);
-                for (int j = 0; j < a; j++)
-                {
-                    targets[b, pad + i, j] = step.action[j];
-                    mask[b, pad + i, j] = NumOps.One;
-                }
+                int slotOffset = (b * k + pad + i) * a;
+                step.action.AsSpan().Slice(0, a).CopyTo(targets.AsWritableSpan().Slice(slotOffset, a));
+                mask.AsWritableSpan().Slice(slotOffset, a).Fill(NumOps.One);
                 counted++;
             }
         }
@@ -338,7 +336,7 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
         var input = SingleStep(state, training: true);
         var targetAction = new Tensor<T>(new[] { 1, 1, _options.ActionSize });
         int copyLen = Math.Min(target.Length, _options.ActionSize);
-        for (int i = 0; i < copyLen; i++) targetAction[0, 0, i] = target[i];
+        target.AsSpan().Slice(0, copyLen).CopyTo(targetAction.AsWritableSpan().Slice(0, copyLen));
 
         _transformerNetwork.SetTrainingMode(true);
         _transformerNetwork.TrainWithCustomLoss(input, output =>
@@ -384,8 +382,7 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
         if (input is null) throw new ArgumentNullException(nameof(input));
         _transformerNetwork.SetTrainingMode(false);
         var output = _transformerNetwork.Predict(SingleStep(input));
-        var action = new Vector<T>(_options.ActionSize);
-        for (int j = 0; j < _options.ActionSize; j++) action[j] = output[j];
+        var action = new Vector<T>(output.AsSpan().Slice(0, _options.ActionSize).ToArray());
         return _options.IsContinuous ? action : OneHot(ArgMax(action));
     }
 
@@ -430,7 +427,8 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (target is null) throw new ArgumentNullException(nameof(target));
         var targetAction = new Tensor<T>(new[] { 1, 1, _options.ActionSize });
-        for (int i = 0; i < Math.Min(target.Length, _options.ActionSize); i++) targetAction[0, 0, i] = target[i];
+        int copyLen = Math.Min(target.Length, _options.ActionSize);
+        target.AsSpan().Slice(0, copyLen).CopyTo(targetAction.AsWritableSpan().Slice(0, copyLen));
         return _transformerNetwork.ComputeGradients(SingleStep(input, training: true), targetAction, lossFunction ?? LossFunction);
     }
 

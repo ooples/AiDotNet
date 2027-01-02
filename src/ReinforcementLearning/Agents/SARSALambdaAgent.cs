@@ -195,7 +195,7 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
         if (state is null) throw new ArgumentNullException(nameof(state));
         if (state.Length != _options.StateSize)
             throw new ArgumentException($"State dimension mismatch. Expected {_options.StateSize} but got {state.Length}.", nameof(state));
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+        return RLTensorOps.StateToKey(state, "F4");
     }
 
     private int ArgMax(Vector<T> values)

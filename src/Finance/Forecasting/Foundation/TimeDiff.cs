@@ -378,41 +378,55 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
         var autoregressiveInit = BuildAutoregressiveInit(conditioned, outputLen);
         var timesteps = new int[rows];
-        var clean = new Tensor<T>(new[] { rows, outputLen });
-        var noised = new Tensor<T>(new[] { rows, outputLen });
-        var mixed = new Tensor<T>(new[] { rows, outputLen });
+        var targetFlat = Array.ConvertAll(target.ToArray(), NumOps.ToDouble);
+        var condFlat = Array.ConvertAll(conditioned.ToArray(), NumOps.ToDouble);
+        var sqrtAlphaFlat = Array.ConvertAll(_sqrtAlphasCumprod.ToArray(), NumOps.ToDouble);
+        var sqrtOneMinusFlat = Array.ConvertAll(_sqrtOneMinusAlphasCumprod.ToArray(), NumOps.ToDouble);
+        var cleanArr = new double[rows * outputLen];
+        var noisedArr = new double[rows * outputLen];
+        var mixedArr = new double[rows * outputLen];
         for (int r = 0; r < rows; r++)
         {
             int k = rand.Next(_diffusionSteps);
             timesteps[r] = k;
-            T sqrtAlphaBar = _sqrtAlphasCumprod[k];
-            T sqrtOneMinus = _sqrtOneMinusAlphasCumprod[k];
+            double sqrtAlphaBar = sqrtAlphaFlat[k];
+            double sqrtOneMinus = sqrtOneMinusFlat[k];
             for (int i = 0; i < outputLen; i++)
             {
-                T epsilon = SampleStandardNormal(rand);
-                T y = i < target.Length ? target[i] : NumOps.Zero;
-                T past = MappedPastValue(conditioned, outputLen, i);
+                double epsilon = SeededNoiseTensors.NextStandardNormal(rand);
+                double y = i < targetFlat.Length ? targetFlat[i] : 0.0;
+                double past;
+                if (condFlat.Length == 0)
+                {
+                    past = 0.0;
+                }
+                else
+                {
+                    int condIdx = condFlat.Length - outputLen + i;
+                    if (condIdx < 0) past = condFlat[0];
+                    else if (condIdx >= condFlat.Length) past = condFlat[condFlat.Length - 1];
+                    else past = condFlat[condIdx];
+                }
                 int flat = r * outputLen + i;
 
-                clean.Data.Span[flat] = y;
-                noised.Data.Span[flat] = NumOps.Add(
-                    NumOps.Multiply(sqrtAlphaBar, y),
-                    NumOps.Multiply(sqrtOneMinus, epsilon));
+                cleanArr[flat] = y;
+                noisedArr[flat] = sqrtAlphaBar * y + sqrtOneMinus * epsilon;
 
                 if (_useFutureMixup)
                 {
                     // Equation 14: each element of m_k is drawn from Uniform[0, 1).
                     double m = rand.NextDouble();
-                    mixed.Data.Span[flat] = NumOps.Add(
-                        NumOps.Multiply(NumOps.FromDouble(m), past),
-                        NumOps.Multiply(NumOps.FromDouble(1.0 - m), y));
+                    mixedArr[flat] = m * past + (1.0 - m) * y;
                 }
                 else
                 {
-                    mixed.Data.Span[flat] = past;
+                    mixedArr[flat] = past;
                 }
             }
         }
+        var clean = new Tensor<T>(new[] { rows, outputLen }, new Vector<T>(Array.ConvertAll(cleanArr, NumOps.FromDouble)));
+        var noised = new Tensor<T>(new[] { rows, outputLen }, new Vector<T>(Array.ConvertAll(noisedArr, NumOps.FromDouble)));
+        var mixed = new Tensor<T>(new[] { rows, outputLen }, new Vector<T>(Array.ConvertAll(mixedArr, NumOps.FromDouble)));
 
         // The denoiser's input rows carry no parameter dependency, so they are built here and handed to the shared
         // fused session as the step's input: a compiled plan replays each step's own draws.
@@ -663,14 +677,17 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         int rowLen = outputLen + outputLen + outputLen + DiffusionTimestepEmbeddingDim;
         var packed = new Tensor<T>(new[] { rows, rowLen });
         var destination = packed.Data.Span;
+        var xkArr = xk.ToArray();
+        var mixedArr = mixed.ToArray();
+        T zero = NumOps.Zero;
         for (int r = 0; r < rows; r++)
         {
             int baseIndex = r * rowLen;
             for (int i = 0; i < outputLen; i++)
             {
                 int flat = r * outputLen + i;
-                destination[baseIndex + i] = flat < xk.Length ? xk[flat] : NumOps.Zero;
-                destination[baseIndex + outputLen + i] = flat < mixed.Length ? mixed[flat] : NumOps.Zero;
+                destination[baseIndex + i] = flat < xkArr.Length ? xkArr[flat] : zero;
+                destination[baseIndex + outputLen + i] = flat < mixedArr.Length ? mixedArr[flat] : zero;
                 destination[baseIndex + 2 * outputLen + i] = autoregressiveInit[i];
             }
 
@@ -726,19 +743,19 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// </remarks>
     private T[] BuildAutoregressiveInit(Tensor<T> conditioned, int outputLen)
     {
-        var result = new T[outputLen];
-        if (!_useAutoregressiveInit || conditioned.Length == 0)
+        if (_useAutoregressiveInit && conditioned.Length > 0)
         {
-            for (int i = 0; i < outputLen; i++) result[i] = NumOps.Zero;
-            return result;
+            double last = NumOps.ToDouble(conditioned[conditioned.Length - 1]);
+            double previous = conditioned.Length > 1 ? NumOps.ToDouble(conditioned[conditioned.Length - 2]) : last;
+            double trend = last - previous;
+            var raw = new double[outputLen];
+            for (int i = 0; i < outputLen; i++)
+                raw[i] = last + trend * (i + 1);
+            return Array.ConvertAll(raw, NumOps.FromDouble);
         }
 
-        T last = conditioned[conditioned.Length - 1];
-        T previous = conditioned.Length > 1 ? conditioned[conditioned.Length - 2] : last;
-        T trend = NumOps.Subtract(last, previous);
-        for (int i = 0; i < outputLen; i++)
-            result[i] = NumOps.Add(last, NumOps.Multiply(trend, NumOps.FromDouble(i + 1)));
-
+        var result = new T[outputLen];
+        ArrayPolyfill.Fill(result, NumOps.Zero);
         return result;
     }
 
@@ -792,6 +809,24 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
             target, outputLen, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
 
         int rows = timesteps.Length;
+        var targetArr = target.ToArray();
+        var condArr = conditioned.ToArray();
+        T zero = NumOps.Zero;
+        var pastRow = new T[outputLen];
+        for (int i = 0; i < outputLen; i++)
+        {
+            if (condArr.Length == 0)
+            {
+                pastRow[i] = zero;
+            }
+            else
+            {
+                int condIdx = condArr.Length - outputLen + i;
+                if (condIdx < 0) pastRow[i] = condArr[0];
+                else if (condIdx >= condArr.Length) pastRow[i] = condArr[condArr.Length - 1];
+                else pastRow[i] = condArr[condIdx];
+            }
+        }
         var clean = new Tensor<T>(new[] { rows, outputLen });
         var mixed = new Tensor<T>(new[] { rows, outputLen });
         for (int r = 0; r < rows; r++)
@@ -799,8 +834,8 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
             for (int i = 0; i < outputLen; i++)
             {
                 int flat = r * outputLen + i;
-                clean.Data.Span[flat] = i < target.Length ? target[i] : NumOps.Zero;
-                mixed.Data.Span[flat] = MappedPastValue(conditioned, outputLen, i);
+                clean.Data.Span[flat] = i < targetArr.Length ? targetArr[i] : zero;
+                mixed.Data.Span[flat] = pastRow[i];
             }
         }
 

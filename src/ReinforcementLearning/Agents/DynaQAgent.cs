@@ -203,7 +203,7 @@ public partial class DynaQAgent<T> : ReinforcementLearningAgentBase<T>
         }
     }
 
-    private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+    private string GetStateKey(Vector<T> state) => RLTensorOps.StateToKey(state, "F4");
 
     private int GetGreedyAction(string stateKey)
     {

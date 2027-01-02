@@ -372,12 +372,14 @@ public partial class MCLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         int position = 0;
         void Fill(int count, int fanIn)
         {
+            if (count <= 0) return;
             double bound = 1.0 / Math.Sqrt(Math.Max(fanIn, 1));
-            for (int i = 0; i < count; i++)
-            {
-                _projectionWeights[position + i] = NumOps.FromDouble((2.0 * RandomGenerator.NextDouble() - 1.0) * bound);
-            }
-
+            var drawn = Engine.TensorRandomUniformRange<T>(
+                new[] { count },
+                NumOps.FromDouble(-bound),
+                NumOps.FromDouble(bound),
+                RandomGenerator.Next()).ToVector();
+            drawn.AsSpan().CopyTo(_projectionWeights.AsWritableSpan().Slice(position, count));
             position += count;
         }
 

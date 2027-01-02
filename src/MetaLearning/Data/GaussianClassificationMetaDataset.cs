@@ -85,6 +85,9 @@ public class GaussianClassificationMetaDataset<T, TInput, TOutput> : MetaDataset
         var queryX = new Matrix<T>(queryCount, _featureDim);
         var queryY = new Vector<T>(queryCount);
 
+        var supportData = new double[supportCount * _featureDim];
+        var queryData = new double[queryCount * _featureDim];
+
         int sIdx = 0, qIdx = 0;
         for (int w = 0; w < numWays; w++)
         {
@@ -98,10 +101,10 @@ public class GaussianClassificationMetaDataset<T, TInput, TOutput> : MetaDataset
             // Generate support examples
             for (int i = 0; i < numShots; i++)
             {
+                int rowOffset = sIdx * _featureDim;
                 for (int d = 0; d < _featureDim; d++)
                 {
-                    double val = mean[d] + SampleGaussian() * _clusterStdDev;
-                    supportX[sIdx, d] = NumOps.FromDouble(val);
+                    supportData[rowOffset + d] = mean[d] + SampleGaussian() * _clusterStdDev;
                 }
                 sIdx++;
             }
@@ -109,14 +112,17 @@ public class GaussianClassificationMetaDataset<T, TInput, TOutput> : MetaDataset
             // Generate query examples
             for (int i = 0; i < numQueryPerClass; i++)
             {
+                int rowOffset = qIdx * _featureDim;
                 for (int d = 0; d < _featureDim; d++)
                 {
-                    double val = mean[d] + SampleGaussian() * _clusterStdDev;
-                    queryX[qIdx, d] = NumOps.FromDouble(val);
+                    queryData[rowOffset + d] = mean[d] + SampleGaussian() * _clusterStdDev;
                 }
                 qIdx++;
             }
         }
+
+        new Tensor<double>(supportData, new[] { supportCount, _featureDim }).Cast<T>().AsSpan().CopyTo(supportX.AsWritableSpan());
+        new Tensor<double>(queryData, new[] { queryCount, _featureDim }).Cast<T>().AsSpan().CopyTo(queryX.AsWritableSpan());
 
         // Labels are the way index, numShots (numQueryPerClass) times each, in way order.
         var engine = AiDotNetEngine.Current;

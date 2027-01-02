@@ -338,18 +338,23 @@ public static class MatrixHelper<T>
             for (int i = 0; i < j; i++)
             {
                 Vector<T> qi = Q.GetColumn(i);
-                T r = _numOps.Divide(v.DotProduct(qi), qi.DotProduct(qi));
+                T r = ComputeProjectionCoefficient(v, qi);
                 v = v.Subtract(qi.Multiply(r));
             }
-            T norm = v.Norm();
-            if (!_numOps.Equals(norm, _numOps.Zero))
-            {
-                v = v.Divide(norm);
-            }
+            v = NormalizeIfNonZero(v);
             Q.SetColumn(j, v);
         }
 
         return Q;
+    }
+
+    private static T ComputeProjectionCoefficient(Vector<T> v, Vector<T> qi)
+        => _numOps.Divide(v.DotProduct(qi), qi.DotProduct(qi));
+
+    private static Vector<T> NormalizeIfNonZero(Vector<T> v)
+    {
+        T norm = v.Norm();
+        return _numOps.Equals(norm, _numOps.Zero) ? v : v.Divide(norm);
     }
 
     /// <summary>
@@ -617,7 +622,7 @@ public static class MatrixHelper<T>
             T lambda = v.DotProduct(w);
             Vector<T> vNew = w.Divide(w.Norm());
 
-            if (_numOps.LessThan(vNew.Subtract(v).Norm(), tolerance))
+            if (IsBelowTolerance(vNew.Subtract(v).Norm(), tolerance))
             {
                 break;
             }
@@ -627,6 +632,9 @@ public static class MatrixHelper<T>
 
         return _numOps.Sqrt(v.DotProduct(matrix.Transpose().Multiply(matrix.Multiply(v))));
     }
+
+    private static bool IsBelowTolerance(T value, T tolerance)
+        => _numOps.LessThan(value, tolerance);
 
     /// <summary>
     /// Determines if a matrix is invertible (non-singular).
@@ -716,40 +724,46 @@ public static class MatrixHelper<T>
             return;
         }
 
-        T bet;
-        var gamVector = new Vector<T>(size);
+        var v1Span = vector1.AsSpan();
+        var v2Span = vector2.AsSpan();
+        var v3Span = vector3.AsSpan();
+        var solSpan = solutionVector.AsWritableSpan();
+        var actSpan = actualVector.AsSpan();
+        var gamSpan = new T[size];
 
-        if (_numOps.Equals(vector2[0], _numOps.Zero))
+        if (_numOps.Equals(v2Span[0], _numOps.Zero))
         {
             throw new InvalidOperationException("Not a tridiagonal matrix!");
         }
 
-        bet = vector2[0];
-        solutionVector[0] = _numOps.Divide(actualVector[0], bet);
+        T bet = v2Span[0];
+        solSpan[0] = _numOps.Divide(actSpan[0], bet);
         for (int i = 1; i < size; i++)
         {
-            gamVector[i] = _numOps.Divide(vector3[i - 1], bet);
-            bet = _numOps.Subtract(vector2[i], _numOps.Multiply(vector1[i], gamVector[i]));
-
-            if (_numOps.Equals(bet, _numOps.Zero))
-            {
-                throw new InvalidOperationException("Not a tridiagonal matrix!");
-            }
-
-            solutionVector[i] = _numOps.Divide(
-                _numOps.Subtract(actualVector[i], _numOps.Multiply(vector1[i], solutionVector[i - 1])),
-                bet
-            );
+            (gamSpan[i], bet, solSpan[i]) = TridiagonalForwardStep(
+                v1Span[i], v2Span[i], v3Span[i - 1], actSpan[i], solSpan[i - 1], bet);
         }
 
         for (int i = size - 2; i >= 0; i--)
         {
-            solutionVector[i] = _numOps.Subtract(
-                solutionVector[i],
-                _numOps.Multiply(gamVector[i + 1], solutionVector[i + 1])
-            );
+            solSpan[i] = TridiagonalBackStep(solSpan[i], gamSpan[i + 1], solSpan[i + 1]);
         }
     }
+
+    private static (T gam, T bet, T sol) TridiagonalForwardStep(T a, T b, T cPrev, T rhs, T solPrev, T betPrev)
+    {
+        T gam = _numOps.Divide(cPrev, betPrev);
+        T bet = _numOps.Subtract(b, _numOps.Multiply(a, gam));
+        if (_numOps.Equals(bet, _numOps.Zero))
+        {
+            throw new InvalidOperationException("Not a tridiagonal matrix!");
+        }
+        T sol = _numOps.Divide(_numOps.Subtract(rhs, _numOps.Multiply(a, solPrev)), bet);
+        return (gam, bet, sol);
+    }
+
+    private static T TridiagonalBackStep(T sol, T gamNext, T solNext)
+        => _numOps.Subtract(sol, _numOps.Multiply(gamNext, solNext));
 
     /// <summary>
     /// Multiplies a band diagonal matrix by a vector.

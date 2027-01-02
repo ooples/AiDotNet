@@ -254,7 +254,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
 
     private string GetStateKey(Vector<T> state)
     {
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+        return RLTensorOps.StateToKey(state, "F4");
     }
 
     private int ArgMax(Vector<T> values)

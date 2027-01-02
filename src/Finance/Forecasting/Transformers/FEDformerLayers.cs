@@ -308,21 +308,25 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     // torch.nn.Linear and Conv1d's default initialization: uniform in +-1/sqrt(fan_in).
     private static Tensor<T> Uniform(int[] shape, int fanIn)
     {
-        var tensor = new Tensor<T>(shape);
+        int length = 1;
+        foreach (int dim in shape) length *= dim;
         var random = LayerInitializationSeedScope.NextRandom();
         double bound = 1.0 / Math.Sqrt(fanIn);
-        for (int i = 0; i < tensor.Length; i++) tensor[i] = Ops.FromDouble((random.NextDouble() * 2 - 1) * bound);
-        return tensor;
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = (random.NextDouble() * 2 - 1) * bound;
+        return new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(values, Ops.FromDouble)));
     }
 
     // TokenEmbedding's kaiming_normal_(mode='fan_in', nonlinearity='leaky_relu') for a [d_model, features, 3] kernel.
     private static Tensor<T> KaimingConv(int outChannels, int inChannels)
     {
-        var tensor = new Tensor<T>(new[] { outChannels, inChannels, 3 });
+        var shape = new[] { outChannels, inChannels, 3 };
+        int length = outChannels * inChannels * 3;
         var random = LayerInitializationSeedScope.NextRandom();
         double std = Math.Sqrt(2.0 / (1.0 + 0.01 * 0.01)) / Math.Sqrt(inChannels * 3);
-        for (int i = 0; i < tensor.Length; i++) tensor[i] = Ops.FromDouble(random.NextGaussian() * std);
-        return tensor;
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = random.NextGaussian() * std;
+        return new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(values, Ops.FromDouble)));
     }
 
     // Dropout in training mode only, as nn.Dropout: a fresh inverted-dropout mask per call, multiplied in so the tape
@@ -448,10 +452,14 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
             // scale * torch.rand(8, in / 8, out / 8, modes, dtype=cfloat), scale = 1 / (in * out): both parts uniform.
             double scale = 1.0 / ((double)modelDimension * modelDimension);
             var random = LayerInitializationSeedScope.NextRandom();
-            Real = new Tensor<T>(new[] { heads, e, e, modes.Length });
-            Imaginary = new Tensor<T>(new[] { heads, e, e, modes.Length });
-            for (int i = 0; i < Real.Length; i++) Real[i] = Ops.FromDouble(scale * random.NextDouble());
-            for (int i = 0; i < Imaginary.Length; i++) Imaginary[i] = Ops.FromDouble(scale * random.NextDouble());
+            var shape = new[] { heads, e, e, modes.Length };
+            int length = heads * e * e * modes.Length;
+            var realValues = new double[length];
+            var imagValues = new double[length];
+            for (int i = 0; i < length; i++) realValues[i] = scale * random.NextDouble();
+            for (int i = 0; i < length; i++) imagValues[i] = scale * random.NextDouble();
+            Real = new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(realValues, Ops.FromDouble)));
+            Imaginary = new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(imagValues, Ops.FromDouble)));
         }
 
         internal int[] Modes { get; }

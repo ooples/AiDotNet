@@ -987,28 +987,34 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
         // Get score from network
         var score = Forward(combinedInput);
 
-        var currentVec = current.ToVector();
-        var scoreVec = score.ToVector();
-        var resultVec = new T[currentVec.Length];
-
+        int len = current.Length;
         double noiseScale = Math.Sqrt(2 * stepSize);
-
-        for (int i = 0; i < currentVec.Length; i++)
+        var noiseArr = new double[len];
+        for (int i = 0; i < len; i++)
         {
-            double x = NumOps.ToDouble(currentVec[i]);
-            double s = NumOps.ToDouble(scoreVec[i % scoreVec.Length]);
-
-            // Sample random noise
             double u1 = _random.NextDouble();
             double u2 = _random.NextDouble();
-            double z = Math.Sqrt(-2.0 * Math.Log(Math.Max(u1, 1e-10))) * Math.Cos(2.0 * Math.PI * u2);
+            noiseArr[i] = Math.Sqrt(-2.0 * Math.Log(Math.Max(u1, 1e-10))) * Math.Cos(2.0 * Math.PI * u2);
+        }
+        var noiseTensor = new Tensor<T>(current._shape, new Vector<T>(Array.ConvertAll(noiseArr, NumOps.FromDouble)));
 
-            // Langevin update: x + stepSize * score + noiseScale * z
-            double newX = x + stepSize * s + noiseScale * z;
-            resultVec[i] = NumOps.FromDouble(newX);
+        Tensor<T> scoreAligned;
+        if (score.Length == len)
+        {
+            scoreAligned = Engine.Reshape(score, current._shape);
+        }
+        else
+        {
+            var scoreArr = score.ToArray();
+            var aligned = new T[len];
+            for (int i = 0; i < len; i++)
+                aligned[i] = scoreArr[i % scoreArr.Length];
+            scoreAligned = new Tensor<T>(current._shape, new Vector<T>(aligned));
         }
 
-        return new Tensor<T>(current._shape, new Vector<T>(resultVec));
+        var stepTerm = Engine.TensorMultiplyScalar(scoreAligned, NumOps.FromDouble(stepSize));
+        var noiseTerm = Engine.TensorMultiplyScalar(noiseTensor, NumOps.FromDouble(noiseScale));
+        return Engine.TensorAdd(Engine.TensorAdd(current, stepTerm), noiseTerm);
     }
 
     /// <summary>
@@ -1088,24 +1094,17 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     private Tensor<T> CreateSigmaEmbedding(double sigma)
     {
         int embedDim = _hiddenDimension / 4;
-        var embedding = new T[embedDim];
+        var embedding = new double[embedDim];
 
         double logSigma = Math.Log(sigma + 1e-10);
 
         for (int i = 0; i < embedDim; i++)
         {
             double freq = Math.Exp(-i * Math.Log(10000.0) / embedDim);
-            if (i % 2 == 0)
-            {
-                embedding[i] = NumOps.FromDouble(Math.Sin(logSigma * freq));
-            }
-            else
-            {
-                embedding[i] = NumOps.FromDouble(Math.Cos(logSigma * freq));
-            }
+            embedding[i] = (i % 2 == 0) ? Math.Sin(logSigma * freq) : Math.Cos(logSigma * freq);
         }
 
-        return new Tensor<T>(new[] { embedDim }, new Vector<T>(embedding));
+        return new Tensor<T>(new[] { embedDim }, new Vector<T>(Array.ConvertAll(embedding, NumOps.FromDouble)));
     }
 
     /// <summary>
@@ -1124,28 +1123,14 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     /// </remarks>
     private Tensor<T> CombineInputs(Tensor<T> context, Tensor<T> sample, Tensor<T> sigmaEmbed)
     {
-        var contextVec = context.ToVector();
-        var sampleVec = sample.ToVector();
-        var embedVec = sigmaEmbed.ToVector();
-
-        int totalLen = contextVec.Length + sampleVec.Length + embedVec.Length;
-        var combined = new T[totalLen];
-
-        int offset = 0;
-        for (int i = 0; i < contextVec.Length; i++)
-        {
-            combined[offset++] = contextVec[i];
-        }
-        for (int i = 0; i < sampleVec.Length; i++)
-        {
-            combined[offset++] = sampleVec[i];
-        }
-        for (int i = 0; i < embedVec.Length; i++)
-        {
-            combined[offset++] = embedVec[i];
-        }
-
-        return new Tensor<T>(new[] { totalLen }, new Vector<T>(combined));
+        return Engine.TensorConcatenate(
+            new[]
+            {
+                Engine.Reshape(context, new[] { context.Length }),
+                Engine.Reshape(sample, new[] { sample.Length }),
+                Engine.Reshape(sigmaEmbed, new[] { sigmaEmbed.Length })
+            },
+            0);
     }
 
     /// <summary>
@@ -1209,21 +1194,25 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
         if (samples.Count == 0)
             return new Tensor<T>(new[] { 0 });
 
-        int len = samples[0].ToVector().Length;
-        var result = new T[len * quantiles.Length];
+        var sampleArrays = samples.Select(s => Array.ConvertAll(s.ToArray(), NumOps.ToDouble)).ToArray();
+        int len = sampleArrays[0].Length;
+        var outVals = new double[len * quantiles.Length];
+        var col = new double[sampleArrays.Length];
 
         for (int pos = 0; pos < len; pos++)
         {
-            var values = samples.Select(s => NumOps.ToDouble(s.ToVector()[pos])).OrderBy(v => v).ToList();
+            for (int s = 0; s < sampleArrays.Length; s++)
+                col[s] = sampleArrays[s][pos];
+            Array.Sort(col);
 
             for (int q = 0; q < quantiles.Length; q++)
             {
-                int idx = (int)(quantiles[q] * (values.Count - 1));
-                result[q * len + pos] = NumOps.FromDouble(values[idx]);
+                int idx = (int)(quantiles[q] * (col.Length - 1));
+                outVals[q * len + pos] = col[idx];
             }
         }
 
-        return new Tensor<T>(new[] { quantiles.Length, len }, new Vector<T>(result));
+        return new Tensor<T>(new[] { quantiles.Length, len }, new Vector<T>(Array.ConvertAll(outVals, NumOps.FromDouble)));
     }
 
     /// <summary>
@@ -1245,24 +1234,12 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
         double[] quantiles = { alpha / 2, 0.5, 1 - alpha / 2 };
 
         var quantileResult = ComputeQuantiles(samples, quantiles);
-        var resultVec = quantileResult.ToVector();
-
-        int len = samples[0].ToVector().Length;
-        var lowerVec = new T[len];
-        var medianVec = new T[len];
-        var upperVec = new T[len];
-
-        for (int i = 0; i < len; i++)
-        {
-            lowerVec[i] = resultVec[i];
-            medianVec[i] = resultVec[len + i];
-            upperVec[i] = resultVec[2 * len + i];
-        }
-
+        int len = samples[0].Length;
         var shape = new[] { len };
-        return (new Tensor<T>(shape, new Vector<T>(medianVec)),
-                new Tensor<T>(shape, new Vector<T>(lowerVec)),
-                new Tensor<T>(shape, new Vector<T>(upperVec)));
+        var lower = Engine.Reshape(Engine.TensorNarrow(quantileResult, 0, 0, 1).Contiguous(), shape);
+        var median = Engine.Reshape(Engine.TensorNarrow(quantileResult, 0, 1, 1).Contiguous(), shape);
+        var upper = Engine.Reshape(Engine.TensorNarrow(quantileResult, 0, 2, 1).Contiguous(), shape);
+        return (median, lower, upper);
     }
 
     #endregion

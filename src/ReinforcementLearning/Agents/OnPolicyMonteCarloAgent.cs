@@ -146,25 +146,27 @@ public partial class OnPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBase
 
     private void UpdateFromEpisode()
     {
-        T G = NumOps.Zero;
         // First-visit MC (Sutton & Barto 2018, Figures 5.1 / 5.4 / 5.6): a pair's return is the
         // one that follows its EARLIEST occurrence in the episode. A backward scan with a "seen"
         // set would keep the LATEST occurrence instead, so record each pair's first index up front.
         var firstVisit = new Dictionary<string, int>();
+        var rewards = new T[_episode.Count];
         for (int step = 0; step < _episode.Count; step++)
         {
+            rewards[step] = _episode[step].reward;
             string pairKey = $"{GetStateKey(_episode[step].state)}_{_episode[step].action}";
             if (!firstVisit.ContainsKey(pairKey))
             {
                 firstVisit[pairKey] = step;
             }
         }
+        var returns = RLTensorOps.DiscountedReturns(rewards, DiscountFactor);
 
         // Process episode backward (first-visit MC)
         for (int t = _episode.Count - 1; t >= 0; t--)
         {
-            var (state, action, reward) = _episode[t];
-            G = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, G));
+            var (state, action, _) = _episode[t];
+            T G = returns[t];
 
             string stateKey = GetStateKey(state);
             string stateActionKey = $"{stateKey}_{action}";
@@ -210,7 +212,7 @@ public partial class OnPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBase
 
     private string GetStateKey(Vector<T> state)
     {
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+        return RLTensorOps.StateToKey(state, "F4");
     }
 
     private T ComputeAverage(List<T> values)
