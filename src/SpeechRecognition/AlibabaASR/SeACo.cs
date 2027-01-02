@@ -230,9 +230,12 @@ public partial class SeACo<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
         var detected = AudioEngineOps.RowFirstArgMax(Engine, biased);
         var asrBest = AudioEngineOps.RowFirstArgMax(Engine, asr);
         var biasedVocab = Engine.TensorSlice(biased, new[] { 0, 0 }, new[] { count, vocabulary });
+        var asrVocab = asr.Shape[1] == vocabulary
+            ? asr
+            : Engine.TensorSlice(asr, new[] { 0, 0 }, new[] { count, vocabulary });
         var merged = Engine.TensorAdd(
             Engine.TensorMultiplyScalar(biasedVocab, NumOps.FromDouble(lambda)),
-            Engine.TensorMultiplyScalar(asr, NumOps.FromDouble(1.0 - lambda)));
+            Engine.TensorMultiplyScalar(asrVocab, NumOps.FromDouble(1.0 - lambda)));
         var mergedBest = AudioEngineOps.RowFirstArgMax(Engine, merged);
         var tokens = new int[count];
         for (int n = 0; n < count; n++)
@@ -433,6 +436,7 @@ public partial class SeACo<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
         var targetShape = labels.Shape.ToArray();
         if (targetShape.Length == 0) targetShape = new[] { biasClasses };
         else targetShape[^1] = biasClasses;
+        if (rows == 0 || sourceCols == 0) return new Tensor<T>(targetShape);
         var matrix = Engine.Reshape(labels, new[] { rows, sourceCols });
         var bestCols = AudioEngineOps.RowFirstArgMax(Engine, matrix);
         var targetData = new T[rows * biasClasses];

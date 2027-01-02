@@ -145,8 +145,9 @@ internal sealed class BestRqNetwork<T>
             normalized = FeatureTensor(new Tensor<double>(waveArr, new[] { waveArr.Length }).Cast<T>());
         }
         int frames = normalized.Shape[0], bins = normalized.Shape[1];
-        var flat = normalized.Cast<double>().ToArray();
         var features = new double[frames, bins];
+        if (frames == 0 || bins == 0) return features;
+        var flat = normalized.Cast<double>().ToArray();
         Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }
@@ -226,6 +227,8 @@ internal sealed class BestRqNetwork<T>
     public Tensor<T> Encode(double[,] features, bool training)
     {
         int frames = features.GetLength(0), bins = features.GetLength(1);
+        if (frames == 0 || bins == 0)
+            return Encode(new Tensor<T>(new[] { frames, bins }), training);
         var flat = new double[frames * bins];
         Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
         return Encode(new Tensor<double>(flat, new[] { frames, bins }).Cast<T>(), training);
