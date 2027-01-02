@@ -259,14 +259,13 @@ public partial class ReLoRAAdapter<T> : LoRAAdapterBase<T>
 
 
         // Reinitialize A with random values (same as initial LoRA initialization)
-        T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(_loraLayer.Rank)));
-        for (int i = 0; i < matrixA.Rows; i++)
+        double stddev = Math.Sqrt(1.0 / _loraLayer.Rank);
+        var rawA = new double[matrixA.Rows * matrixA.Columns];
+        for (int i = 0; i < rawA.Length; i++)
         {
-            for (int j = 0; j < matrixA.Columns; j++)
-            {
-                matrixA[i, j] = NumOps.Multiply(NumOps.FromDouble(_rng.NextGaussian()), stddev);
-            }
+            rawA[i] = _rng.NextGaussian() * stddev;
         }
+        matrixA = new Tensor<double>(rawA, [matrixA.Rows, matrixA.Columns]).Cast<T>().ToMatrix();
 
         // Reset B to zero (a fresh matrix is zero-filled)
         Matrix<T> matrixB = new Matrix<T>(currentB.Rows, currentB.Columns);

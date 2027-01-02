@@ -280,29 +280,23 @@ public partial class DVoRAAdapter<T> : LoRAAdapterBase<T>
             }
 
             Random rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
-            var ops = MathHelper.GetNumericOperations<T>();
+            double stddev = Math.Sqrt(1.0 / rank);
 
             // Initialize matrix A (inputSize × rank) with Gaussian random values
-            _sharedMatrixA = new Matrix<T>(inputSize, rank);
-            T stddevA = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < inputSize; i++)
+            var rawA = new double[inputSize * rank];
+            for (int i = 0; i < rawA.Length; i++)
             {
-                for (int j = 0; j < rank; j++)
-                {
-                    _sharedMatrixA[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevA);
-                }
+                rawA[i] = rng.NextGaussian() * stddev;
             }
+            _sharedMatrixA = new Tensor<double>(rawA, [inputSize, rank]).Cast<T>().ToMatrix();
 
             // Initialize matrix B (rank × outputSize) with Gaussian random values
-            _sharedMatrixB = new Matrix<T>(rank, outputSize);
-            T stddevB = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < rank; i++)
+            var rawB = new double[rank * outputSize];
+            for (int i = 0; i < rawB.Length; i++)
             {
-                for (int j = 0; j < outputSize; j++)
-                {
-                    _sharedMatrixB[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevB);
-                }
+                rawB[i] = rng.NextGaussian() * stddev;
             }
+            _sharedMatrixB = new Tensor<double>(rawB, [rank, outputSize]).Cast<T>().ToMatrix();
         }
     }
 

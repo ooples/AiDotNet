@@ -514,19 +514,30 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
         Matrix<T> matrixA = _loraLayer.GetMatrixA();
         Matrix<T> matrixB = _loraLayer.GetMatrixB();
         T lowImportance = NumOps.FromDouble(0.01);
+        double[] colBuf = new double[matrixA.Rows];
+        double[] rowBuf = new double[matrixB.Columns];
+        bool[] reactivated = new bool[_maxRank];
 
         foreach (int r in inactiveIndices)
         {
             // Reinitialize column r of matrix A [inputSize, rank] with small random values.
-            for (int i = 0; i < matrixA.Rows; i++)
-                matrixA[i, r] = NumOps.FromDouble((_rng.NextDouble() - 0.5) * 0.02);
-            // Reinitialize row r of matrix B [rank, outputSize] with small random values.
-            for (int j = 0; j < matrixB.Columns; j++)
-                matrixB[r, j] = NumOps.FromDouble((_rng.NextDouble() - 0.5) * 0.02);
+            for (int i = 0; i < colBuf.Length; i++)
+                colBuf[i] = (_rng.NextDouble() - 0.5) * 0.02;
+            matrixA.SetColumn(r, new Tensor<double>(colBuf, [colBuf.Length]).Cast<T>().ToVector());
 
-            _importanceScores[r] = lowImportance;
+            // Reinitialize row r of matrix B [rank, outputSize] with small random values.
+            for (int j = 0; j < rowBuf.Length; j++)
+                rowBuf[j] = (_rng.NextDouble() - 0.5) * 0.02;
+            matrixB.SetRow(r, new Tensor<double>(rowBuf, [rowBuf.Length]).Cast<T>().ToVector());
+
+            reactivated[r] = true;
             _activeIndices.Add(r);
         }
+
+        _importanceScores = Engine.TensorWhere(
+            new Tensor<bool>(reactivated, [_maxRank]),
+            Tensor<T>.CreateDefault([_maxRank], lowImportance),
+            Tensor<T>.FromVector(_importanceScores)).ToVector();
 
         SyncMatricesToParameters(matrixA, matrixB);
 

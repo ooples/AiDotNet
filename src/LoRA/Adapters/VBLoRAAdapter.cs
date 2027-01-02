@@ -329,39 +329,29 @@ public partial class VBLoRAAdapter<T> : LoRAAdapterBase<T>
             // Initialize Bank A if not exists
             if (!_globalBankA.ContainsKey(_bankKey))
             {
-                Matrix<T> bankA = new Matrix<T>(inputSize, _bankSizeA);
-                T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(_bankSizeA)));
-
+                double stddev = Math.Sqrt(1.0 / _bankSizeA);
+                var rawA = new double[inputSize * _bankSizeA];
                 // Initialize with Gaussian random values (similar to standard LoRA A matrix)
-                for (int i = 0; i < inputSize; i++)
+                for (int i = 0; i < rawA.Length; i++)
                 {
-                    for (int j = 0; j < _bankSizeA; j++)
-                    {
-                        bankA[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-                    }
+                    rawA[i] = Random.NextGaussian() * stddev;
                 }
 
-                _globalBankA[_bankKey] = bankA;
+                _globalBankA[_bankKey] = new Tensor<double>(rawA, [inputSize, _bankSizeA]).Cast<T>().ToMatrix();
             }
 
             // Initialize Bank B if not exists
             if (!_globalBankB.ContainsKey(_bankKey))
             {
-                Matrix<T> bankB = new Matrix<T>(_bankSizeB, outputSize);
-                T stddev = NumOps.Multiply(
-                    NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(_bankSizeB))),
-                    NumOps.FromDouble(0.01));
-
+                double stddev = Math.Sqrt(1.0 / _bankSizeB) * 0.01;
+                var rawB = new double[_bankSizeB * outputSize];
                 // Initialize with small Gaussian random values so both A and B receive gradient signal immediately.
-                for (int i = 0; i < _bankSizeB; i++)
+                for (int i = 0; i < rawB.Length; i++)
                 {
-                    for (int j = 0; j < outputSize; j++)
-                    {
-                        bankB[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-                    }
+                    rawB[i] = Random.NextGaussian() * stddev;
                 }
 
-                _globalBankB[_bankKey] = bankB;
+                _globalBankB[_bankKey] = new Tensor<double>(rawB, [_bankSizeB, outputSize]).Cast<T>().ToMatrix();
             }
         }
     }
