@@ -1489,8 +1489,15 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (parameters.Length == 0)
             return;
 
+        double[] gradSlice = gradients;
+        if (gradients.Length > parameters.Length)
+        {
+            gradSlice = new double[parameters.Length];
+            Array.Copy(gradients, 0, gradSlice, 0, parameters.Length);
+        }
+
         var current = new Tensor<double>(parameters, new[] { parameters.Length }).Cast<T>().ToVector();
-        var gradient = new Tensor<double>(gradients, new[] { gradients.Length }).Cast<T>().ToVector();
+        var gradient = new Tensor<double>(gradSlice, new[] { parameters.Length }).Cast<T>().ToVector();
 
         var updated = ApplyInnerGradients(current, gradient, innerLearningRate, firstStep);
         Tensor<T>.FromVector(updated).Cast<double>().AsSpan().CopyTo(parameters);

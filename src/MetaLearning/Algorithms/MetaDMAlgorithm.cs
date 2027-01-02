@@ -7,6 +7,7 @@ using AiDotNet.MetaLearning.Data;
 using AiDotNet.MetaLearning.Options;
 using AiDotNet.Models;
 using AiDotNet.Models.Results;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Data.Structures;
 
@@ -288,10 +289,20 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
     /// </summary>
     private double[] PredictFeatureNoise(double[] noisedFeatures, Vector<T> prototype, int timestep)
     {
+        if (_prototypeDim <= 0)
+            return Array.Empty<double>();
+
         int inputDim = _prototypeDim * 2 + 1;
         int hidden = Math.Max(32, _prototypeDim * 2);
 
-        var noisedVec = new Tensor<double>(noisedFeatures, new[] { _prototypeDim }).Cast<T>().ToVector();
+        double[] noisedSlice = noisedFeatures;
+        if (noisedFeatures.Length > _prototypeDim || noisedFeatures.Length < _prototypeDim)
+        {
+            noisedSlice = new double[_prototypeDim];
+            Array.Copy(noisedFeatures, 0, noisedSlice, 0, Math.Min(noisedFeatures.Length, _prototypeDim));
+        }
+
+        var noisedVec = new Tensor<double>(noisedSlice, new[] { _prototypeDim }).Cast<T>().ToVector();
         var protoVec = prototype.Length >= _prototypeDim
             ? prototype.GetSubVector(0, _prototypeDim)
             : Vector<T>.Concatenate(prototype, new Vector<T>(_prototypeDim - prototype.Length));
@@ -309,18 +320,21 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
             ? _denoiserParams
             : Vector<T>.Concatenate(_denoiserParams, new Vector<T>(totalNeeded - _denoiserParams.Length));
 
-        var w1 = Tensor<T>.FromVector(denoiser.GetSubVector(0, b1Off), new[] { hidden, inputDim });
-        var h = Engine.ReLU(Engine.Add(
-            Engine.TensorMatMul(w1, Tensor<T>.FromVector(input, new[] { inputDim, 1 })).ToVector(),
-            denoiser.GetSubVector(b1Off, hidden)));
+        using (new NoGradScope<T>())
+        {
+            var w1 = Tensor<T>.FromVector(denoiser.GetSubVector(0, b1Off), new[] { hidden, inputDim });
+            var h = Engine.ReLU(Engine.Add(
+                Engine.TensorMatMul(w1, Tensor<T>.FromVector(input, new[] { inputDim, 1 })).ToVector(),
+                denoiser.GetSubVector(b1Off, hidden)));
 
-        // Output layer
-        var w2 = Tensor<T>.FromVector(denoiser.GetSubVector(w2Off, hidden * _prototypeDim), new[] { _prototypeDim, hidden });
-        var outVec = Engine.Add(
-            Engine.TensorMatMul(w2, Tensor<T>.FromVector(h, new[] { hidden, 1 })).ToVector(),
-            denoiser.GetSubVector(b2Off, _prototypeDim));
+            // Output layer
+            var w2 = Tensor<T>.FromVector(denoiser.GetSubVector(w2Off, hidden * _prototypeDim), new[] { _prototypeDim, hidden });
+            var outVec = Engine.Add(
+                Engine.TensorMatMul(w2, Tensor<T>.FromVector(h, new[] { hidden, 1 })).ToVector(),
+                denoiser.GetSubVector(b2Off, _prototypeDim));
 
-        return Tensor<T>.FromVector(outVec).Cast<double>().ToArray();
+            return Tensor<T>.FromVector(outVec).Cast<double>().ToArray();
+        }
     }
 
     /// <summary>

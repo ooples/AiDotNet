@@ -233,19 +233,18 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
         int dim = Math.Min(mean1.Length, mean2.Length);
         if (dim == 0) return 0;
 
-        var m1 = mean1.Length == dim ? mean1 : mean1.GetSubVector(0, dim);
-        var lv1 = logvar1.Length == dim ? logvar1 : logvar1.GetSubVector(0, dim);
-        var m2 = mean2.Length == dim ? mean2 : mean2.GetSubVector(0, dim);
-        var lv2 = logvar2.Length == dim ? logvar2 : logvar2.GetSubVector(0, dim);
+        var m1 = Tensor<T>.FromVector(mean1.Length == dim ? mean1 : mean1.GetSubVector(0, dim)).Cast<double>().ToVector();
+        var lv1 = Tensor<T>.FromVector(logvar1.Length == dim ? logvar1 : logvar1.GetSubVector(0, dim)).Cast<double>().ToVector();
+        var m2 = Tensor<T>.FromVector(mean2.Length == dim ? mean2 : mean2.GetSubVector(0, dim)).Cast<double>().ToVector();
+        var lv2 = Tensor<T>.FromVector(logvar2.Length == dim ? logvar2 : logvar2.GetSubVector(0, dim)).Cast<double>().ToVector();
 
         var diff = Engine.Subtract(m1, m2);
         var v1 = Engine.Exp(lv1);
         var v2 = Engine.Exp(lv2);
-        var half = NumOps.FromDouble(0.5);
-        var term1 = Engine.Multiply(Engine.Subtract(lv2, lv1), half);
-        var term2 = Engine.Divide(Engine.Add(v1, Engine.Multiply(diff, diff)), Engine.Multiply(v2, NumOps.FromDouble(2.0)));
-        var klVec = Engine.Subtract(Engine.Add(term1, term2), Vector<T>.CreateDefault(dim, half));
-        return Math.Max(NumOps.ToDouble(Engine.Sum(klVec)), 0);
+        var term1 = Engine.Multiply(Engine.Subtract(lv2, lv1), 0.5);
+        var term2 = Engine.Divide(Engine.Add(v1, Engine.Multiply(diff, diff)), Engine.Multiply(v2, 2.0));
+        var klVec = Engine.Subtract(Engine.Add(term1, term2), Vector<double>.CreateDefault(dim, 0.5));
+        return Math.Max(Engine.Sum(klVec), 0);
     }
 
     /// <summary>The Gaussian KL divergence of <see cref="KLDivergenceGaussian"/> (for tests).</summary>
