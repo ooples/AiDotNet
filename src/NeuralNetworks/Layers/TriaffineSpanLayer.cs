@@ -126,26 +126,26 @@ public partial class TriaffineSpanLayer<T> : LayerBase<T>, IShapeContract
         // Equations 5 to 7: s_ijkr = A_r[i, j] . w'_k over the inside tokens i <= k <= j, softmax, weighted values.
         var aAttention = BoundaryContraction(attention, head, tail, s);                                            // [R, S, S, d]
         var scores = Engine.Reshape(Engine.TensorMatMul(Engine.Reshape(aAttention, new[] { r * s * s, d }), Engine.TensorTranspose(inside)), new[] { r, s, s, s });
-        var insideMask = new Tensor<T>(new[] { 1, s, s, s });
-        var blocked = NumOps.FromDouble(-1e9);
+        var insideMaskData = new double[s * s * s];
         for (int i = 0; i < s; i++)
             for (int j = 0; j < s; j++)
                 for (int k = 0; k < s; k++)
-                    if (j < i || k < i || k > j) insideMask[0, i, j, k] = (j < i && k == i) ? NumOps.Zero : blocked;
+                    if (j < i || k < i || k > j)
+                        insideMaskData[(i * s + j) * s + k] = (j < i && k == i) ? 0.0 : -1e9;
+        var insideMask = new Tensor<double>(insideMaskData, new[] { 1, s, s, s }).Cast<T>();
         var alpha = Engine.Softmax(Engine.TensorAdd(scores, Engine.TensorBroadcastTo(insideMask, new[] { r, s, s, s })), axis: 3);
         var spans = Engine.Reshape(Engine.TensorMatMul(Engine.Reshape(alpha, new[] { r * s * s, s }), values), new[] { r, s, s, d });   // h_ijr
         // Auxiliary scores p_ijr = TriAff(h_i, h_j, h_ijr, V_r), w being the 0-layer identity.
         var aScoring = BoundaryContraction(scoring, head, tail, s);                                                // [R, S, S, d]
         var auxiliary = Engine.ReduceSum(Engine.TensorMultiply(aScoring, spans), new[] { 3 }, keepDims: false);    // [R, S, S]
         // Select the top-m valid spans by their best non-None auxiliary score (section 3.6).
+        var bestSpanScores = r > 1
+            ? Engine.ReduceMax(Engine.TensorSlice(auxiliary, new[] { 1, 0, 0 }, new[] { r - 1, s, s }), new[] { 0 }, keepDims: false, out _).Cast<double>().AsSpan()
+            : ReadOnlySpan<double>.Empty;
         var candidates = new List<(double Score, int I, int J)>();
         for (int i = 0; i < s; i++)
             for (int j = i; j < s; j++)
-            {
-                double best = double.NegativeInfinity;
-                for (int label = 1; label < r; label++) best = Math.Max(best, NumOps.ToDouble(auxiliary[label, i, j]));
-                candidates.Add((r > 1 ? best : 0.0, i, j));
-            }
+                candidates.Add((r > 1 ? bestSpanScores[i * s + j] : 0.0, i, j));
         var top = candidates.OrderByDescending(c => c.Score).Take(Math.Min(_topM, candidates.Count)).ToList();
         int m = top.Count;
         // Equations 8 to 13 over the retained spans: q_lgr = TriAff(h_i, h_j, h_g, W_r), beta = softmax over g, and the
@@ -163,26 +163,26 @@ public partial class TriaffineSpanLayer<T> : LayerBase<T>, IShapeContract
         var t = Engine.BatchMatMul(Engine.TensorPermute(retainedScoring, byLabel), Engine.TensorPermute(Engine.TensorPermute(retainedSpans, byLabel), new[] { 0, 2, 1 }));   // [R, m, m]
         var final = Engine.ReduceSum(Engine.TensorMultiply(beta, t), new[] { 2 }, keepDims: false);                // [R, m]
         // The grid: retained spans take p^c; the rest take p (training) or None (inference); end-before-start spans None.
-        var noneScores = new Tensor<T>(new[] { s * s, r });
-        for (int c = 0; c < s * s; c++)
-            for (int label = 1; label < r; label++) noneScores[c, label] = NumOps.FromDouble(-1e4);
+        var noneRow = new double[r];
+        for (int label = 1; label < r; label++) noneRow[label] = -1e4;
+        var noneScores = Engine.TensorBroadcastTo(new Tensor<double>(noneRow, new[] { 1, r }).Cast<T>(), new[] { s * s, r });
         var auxiliaryGrid = Engine.Reshape(Engine.TensorPermute(auxiliary, new[] { 1, 2, 0 }), new[] { s * s, r });
-        var keep = new Tensor<T>(new[] { s * s, r });
-        var fromFinal = new Tensor<T>(new[] { s * s, r });
+        var keepMask = new double[s * s];
+        var fromFinalMask = new double[s * s];
         var retainedRow = new int[s * s];
-        for (int c = 0; c < s * s; c++) retainedRow[c] = m;
+        ArrayPolyfill.Fill(retainedRow, m);
         for (int l = 0; l < m; l++) retainedRow[top[l].I * s + top[l].J] = l;
         for (int i = 0; i < s; i++)
             for (int j = 0; j < s; j++)
             {
                 int c = i * s + j;
-                bool retained = retainedRow[c] < m, useAuxiliary = !retained && j >= i && IsTrainingMode;
-                for (int label = 0; label < r; label++)
-                {
-                    keep[c, label] = useAuxiliary ? NumOps.One : NumOps.Zero;
-                    fromFinal[c, label] = retained ? NumOps.One : NumOps.Zero;
-                }
+                bool retained = retainedRow[c] < m;
+                bool useAuxiliary = (retained == false) && j >= i && IsTrainingMode;
+                keepMask[c] = useAuxiliary ? 1.0 : 0.0;
+                fromFinalMask[c] = retained ? 1.0 : 0.0;
             }
+        var keep = Engine.TensorBroadcastTo(new Tensor<double>(keepMask, new[] { s * s, 1 }).Cast<T>(), new[] { s * s, r });
+        var fromFinal = Engine.TensorBroadcastTo(new Tensor<double>(fromFinalMask, new[] { s * s, 1 }).Cast<T>(), new[] { s * s, r });
         var finalTable = Engine.TensorConcatenate(new[] { Engine.TensorTranspose(final), new Tensor<T>(new[] { 1, r }) }, 0);   // [m + 1, R]
         var finalGrid = Engine.TensorIndexSelect(finalTable, new Tensor<int>(new[] { s * s }, new Vector<int>(retainedRow)), 0);
         var rest = Engine.TensorSubtract(Engine.TensorSubtract(new Tensor<T>(new[] { s * s, r }, new Vector<T>(Enumerable.Repeat(NumOps.One, s * s * r).ToArray())), keep), fromFinal);
