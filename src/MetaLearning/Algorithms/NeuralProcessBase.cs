@@ -505,7 +505,7 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     }
 
     private Vector<T> _parameters;
-    private readonly Vector<T>? _contextRepresentation;
+    [ExternalState] private Vector<T>? _contextRepresentation;
 
     /// <inheritdoc />
     public Vector<T>? AdaptedSupportFeatures => _contextRepresentation ?? Context()?.Z.ToVector();
@@ -560,6 +560,15 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
             _decoder = v;
             _context = null;
         });
+        state.Declare("NpContextRepresentation", () => _contextRepresentation, v => _contextRepresentation = v);
+        // Two heads can have weights of the same length and still read them differently, so the layout is compared as well.
+        // Files written before it was recorded keep opening: their weight lengths are checked as before.
+        state.Declare("NpHeadLayout", HeadLayout, _ => { }, saved =>
+        {
+            if (saved is not null && HeadLayout() is { } own && !saved.SequenceEqual(own))
+                throw new System.IO.InvalidDataException(
+                    "The saved neural process has another head than this model. Adapt a model with the same settings and load it into that.");
+        });
         state.Declare("NpSeed", () => new[] { _seed }, v => { if (v is { Length: > 0 }) _seed = v[0]; });
         if (typeof(TInput) == typeof(Matrix<T>))
             state.Declare("NpSupportInputMatrix", () => _supportInput as Matrix<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
@@ -567,12 +576,28 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
             state.Declare("NpSupportInputTensor", () => _supportInput as Tensor<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
         else if (typeof(TInput) == typeof(Vector<T>))
             state.Declare("NpSupportInputVector", () => _supportInput as Vector<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        else if (typeof(TInput) == typeof(T[]))
+            state.Declare("NpSupportInputArray", () => _supportInput is T[] a ? new Vector<T>(a) : null, v => { _supportInput = (TInput?)(object?)v?.ToArray(); _context = null; });
         if (typeof(TOutput) == typeof(Matrix<T>))
             state.Declare("NpSupportOutputMatrix", () => _supportOutput as Matrix<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
         else if (typeof(TOutput) == typeof(Tensor<T>))
             state.Declare("NpSupportOutputTensor", () => _supportOutput as Tensor<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
         else if (typeof(TOutput) == typeof(Vector<T>))
             state.Declare("NpSupportOutputVector", () => _supportOutput as Vector<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+        else if (typeof(TOutput) == typeof(T[]))
+            state.Declare("NpSupportOutputArray", () => _supportOutput is T[] a ? new Vector<T>(a) : null, v => { _supportOutput = (TOutput?)(object?)v?.ToArray(); _context = null; });
+    }
+
+    private int[]? HeadLayout()
+    {
+        if (_head is null) return null;
+        var spec = _head.Spec;
+        return new[]
+        {
+            _head.InputWidth, _head.OutputWidth, _head.Classes, spec.Representation, spec.Latent,
+            spec.AttentionHeads, spec.RelativeBands, spec.RelativeHeads,
+            spec.PredictiveSamples
+        };
     }
 
     /// <summary>The context set embedded with the current parameters; rebuilt after the parameters change.</summary>

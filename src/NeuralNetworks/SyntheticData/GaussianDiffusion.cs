@@ -239,6 +239,10 @@ public class GaussianDiffusion<T>
         return engine.TensorAdd(meanPred, engine.TensorMultiplyScalar(new Tensor<T>(z, new[] { len }), sigma)).ToVector();
     }
 
+    /// <summary>The factors of the clean data and of the noise in x_t: sqrt(alpha_bar_t) and sqrt(1 - alpha_bar_t).</summary>
+    internal (double Data, double Noise) Levels(int t)
+        => (NumOps.ToDouble(_sqrtAlphasCumprod[t]), NumOps.ToDouble(_sqrtOneMinusAlphasCumprod[t]));
+
     /// <summary>
     /// Samples a random timestep uniformly from [0, numTimesteps).
     /// </summary>

@@ -286,6 +286,59 @@ public class HybridSequenceModelCorrectnessIssue3003Tests
         }
     }
 
+    private static RecurrentGemmaLanguageModel<double> RecurrentGemma(int attentionInterval)
+    {
+        var o = Configure(new RecurrentGemmaOptions());
+        o.AttentionInterval = attentionInterval;
+        return new RecurrentGemmaLanguageModel<double>(Arch(), o);
+    }
+
+    /// <summary>
+    /// De et al. 2024 (Griffin), Sec. 3: two recurrent blocks, then one block of local multi-query attention. Botev et al.
+    /// 2024 keep that stack for RecurrentGemma, which had recurrent blocks only.
+    /// </summary>
+    [Fact]
+    public void RecurrentGemma_HasLocalAttentionInEveryThirdBlock()
+    {
+        Assert.Equal(3, new RecurrentGemmaOptions().AttentionInterval);
+        var layers = RecurrentGemma(new RecurrentGemmaOptions().AttentionInterval).Layers;
+        // Embedding, R, R, attention, R, final norm, head.
+        Assert.Equal(new[] { 3 }, Enumerable.Range(0, layers.Count)
+            .Where(i => layers[i] is not AiDotNet.NeuralNetworks.Layers.SSM.RealGatedLinearRecurrenceLayer<double>)
+            .Where(i => i > 0 && i < layers.Count - 2));
+
+        var x = Tokens(7, 3);
+        Assert.True(MaxAbsDiff(Logits(RecurrentGemma(3), x), Logits(RecurrentGemma(0), x)) > 1e-6,
+            "the attention block must change the answers");
+    }
+
+    [Fact]
+    public void RecurrentGemma_IsCausal()
+    {
+        var a = Tokens(7, 3);
+        var b = Tokens(7, 3);
+        b[Seq - 1] = (b[Seq - 1] + 5) % Vocab;
+        var model = RecurrentGemma(3);
+        var la = Logits(model, a);
+        var lb = Logits(model, b);
+        int perPosition = la.Length / Seq;
+        for (int i = 0; i < (Seq - 1) * perPosition; i++)
+            Assert.True(Math.Abs(la[i] - lb[i]) < 1e-10, $"earlier logit {i} saw a future token");
+        Assert.True(MaxAbsDiff(la, lb) > 1e-8, "the last position ignores its own token");
+    }
+
+    /// <summary>A file from before the attention blocks holds recurrent blocks only, and still answers the same.</summary>
+    [Fact]
+    public void RecurrentGemma_OpensAFileWithRecurrentBlocksOnly()
+    {
+        var x = Tokens(5, 11);
+        var saved = RecurrentGemma(0);
+        var opened = RecurrentGemma(3);
+        opened.Deserialize(saved.Serialize());
+        Assert.Equal(saved.Layers.Count, opened.Layers.Count);
+        Assert.True(MaxAbsDiff(Logits(saved, x), Logits(opened, x)) < 1e-12);
+    }
+
     [Fact]
     public void SambaAndZamba_SerializeRoundTrip_PreservesWindowAndTying()
     {

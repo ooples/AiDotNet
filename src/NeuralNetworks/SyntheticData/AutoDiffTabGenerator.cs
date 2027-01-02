@@ -119,6 +119,10 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     private FullyConnectedLayer<T>? _denoiserOutput;
     private FullyConnectedLayer<T>? _timestepProjection;
 
+    // The summed loss of each batch of the last epoch of the last trial, as the search adds them up.
+    [Scratch]
+    private readonly List<double> _trialBatchLosses = new();
+
     // Diffusion parameters (set after search)
     private int _numTimesteps;
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
@@ -372,7 +376,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     /// <param name="outputDim">Actual output dimension (data width).</param>
     private void RebuildDenoiserLayers(int[] dims, int inputDim, int outputDim)
     {
-        // Invalidate any cached fused training plan bound to the previous layer instances/shapes.
+        // The plan and its optimizer state belong to the layers that are replaced here: every trial starts on its own.
         _fusedMultiSlotStep?.Dispose();
         _fusedMultiSlotStep = null;
 
@@ -494,7 +498,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         var transformedData = _transformer.Transform(data);
 
         // Phase 1: Search over configurations
-        var bestConfig = SearchConfigurations(transformedData);
+        var bestConfig = SearchConfigurations(transformedData, epochCount, CancellationToken.None);
 
         // Phase 2: Apply best configuration and train
         _numTimesteps = bestConfig.Timesteps;
@@ -512,11 +516,12 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
-                if (!BeginFitEpoch(epoch, epochCount)) break;
+                if (!BeginFitEpoch(SearchEpochs() + epoch, SearchEpochs() + epochCount)) break;
+                var mixed = MixRows(transformedData, _random);
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
-                    TrainBatch(transformedData, b, end, lr);
+                    RecordBatchLoss(TrainBatch(mixed, b, end, lr), end - b);
                 }
                 EndFitEpoch();
             }
@@ -544,7 +549,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             _dataWidth = _transformer.TransformedWidth;
             var transformedData = _transformer.Transform(data);
 
-            var bestConfig = SearchConfigurations(transformedData);
+            var bestConfig = SearchConfigurations(transformedData, epochCount, ct);
 
             _numTimesteps = bestConfig.Timesteps;
             ComputeNoiseSchedule(bestConfig.Schedule, bestConfig.Timesteps);
@@ -561,12 +566,13 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
-                    if (!BeginFitEpoch(epoch, epochCount)) break;
+                    if (!BeginFitEpoch(SearchEpochs() + epoch, SearchEpochs() + epochCount)) break;
                     ct.ThrowIfCancellationRequested();
+                    var mixed = MixRows(transformedData, _random);
                     for (int b = 0; b < data.Rows; b += batchSize)
                     {
                         int end = Math.Min(b + batchSize, data.Rows);
-                        TrainBatch(transformedData, b, end, lr);
+                        RecordBatchLoss(TrainBatch(mixed, b, end, lr), end - b);
                     }
                     EndFitEpoch();
                 }
@@ -626,14 +632,23 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
     private record struct DiffusionConfig(int Timesteps, BetaSchedule Schedule, int[] MLPDims, double Loss);
 
-    private DiffusionConfig SearchConfigurations(Matrix<T> data)
+    /// <summary>The epochs of all trials of the search, which come before the epochs of the fit itself.</summary>
+    private int SearchEpochs() => Math.Max(0, _options.SearchTrials) * Math.Max(0, _options.TrialEpochs);
+
+    /// <summary>
+    /// Tries the candidates and returns the one with the lowest loss. Its epochs count and report like those of the fit, so
+    /// a stop or a time limit ends the search too.
+    /// </summary>
+    private DiffusionConfig SearchConfigurations(Matrix<T> data, int fitEpochs, CancellationToken ct)
     {
         var configs = GenerateCandidateConfigs();
-        DiffusionConfig bestConfig = new(500, _options.BetaSchedule, _options.MLPDimensions, double.MaxValue);
+        DiffusionConfig bestConfig = new(
+            Math.Min(500, _options.MaxTimesteps), _options.BetaSchedule, _options.MLPDimensions, double.MaxValue);
 
-        foreach (var config in configs)
+        for (int trial = 0; trial < configs.Count; trial++)
         {
-            double loss = EvaluateConfig(data, config);
+            var config = configs[trial];
+            if (EvaluateConfig(data, config, trial * _options.TrialEpochs, SearchEpochs() + fitEpochs, ct) is not { } loss) break;
             if (loss < bestConfig.Loss)
             {
                 bestConfig = config with { Loss = loss };
@@ -677,11 +692,12 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         return configs;
     }
 
-    private double EvaluateConfig(Matrix<T> data, DiffusionConfig config)
+    /// <returns>The loss, or null when the fit was stopped.</returns>
+    private double? EvaluateConfig(Matrix<T> data, DiffusionConfig config, int firstEpoch, int plannedEpochs, CancellationToken ct)
     {
-        // Quick estimate of a config's quality: build the denoiser for this config
-        // and run a few real per-row epsilon-prediction training steps, returning
-        // the resulting loss. Uses the same TrainBatch path as full training so the
+        // Quick estimate of a config's quality: build the denoiser for this config,
+        // train it for TrialEpochs epochs and return the mean loss over the rows of the
+        // last one. Uses the same TrainBatch path as full training so the
         // denoiser input dims (data width + timestep embedding) always line up.
         ComputeNoiseSchedule(config.Schedule, config.Timesteps);
         _numTimesteps = config.Timesteps;
@@ -690,22 +706,33 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
         T lr = NumOps.FromDouble(_options.LearningRate / Math.Max(1, batchSize));
+        // Without a trial epoch there is no loss to compare by.
+        double summedLoss = double.PositiveInfinity;
 
         SetTrainingMode(true);
         try
         {
             for (int epoch = 0; epoch < _options.TrialEpochs; epoch++)
             {
+                if (!BeginFitEpoch(firstEpoch + epoch, plannedEpochs)) return null;
+                ct.ThrowIfCancellationRequested();
+                var mixed = MixRows(data, _random);
+                summedLoss = 0;
+                _trialBatchLosses.Clear();
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
-                    TrainBatch(data, b, end, lr);
+                    double batchLoss = TrainBatch(mixed, b, end, lr);
+                    _trialBatchLosses.Add(batchLoss);
+                    summedLoss += batchLoss;
                 }
+                // The next trial starts over with other weights and noise, so its loss does not continue this one's.
+                EndFitEpoch(trainsRowMaker: false);
             }
         }
         finally { SetTrainingMode(false); }
 
-        double loss = NumOps.ToDouble(GetLastLoss());
+        double loss = summedLoss / data.Rows;
         return (double.IsNaN(loss) || double.IsInfinity(loss)) ? double.MaxValue : loss;
     }
 
@@ -775,63 +802,75 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
     #region Training
 
-    private void TrainBatch(Matrix<T> data, int startRow, int endRow, T lr)
+    private void RecordBatchLoss(double summedLoss, int rows) => RecordFitLoss(NumOps.FromDouble(summedLoss / rows), rows);
+
+    /// <summary>x_t = sqrt(alpha_bar_t) x_0 + sqrt(1 - alpha_bar_t) noise, computed in double and then rounded once.</summary>
+    private Vector<T> AddNoise(Vector<T> clean, Vector<T> noise, int t)
     {
-        if (_alphasCumprod is null) return;
+        double kept = NumOps.ToDouble((_alphasCumprod ?? throw new InvalidOperationException("Noise schedule not computed."))[t]);
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(VectorToTensor(clean).Cast<double>(), Math.Sqrt(kept)),
+            Engine.TensorMultiplyScalar(VectorToTensor(noise).Cast<double>(), Math.Sqrt(1.0 - kept))).Cast<T>().ToVector();
+    }
 
-        // Cache MultiSlotFusedStep across rows so the compiled plan is built
-        // once and replayed via slot-data refresh for subsequent rows. See
-        // ooples/AiDotNet#1846.
-        AiDotNet.Training.MultiSlotFusedStep<T>? multiSlotStep = null;
-        var denoiserLayers = BuildDenoiserLayerList();
-        // The fused step resolves lazily created weights itself, so it is tried from the first row: an eager first
-        // row would leave its optimizer moments behind when the plan takes over.
-        bool fusedEligible = NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _);
+    /// <summary>
+    /// One optimizer step on the mean loss of the given rows, each with its own timestep and noise. Returns the sum of the
+    /// losses of the rows, on the fused plan as on the eager step.
+    /// </summary>
+    /// <remarks>
+    /// The denoising objective (Ho et al. 2020) is an expectation over rows, steps and noise. A step per row follows its one
+    /// draw, so the learned shares and means then depend on which rows came last.
+    /// </remarks>
+    private double TrainBatch(Matrix<T> data, int startRow, int endRow, T lr)
+    {
+        if (_alphasCumprod is null) throw new InvalidOperationException("Noise schedule not computed.");
+        if (endRow <= startRow) return 0;
 
+        int rows = endRow - startRow;
+        var inputs = new List<Tensor<T>>(rows);
+        var noises = new List<Vector<T>>(rows);
         for (int row = startRow; row < endRow; row++)
         {
             int t = _random.Next(_numTimesteps);
-            var x0 = GetRow(data, row);
             var noise = CreateStandardNormalVector(_dataWidth);
-            double sqrtAbar = Math.Sqrt(NumOps.ToDouble(_alphasCumprod[t]));
-            double sqrtOneMinusAbar = Math.Sqrt(1.0 - NumOps.ToDouble(_alphasCumprod[t]));
-
-            var xt = new Vector<T>(_dataWidth);
-            for (int j = 0; j < _dataWidth; j++)
-                xt[j] = NumOps.FromDouble(sqrtAbar * NumOps.ToDouble(x0[j]) + sqrtOneMinusAbar * NumOps.ToDouble(noise[j]));
-
-            // Preferred fused path: MultiSlotFusedStep with (denoiserInput, targetNoise)
-            // as persistent slots. The denoiser layer set replays per row with fresh slots.
-            if (fusedEligible)
-            {
-                multiSlotStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
-                var denoiserInput = BuildDenoiserInput(xt, t);
-                var targetNoiseT = VectorToTensor(noise);
-                var slots = new[] { denoiserInput, targetNoiseT };
-                Tensor<T> ForwardFromSlots(IReadOnlyList<Tensor<T>> s) => DenoiserForward(s[0]);
-                Tensor<T> ComputeLossFromSlots(Tensor<T> pred, IReadOnlyList<Tensor<T>> s) =>
-                    ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(pred, s[1])));
-                if (multiSlotStep.TryStep(
-                        parameterProvider: () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers).ToArray(),
-                        zeroGradAction: null,
-                        freshSlotData: slots,
-                        forward: ForwardFromSlots,
-                        computeLoss: ComputeLossFromSlots,
-                        optimizer: _optimizer,
-                        out T _))
-                {
-                    continue;
-                }
-            }
-
-            // The fused path declined: the same objective on the shared eager step.
-            var eagerInput = BuildDenoiserInput(xt, t);
-            var eagerTarget = VectorToTensor(noise);
-            LastLoss = Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers),
-                () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DenoiserForward(eagerInput), eagerTarget))),
-                _optimizer);
+            inputs.Add(BuildDenoiserInput(AddNoise(GetRow(data, row), noise, t), t));
+            noises.Add(noise);
         }
+
+        var slots = new[]
+        {
+            SyntheticTensorOps<T>.StackRows(inputs, SyntheticTensorOps<T>.FeatureCount(inputs[0])),
+            SyntheticTensorOps<T>.StackRows(noises, _dataWidth),
+        };
+        var denoiserLayers = BuildDenoiserLayerList();
+        Tensor<T> Denoise(IReadOnlyList<Tensor<T>> s) => DenoiserForward(s[0]);
+        Tensor<T> MeanLoss(Tensor<T> estimate, IReadOnlyList<Tensor<T>> s) => Engine.TensorMultiplyScalar(
+            ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(estimate, s[1]))), NumOps.FromDouble(1.0 / rows));
+
+        // The fused step resolves lazily created weights itself, so it is tried from the first batch: an eager first
+        // step would leave its optimizer moments behind when the plan takes over.
+        if (NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _))
+        {
+            var fusedStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
+            if (fusedStep.TryStep(
+                    parameterProvider: () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers).ToArray(),
+                    zeroGradAction: null,
+                    freshSlotData: slots,
+                    forward: Denoise,
+                    computeLoss: MeanLoss,
+                    optimizer: _optimizer,
+                    out T fusedLoss))
+            {
+                return NumOps.ToDouble(fusedLoss) * rows;
+            }
+        }
+
+        // The fused path declined: the same objective on the shared eager step.
+        LastLoss = Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+            () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers),
+            () => MeanLoss(Denoise(slots), slots),
+            _optimizer);
+        return NumOps.ToDouble(GetLastLoss()) * rows;
     }
 
     #endregion

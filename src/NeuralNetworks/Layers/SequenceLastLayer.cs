@@ -25,10 +25,12 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [LayerCategory(LayerCategory.Structural)]
 [LayerTask(LayerTask.SequenceModeling)]
 [LayerProperty(IsTrainable = false, ChangesShape = true, TestInputShape = "4, 4", TestConstructorArgs = "4")]
-// Rank 2 [Time, Features] per [LayerProperty(TestInputShape = "4, 4")]; the output is rank 1 because
-// the Time axis is consumed - only the last timestep survives.
+// Batch first, as the recurrent layers it follows. The Time axis is consumed - only the last timestep survives - so
+// [Time, Features] gives [Features] and [Batch, Time, Features] gives [Batch, Features].
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
 public partial class SequenceLastLayer<T> : LayerBase<T>, IShapeContract
 {
@@ -51,10 +53,13 @@ public partial class SequenceLastLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        // Rank 2 [Time, Features] per [LayerProperty(TestInputShape = "4, 4")].
-        if (inputRank != 2) return null;
-
-        return new[] { new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features)) };
+        var features = new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features));
+        return inputRank switch
+        {
+            2 => new[] { features },
+            3 => new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), features },
+            _ => null,
+        };
     }
     private int[]? _originalShape;
 
@@ -83,7 +88,7 @@ public partial class SequenceLastLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>
     /// Extracts the last timestep from the input sequence.
     /// </summary>
-    /// <param name="input">Input tensor of shape [seqLen, features] or [seqLen, batch, features].</param>
+    /// <param name="input">Input tensor of shape [seqLen, features] or [batch, seqLen, features].</param>
     /// <returns>Output tensor of shape [features] or [batch, features].</returns>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -95,27 +100,12 @@ public partial class SequenceLastLayer<T> : LayerBase<T>, IShapeContract
             // Already a 1D vector, just pass through
             return input;
         }
-        else if (rank == 2)
-        {
-            // Shape: [seqLen, features] -> [features]
-            int seqLen = input.Shape[0];
-            return Engine.TensorSliceAxis(input, axis: 0, index: seqLen - 1);
-        }
-        else if (rank == 3)
-        {
-            // Shape: [seqLen, batch, features] -> [batch, features]
-            int seqLen = input.Shape[0];
-            return Engine.TensorSliceAxis(input, axis: 0, index: seqLen - 1);
-        }
-        else
-        {
-            // Treat dimension 0 as the sequence axis and preserve every remaining
-            // dimension. Going through the engine is essential here: copying Data
-            // into a new Tensor detaches the result from an active gradient tape and
-            // silently turns every upstream recurrent gradient into zero.
-            int seqLen = input.Shape[0];
-            return Engine.TensorSliceAxis(input, axis: 0, index: seqLen - 1);
-        }
+
+        // [..., seqLen, features] -> [..., features]. Going through the engine is essential here: copying Data into a
+        // new Tensor detaches the result from an active gradient tape and silently turns every upstream recurrent
+        // gradient into zero.
+        int timeAxis = rank - 2;
+        return Engine.TensorSliceAxis(input, axis: timeAxis, index: input.Shape[timeAxis] - 1);
     }
 
     /// <summary>

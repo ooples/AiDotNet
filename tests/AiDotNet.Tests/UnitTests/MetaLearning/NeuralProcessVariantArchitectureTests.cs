@@ -83,9 +83,9 @@ public class NeuralProcessVariantArchitectureTests
         {
             var learner = create(Backbone());
             double loss = learner.MetaTrain(batch);
-            Assert.True(double.IsFinite(loss), $"{name} loss is not finite: {loss}");
+            Assert.True(!double.IsNaN(loss) && !double.IsInfinity(loss), $"{name} loss is not finite: {loss}");
             var prediction = learner.Adapt(task).Predict(task.QuerySetX).ToArray();
-            Assert.All(prediction, p => Assert.True(double.IsFinite(p), $"{name} predicted {p}"));
+            Assert.All(prediction, p => Assert.True(!double.IsNaN(p) && !double.IsInfinity(p), $"{name} predicted {p}"));
             results[name] = (loss, prediction);
         }
 

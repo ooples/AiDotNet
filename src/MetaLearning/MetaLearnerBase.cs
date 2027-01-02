@@ -44,7 +44,8 @@ namespace AiDotNet.MetaLearning;
 /// 5. All shared functionality (metrics, saving, evaluation) is handled automatically
 /// </para>
 /// </remarks>
-public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T, TInput, TOutput>, IMetaLearner<T, TInput, TOutput>, IConfigurableModel<T>
+public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T, TInput, TOutput>, IMetaLearner<T, TInput, TOutput>, IConfigurableModel<T>,
+    ITrainingEpochReporter<T>
 {
 
     /// <inheritdoc />
@@ -505,7 +506,24 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         );
     }
 
+    [Newtonsoft.Json.JsonIgnore]
+    private Func<TrainingProgress<T>, bool>? _roundCallback;
+
+    /// <summary>
+    /// Called after every meta-iteration of <see cref="Train"/> with its loss. When it returns false, meta-training ends
+    /// there and the learner keeps what it has learned. The builder sets it for its training callbacks; it is not saved.
+    /// </summary>
+    Func<TrainingProgress<T>, bool>? ITrainingEpochReporter<T>.TrainingEpochCallback
+    {
+        get => _roundCallback;
+        set => _roundCallback = value;
+    }
+
+    /// <summary>How many meta-iterations <see cref="Train"/> runs unless it is stopped.</summary>
+    internal int PlannedMetaIterations => _options.NumMetaIterations;
+
     /// <inheritdoc/>
+    /// <remarks>A cancelled build ends it after the running meta-iteration with an <see cref="OperationCanceledException"/>.</remarks>
     public virtual MetaTrainingResult<T> Train()
     {
         if (DataLoader == null)
@@ -532,7 +550,18 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
                 // Save checkpoint to current directory (override Save method for custom paths)
                 Save($"checkpoint_{iter}.bin");
             }
+
+            if (_roundCallback is { } callback
+                && !callback(new TrainingProgress<T>(
+                    iter, _options.NumMetaIterations, stepResult.MetaLoss, metrics: null, stopwatch.Elapsed,
+                    (iter + 1) / Math.Max(stopwatch.Elapsed.TotalSeconds, 1e-9))))
+            {
+                break;
+            }
         }
+
+        // A build cancelled during the last iteration is a cancelled build, whatever the callback answered.
+        BuildCancellation.ThrowIfRequested();
 
         stopwatch.Stop();
 
@@ -857,6 +886,31 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         // This should only be used for simple models that don't implement IGradientComputable
         // WARNING: This is less efficient and may not work correctly for all model architectures
         return ComputeGradientsFallback(model, input, alignedExpected, lossOverride);
+    }
+
+    /// <summary>The entropies of the meta-model's predictions for a number of examples.</summary>
+    /// <remarks>
+    /// Whether the outputs are already probabilities is read from the meta-model's output head, not from the
+    /// configured training loss: a softmax network trained with mean squared error still outputs probabilities, and
+    /// applying softmax to them again would make TIM and OpenMAML optimize a different distribution.
+    /// </remarks>
+    private protected Algorithms.WeightedEntropyLoss<T> PredictionEntropy(int rows, double conditionalWeight, double marginalWeight)
+        => new(rows, ClassificationLossForOutputs(MetaModel) is CategoricalCrossEntropyLoss<T> or BinaryCrossEntropyLoss<T>,
+            conditionalWeight, marginalWeight);
+
+    /// <summary>
+    /// The gradient, at the meta-model's current parameters, of the transductive objective of TIM (Boudiaf et al. 2020,
+    /// eq. 3): <c>0.1 * CE(support) - H(Y) + 0.1 * H(Y|X)</c> over the queries. The query labels are not read.
+    /// </summary>
+    /// <remarks>Both weights are 0.1 in all experiments of the paper (section 3).</remarks>
+    private protected Vector<T> TransductiveGradient(IMetaLearningTask<T, TInput, TOutput> task)
+    {
+        const double SupportWeight = 0.1, ConditionalWeight = 0.1;
+        int rows = Algorithms.ClassifierOutputs<T>.RowCount(task.QueryInput);
+        var blank = Algorithms.ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { rows, 1 }));
+        var information = ComputeGradients(MetaModel, task.QueryInput, blank, PredictionEntropy(rows, ConditionalWeight, -1.0));
+        var support = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+        return Engine.Add(information, Engine.Multiply(support, NumOps.FromDouble(SupportWeight)));
     }
 
     /// <summary>

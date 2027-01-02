@@ -625,6 +625,36 @@ public partial class MANNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     private void SyncWriteGate()
         => _memory.SetWriteGate(1.0 / (1.0 + Math.Exp(-NumOps.ToDouble(_writeGateLogit[0]))));
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The memory keeps a copy of the gate for the writes outside training. A reopened learner took back the learned
+    /// logit while its memory still wrote with the gate of its options, so it adapted differently from the learner
+    /// that was saved.
+    /// </remarks>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        SyncWriteGate();
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// What earlier tasks left in the memory. A task starts from it unless
+    /// <see cref="MANNOptions{T, TInput, TOutput}.ClearMemoryBetweenTasks"/> wipes it, so it is part of what was learned.
+    /// </remarks>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare("MANN.Memory", () => _memory.SavedRows(), rows =>
+        {
+            if (rows is not null)
+            {
+                _memory.Restore(rows, _mannOptions.MemoryKeySize, _mannOptions.MemoryValueSize,
+                    _mannOptions.UsageDecay, _mannOptions.NumReadHeads);
+            }
+        });
+    }
+
     /// <summary>
     /// Applies memory consolidation to prune rarely-used memories.
     /// </summary>
@@ -894,10 +924,10 @@ public class ExternalMemory<T>
     private static IEngine Engine => AiDotNetEngine.Current;
 
     // Owned buffers, updated in place: engine results may live in a step arena, so state is copied into these.
-    private readonly Tensor<T> _memoryKeys;
-    private readonly Tensor<T> _memoryValues;
-    private readonly Tensor<T> _usage;
-    private readonly Tensor<T> _previousReadWeights;
+    private Tensor<T> _memoryKeys;
+    private Tensor<T> _memoryValues;
+    private Tensor<T> _usage;
+    private Tensor<T> _previousReadWeights;
     private readonly INumericOperations<T> _numOps;
 
     /// <summary>
@@ -943,22 +973,22 @@ public class ExternalMemory<T>
     }
 
     /// <summary>Gets the memory size.</summary>
-    public int Size { get; }
+    public int Size { get; private set; }
 
     /// <summary>Gets the key dimension.</summary>
-    public int KeySize { get; }
+    public int KeySize { get; private set; }
 
     /// <summary>Gets the value dimension.</summary>
-    public int ValueSize { get; }
+    public int ValueSize { get; private set; }
 
     /// <summary>Gets the usage decay gamma.</summary>
-    public double UsageDecay { get; }
+    public double UsageDecay { get; private set; }
 
     /// <summary>Gets the write gate sigmoid(alpha) used by <see cref="WriteAndRead"/>; MANN keeps it at its learned value.</summary>
     public double WriteGate { get; private set; }
 
     /// <summary>Gets the number of reads n, the number of slots the least-used weights mark.</summary>
-    public int NumReads { get; }
+    public int NumReads { get; private set; }
 
     /// <summary>
     /// One memory state: the key and value rows, the usage weights and the last read weights. Steps build new
@@ -1006,6 +1036,47 @@ public class ExternalMemory<T>
         Assign(_memoryValues, state.Values);
         Assign(_usage, state.Usage);
         Assign(_previousReadWeights, state.PreviousRead);
+    }
+
+    /// <summary>The memory's own buffers, in the order a file holds them: keys, values, usage and last read weights.</summary>
+    internal List<Tensor<T>> SavedRows()
+        => new List<Tensor<T>> { _memoryKeys, _memoryValues, _usage, _previousReadWeights };
+
+    /// <summary>
+    /// Takes back <see cref="SavedRows"/>, with the number of slots they were saved with. The key and value widths must
+    /// be the learner's own: it builds its keys and reads its output layer at those widths, so a memory of other widths
+    /// could not be read.
+    /// </summary>
+    /// <exception cref="System.IO.InvalidDataException">
+    /// The tensors do not describe one memory, or its key or value width is not the learner's.
+    /// </exception>
+    internal void Restore(IReadOnlyList<Tensor<T>> rows, int keySize, int valueSize, double usageDecay, int numReads)
+    {
+        if (rows.Count != 4 || rows[0].Shape.Length != 2 || rows[1].Shape.Length != 2
+            || rows[0].Shape[0] <= 0 || rows[1].Shape[0] != rows[0].Shape[0]
+            || rows[2].Length != rows[0].Shape[0] || rows[3].Length != rows[0].Shape[0])
+        {
+            throw new System.IO.InvalidDataException("The saved memory's keys, values, usage and read weights do not fit together.");
+        }
+
+        if (rows[0].Shape[1] != keySize || rows[1].Shape[1] != valueSize)
+        {
+            throw new System.IO.InvalidDataException(
+                $"The saved memory has keys of width {rows[0].Shape[1]} and values of width {rows[1].Shape[1]}, but this "
+                + $"learner is configured for {keySize} and {valueSize} (MemoryKeySize and MemoryValueSize). "
+                + "Load it into a learner built with the same widths.");
+        }
+
+        Size = rows[0].Shape[0];
+        KeySize = rows[0].Shape[1];
+        ValueSize = rows[1].Shape[1];
+        UsageDecay = usageDecay;
+        NumReads = Math.Min(numReads, Size);
+        _memoryKeys = new Tensor<T>(new[] { Size, KeySize });
+        _memoryValues = new Tensor<T>(new[] { Size, ValueSize });
+        _usage = new Tensor<T>(new[] { Size });
+        _previousReadWeights = new Tensor<T>(new[] { Size });
+        Commit(new State(rows[0], rows[1], rows[2], rows[3]));
     }
 
     private State Current => new State(_memoryKeys, _memoryValues, _usage, _previousReadWeights);
