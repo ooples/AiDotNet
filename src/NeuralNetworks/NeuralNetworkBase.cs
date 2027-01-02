@@ -81,8 +81,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state);
     }
 
+    [AiDotNet.Attributes.Scratch]
     private CheckpointRollback? _activeCheckpointRollback;
+    [AiDotNet.Attributes.Scratch]
     private string? _pendingTrainingSchedulerState;
+    [AiDotNet.Attributes.Scratch]
     private Dictionary<string, (string TypeName, Dictionary<string, object> State)>? _pendingStageSchedulerStates;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FindExistingStepOptimizer()
