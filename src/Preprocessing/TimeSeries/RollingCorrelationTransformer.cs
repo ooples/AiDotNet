@@ -608,30 +608,46 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
     private double[] ExtractWindow(Tensor<T> data, int endTime, int feature, int windowSize)
     {
         int startTime = endTime - windowSize + 1;
-        var temp = new T[windowSize];
-        T nan = GetNaN();
+        int leadingNaNs = startTime < 0 ? Math.Min(windowSize, -startTime) : 0;
+        int validCount = windowSize - leadingNaNs;
+        var result = new double[windowSize];
 
-        if (data.Shape.Length == 1)
+        for (int i = 0; i < leadingNaNs; i++)
         {
-            var src = data.AsSpan();
-            for (int i = 0; i < windowSize; i++)
-            {
-                int t = startTime + i;
-                temp[i] = t < 0 ? nan : src[t];
-            }
-        }
-        else
-        {
-            int stride = data.Shape[^1];
-            var src = data.AsSpan();
-            for (int i = 0; i < windowSize; i++)
-            {
-                int t = startTime + i;
-                temp[i] = t < 0 ? nan : src[t * stride + feature];
-            }
+            result[i] = double.NaN;
         }
 
-        return ConversionsHelper.ToDoubles<T>(temp);
+        if (validCount > 0)
+        {
+            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
+            int validStart = startTime + leadingNaNs;
+            double[] converted;
+
+            if (data.Shape.Length == 1)
+            {
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
+            }
+            else
+            {
+                int stride = data.Shape[^1];
+                var temp = new T[validCount];
+                for (int i = 0; i < validCount; i++)
+                {
+                    temp[i] = src[(validStart + i) * stride + feature];
+                }
+
+                converted = ConversionsHelper.ToDoubles<T>(temp);
+            }
+
+            if (leadingNaNs == 0)
+            {
+                return converted;
+            }
+
+            Array.Copy(converted, 0, result, leadingNaNs, validCount);
+        }
+
+        return result;
     }
 
     /// <summary>

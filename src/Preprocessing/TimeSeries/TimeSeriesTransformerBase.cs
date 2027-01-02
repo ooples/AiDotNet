@@ -1076,13 +1076,13 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     /// </summary>
     private protected double[] ExtractSeriesDouble(Tensor<T> data, int feature, int timeSteps)
     {
+        var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
         if (data.Shape.Length == 1)
         {
-            return ConversionsHelper.ToDoubles<T>(data.AsSpan().Slice(0, timeSteps));
+            return ConversionsHelper.ToDoubles<T>(src.Slice(0, timeSteps));
         }
 
         int stride = data.Shape[^1];
-        var src = data.AsSpan();
         var column = new T[timeSteps];
         for (int t = 0; t < timeSteps; t++)
         {
@@ -1098,32 +1098,47 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     private protected double[] ExtractWindowDouble(Tensor<T> data, int endTime, int feature, int windowSize)
     {
         int actualSize = Math.Min(windowSize, endTime + 1);
-        var temp = new T[actualSize];
         int startTime = endTime - actualSize + 1;
+        int leadingNaNs = startTime < 0 ? Math.Min(actualSize, -startTime) : 0;
+        int validCount = actualSize - leadingNaNs;
+        var result = new double[actualSize];
 
-        if (data.Shape.Length == 1)
+        for (int i = 0; i < leadingNaNs; i++)
         {
-            var src = data.AsSpan();
-            T nan = GetNaN();
-            for (int i = 0; i < actualSize; i++)
-            {
-                int t = startTime + i;
-                temp[i] = t < 0 ? nan : src[t];
-            }
-        }
-        else
-        {
-            int stride = data.Shape[^1];
-            var src = data.AsSpan();
-            T nan = GetNaN();
-            for (int i = 0; i < actualSize; i++)
-            {
-                int t = startTime + i;
-                temp[i] = t < 0 ? nan : src[t * stride + feature];
-            }
+            result[i] = double.NaN;
         }
 
-        return ConversionsHelper.ToDoubles<T>(temp);
+        if (validCount > 0)
+        {
+            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
+            int validStart = startTime + leadingNaNs;
+            double[] converted;
+
+            if (data.Shape.Length == 1)
+            {
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
+            }
+            else
+            {
+                int stride = data.Shape[^1];
+                var temp = new T[validCount];
+                for (int i = 0; i < validCount; i++)
+                {
+                    temp[i] = src[(validStart + i) * stride + feature];
+                }
+
+                converted = ConversionsHelper.ToDoubles<T>(temp);
+            }
+
+            if (leadingNaNs == 0)
+            {
+                return converted;
+            }
+
+            Array.Copy(converted, 0, result, leadingNaNs, validCount);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -1131,29 +1146,48 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
     /// </summary>
     private protected double[] ExtractWindowWithSizeDouble(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
     {
-        int actualSize = Math.Min(effectiveSize, endTime + 1);
-        var temp = new T[actualSize];
+        int actualSize = Math.Max(1, Math.Min(effectiveSize, endTime + 1));
         int startTime = endTime - actualSize + 1;
+        int leadingNaNs = startTime < 0 ? Math.Min(actualSize, -startTime) : 0;
+        int validCount = actualSize - leadingNaNs;
+        var result = new double[actualSize];
 
-        if (data.Shape.Length == 1)
+        for (int i = 0; i < leadingNaNs; i++)
         {
-            var src = data.AsSpan();
-            for (int i = 0; i < actualSize; i++)
-            {
-                temp[i] = src[startTime + i];
-            }
-        }
-        else
-        {
-            int stride = data.Shape[^1];
-            var src = data.AsSpan();
-            for (int i = 0; i < actualSize; i++)
-            {
-                temp[i] = src[(startTime + i) * stride + feature];
-            }
+            result[i] = double.NaN;
         }
 
-        return ConversionsHelper.ToDoubles<T>(temp);
+        if (validCount > 0)
+        {
+            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
+            int validStart = startTime + leadingNaNs;
+            double[] converted;
+
+            if (data.Shape.Length == 1)
+            {
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
+            }
+            else
+            {
+                int stride = data.Shape[^1];
+                var temp = new T[validCount];
+                for (int i = 0; i < validCount; i++)
+                {
+                    temp[i] = src[(validStart + i) * stride + feature];
+                }
+
+                converted = ConversionsHelper.ToDoubles<T>(temp);
+            }
+
+            if (leadingNaNs == 0)
+            {
+                return converted;
+            }
+
+            Array.Copy(converted, 0, result, leadingNaNs, validCount);
+        }
+
+        return result;
     }
 
     /// <summary>
