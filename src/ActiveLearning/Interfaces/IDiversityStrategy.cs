@@ -125,18 +125,19 @@ public abstract class DiversityStrategyBase<T, TInput, TOutput> : IDiversityStra
             return ComputeUniformDistanceMatrix(features, d);
         }
 
-        var distances = new Matrix<T>(n, n);
+        var data = new T[n * n];
         for (int i = 0; i < n; i++)
         {
+            int rowI = i * n;
             for (int j = i + 1; j < n; j++)
             {
                 var dist = ComputeDistance(features[i], features[j]);
-                distances[i, j] = dist;
-                distances[j, i] = dist;
+                data[rowI + j] = dist;
+                data[j * n + i] = dist;
             }
         }
 
-        return distances;
+        return Matrix<T>.FromMemory(data, n, n);
     }
 
     /// <summary>
