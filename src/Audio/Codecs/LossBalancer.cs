@@ -150,30 +150,36 @@ internal sealed class LossBalancer<T>
             result[result.Length - 1] = WeightedLoss(output, losses).GetFlat(0);
             return;
         }
-        var gradients = new Dictionary<string, Tensor<T>>();
+        var names = new List<string>(losses.Count);
+        var lossTensors = new List<Tensor<T>>(losses.Count);
+        var gradList = new List<Tensor<T>>(losses.Count);
         var norms = new Dictionary<string, double>();
-        double weighted = 0;
         foreach (var (name, loss) in losses)
         {
             Tensor<T> gradient;
+            Tensor<T> scalarValue;
             using (AiDotNet.Tensors.Helpers.TensorArena.Create())
             {
                 var leaf = new Tensor<T>(output._shape, output.ToVector());
                 using var tape = new GradientTape<T>();
                 var value = loss(leaf);
-                weighted += _weights[name] * NumOps.ToDouble(value[0]);
+                scalarValue = new Tensor<T>(value._shape, value.ToVector());
                 var grads = tape.ComputeGradients(value, new[] { leaf });
                 gradient = grads.TryGetValue(leaf, out var g) ? new Tensor<T>(g._shape, g.ToVector()) : new Tensor<T>(output._shape);
             }
-            double sum = 0;
-            var span = gradient.Data.Span;
-            for (int i = 0; i < span.Length; i++)
-            {
-                double v = NumOps.ToDouble(span[i]);
-                sum += v * v;
-            }
-            gradients[name] = gradient;
+            var gradDouble = gradient.Contiguous().Cast<double>();
+            double sum = _engine.TensorSum(_engine.TensorMultiply(gradDouble, gradDouble));
+            names.Add(name);
+            lossTensors.Add(_engine.Reshape(scalarValue, new[] { 1 }));
+            gradList.Add(_engine.Reshape(gradient, new[] { 1, output.Length }));
             norms[name] = Math.Sqrt(sum);
+        }
+
+        double weighted = 0;
+        if (lossTensors.Count > 0)
+        {
+            var lossValues = _engine.TensorConcatenate(lossTensors.ToArray(), 0).Contiguous().Cast<double>().Data.Span;
+            for (int i = 0; i < names.Count; i++) weighted += _weights[names[i]] * lossValues[i];
         }
         LastWeightedLoss = weighted;
 
@@ -190,16 +196,28 @@ internal sealed class LossBalancer<T>
 
         double weightTotal = 0;
         foreach (var name in averaged.Keys) weightTotal += _weights[name];
-        Tensor<T>? balanced = null;
         using (new NoGradScope<T>())
         {
-            foreach (var (name, average) in averaged)
+            if (names.Count > 0)
             {
-                double scale = _weights[name] / weightTotal * _totalNorm / (_epsilon + average);
-                var term = _engine.TensorMultiplyScalar(gradients[name], NumOps.FromDouble(scale));
-                balanced = balanced is null ? term : _engine.TensorAdd(balanced, term);
+                var scales = new double[names.Count];
+                for (int i = 0; i < names.Count; i++)
+                {
+                    string name = names[i];
+                    scales[i] = _weights[name] / weightTotal * _totalNorm / (_epsilon + averaged[name]);
+                }
+                var scaleTensor = new Tensor<double>(scales, new[] { names.Count, 1 }).Cast<T>();
+                var stacked = _engine.TensorConcatenate(gradList.ToArray(), 0);
+                var balanced = _engine.ReduceSum(
+                    _engine.TensorMultiply(stacked, _engine.TensorBroadcastTo(scaleTensor, stacked._shape)),
+                    new[] { 0 },
+                    keepDims: false);
+                balanced.Data.Span.CopyTo(result);
             }
-            balanced!.Data.Span.CopyTo(result);
+            else
+            {
+                result.Clear();
+            }
         }
         result[result.Length - 1] = NumOps.FromDouble(weighted);
     }

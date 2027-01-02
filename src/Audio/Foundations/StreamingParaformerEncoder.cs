@@ -135,13 +135,13 @@ internal sealed class StreamingParaformerEncoder<T>
             int waveformLength = (frames - 1) * FrameShift + FrameLength;
             var scaled = new double[input.Length];
             for (int i = 0; i < input.Length; i++) scaled[i] = input[i] * 32768.0;
-            var fbank = _fbank.Forward(new Tensor<T>(new[] { scaled.Length }, new Vector<T>(scaled.Select(v => NumOps.FromDouble(v)).ToArray())),
-                Dither, DitherRandom);
-            var rows = new List<double[]>();
+            var fbank = _fbank.Forward(new Tensor<double>(scaled, new[] { scaled.Length }).Cast<T>(), Dither, DitherRandom);
+            var fbankData = fbank.Contiguous().Cast<double>().Data.Span;
+            var rows = new List<double[]>(frames);
             for (int f = 0; f < frames; f++)
             {
                 var row = new double[c.Mels];
-                for (int m = 0; m < c.Mels; m++) row[m] = NumOps.ToDouble(fbank[f, m]);
+                fbankData.Slice(f * c.Mels, c.Mels).CopyTo(row);
                 rows.Add(row);
             }
             int waveforms = state.ReserveWaveforms + waveformLength;

@@ -252,19 +252,15 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
         var acoustic = AcousticEmbeddings(encoded);
         if (acoustic is null) return tokens;
         var logits = Decode(encoded, acoustic);
-        for (int n = 0; n < logits.Shape[0] && tokens.Count < maxTokens; n++)
+        int rows = logits.Shape[0];
+        if (rows == 0) return tokens;
+        var bestTokens = _engine.TensorArgMax(logits, 1).AsSpan();
+        for (int n = 0; n < rows && tokens.Count < maxTokens; n++)
         {
-            int best = ArgMax(logits, n);
+            int best = bestTokens[n];
             if (best != 0 && best != _o.StartToken && best != _o.EndToken) tokens.Add(best);
         }
         return tokens;
-    }
-
-    private static int ArgMax(Tensor<T> logits, int row)
-    {
-        int best = 0;
-        for (int v = 1; v < logits.Shape[1]; v++) if (NumOps.GreaterThan(logits[row, v], logits[row, best])) best = v;
-        return best;
     }
 
     /// <summary>
@@ -319,16 +315,20 @@ internal sealed class ParaformerNetwork<T> : ILayerAliasOwner<T>
                     using (new Tensors.Engines.Autodiff.NoGradScope<T>())
                     {
                         var first = Decode(encoded, acoustic);
-                        for (int i = 0; i < n; i++) if (ArgMax(first, i) == targets[i]) correct++;
+                        var predicted = _engine.TensorArgMax(first, 1).AsSpan();
+                        for (int i = 0; i < n; i++) if (predicted[i] == targets[i]) correct++;
                     }
                     int replace = (int)((n - correct) * _o.SamplingRatio);
                     if (replace > 0)
                     {
                         var chosen = Enumerable.Range(0, n).OrderBy(_ => random.Next()).Take(replace).ToArray();
-                        var mask = new Tensor<T>(new[] { n, _o.Width });
-                        var keep = new Tensor<T>(new[] { n, _o.Width });
-                        for (int i = 0; i < n; i++) for (int k = 0; k < _o.Width; k++) keep[i, k] = NumOps.One;
-                        foreach (int i in chosen) for (int k = 0; k < _o.Width; k++) { mask[i, k] = NumOps.One; keep[i, k] = NumOps.Zero; }
+                        var maskArr = new double[n * _o.Width];
+                        foreach (int i in chosen)
+                        {
+                            maskArr.AsSpan(i * _o.Width, _o.Width).Fill(1.0);
+                        }
+                        var mask = new Tensor<double>(maskArr, new[] { n, _o.Width }).Cast<T>();
+                        var keep = _engine.TensorAddScalar(_engine.TensorNegate(mask), NumOps.One);
                         inputs = _engine.TensorAdd(_engine.TensorMultiply(acoustic, keep), _engine.TensorMultiply(TargetEmbeddings(targets), mask));
                     }
                 }

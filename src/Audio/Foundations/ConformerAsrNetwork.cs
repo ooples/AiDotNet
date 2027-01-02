@@ -1191,12 +1191,12 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     public static List<int> GreedyCtc(Tensor<T> logits)
     {
         var labels = new List<int>();
-        int frames = logits.Shape[0], vocabulary = logits.Shape[1], previous = -1;
+        int frames = logits.Shape[0], previous = -1;
+        if (frames == 0) return labels;
+        var bestTokens = AiDotNetEngine.Current.TensorArgMax(logits, 1).AsSpan();
         for (int t = 0; t < frames; t++)
         {
-            int best = 0;
-            for (int k = 1; k < vocabulary; k++)
-                if (NumOps.GreaterThan(logits[t, k], logits[t, best])) best = k;
+            int best = bestTokens[t];
             if (best != previous && best != 0) labels.Add(best);
             previous = best;
         }

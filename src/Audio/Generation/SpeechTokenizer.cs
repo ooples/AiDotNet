@@ -278,18 +278,21 @@ public partial class SpeechTokenizer<T> : NeuralAudioCodecBase<T>
         var o = PaperOptions;
         var fake = Discriminate(generated);
         List<(Tensor<T> Logits, List<Tensor<T>> Features)> realOut;
-        var realDetached = new List<List<(Tensor<T> Feature, double Scale)>>();
+        var realDetached = new List<List<(Tensor<T> Feature, Tensor<T> Scale)>>();
+        T epsVal = NumOps.FromDouble(1e-12);
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         using (new NoGradScope<T>())
         {
             realOut = Discriminate(real);
             for (int k = 0; k < fake.Count; k++)
             {
-                var layerList = new List<(Tensor<T> Feature, double Scale)>(fake[k].Features.Count);
+                var layerList = new List<(Tensor<T> Feature, Tensor<T> Scale)>(fake[k].Features.Count);
                 for (int l = 0; l < fake[k].Features.Count; l++)
                 {
                     var r = Detached(realOut[k].Features[l]);
-                    double scale = NumOps.ToDouble(Mean(Engine.TensorAbs(r))[0]);
+                    var meanAbs = Mean(Engine.TensorAbs(r));
+                    var eps = Engine.TensorMultiplyScalar(Engine.TensorOnesLike(meanAbs), epsVal);
+                    var scale = Engine.TensorAdd(eps, Engine.ReLU(Engine.TensorSubtract(meanAbs, eps)));
                     layerList.Add((r, scale));
                 }
                 realDetached.Add(layerList);
@@ -302,8 +305,7 @@ public partial class SpeechTokenizer<T> : NeuralAudioCodecBase<T>
             for (int l = 0; l < fake[k].Features.Count; l++)
             {
                 var (r, scale) = realDetached[k][l];
-                featureTerms.Add(Engine.TensorMultiplyScalar(Mean(Engine.TensorAbs(Engine.TensorSubtract(r, fake[k].Features[l]))),
-                    NumOps.FromDouble(1.0 / Math.Max(scale, 1e-12))));
+                featureTerms.Add(Engine.TensorDivide(Mean(Engine.TensorAbs(Engine.TensorSubtract(r, fake[k].Features[l]))), scale));
             }
         var feature = Engine.TensorMultiplyScalar(Sum(featureTerms), NumOps.FromDouble(1.0 / featureTerms.Count));
         var terms = new List<Tensor<T>>

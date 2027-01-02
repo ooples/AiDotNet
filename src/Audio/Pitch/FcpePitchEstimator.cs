@@ -105,11 +105,11 @@ internal sealed class FcpePitchEstimator<T>
         var mel = new double[frames, Mels];
         var magnitude = new double[bins];
         int computed = Math.Min(stftFrames, frames);
+        var frameData = new double[FftSize];
         for (int f = 0; f < computed; f++)
         {
-            var frame = new Vector<double>(FftSize);
-            for (int n = 0; n < FftSize; n++) frame[n] = Sample(f * Hop + n) * window[n];
-            var spectrum = fft.Forward(frame);
+            for (int n = 0; n < FftSize; n++) frameData[n] = Sample(f * Hop + n) * window[n];
+            var spectrum = fft.Forward(new Vector<double>(frameData)).ToArray();
             for (int k = 0; k < bins; k++)
             {
                 double re = spectrum[k].Real, im = spectrum[k].Imaginary;
