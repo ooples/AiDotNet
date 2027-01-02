@@ -163,13 +163,19 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         Matrix<T> H = hessDecomp.HessenbergMatrix;
         Matrix<T> Q_hess = hessDecomp.OrthogonalMatrix;
 
+        if (n == 0)
+        {
+            return (H, Q_hess.Clone());
+        }
+
+        const int maxIter = 100;
+        const double tol = 1e-10;
+
         if (typeof(T) == typeof(double))
         {
             var hSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref H).AsWritableSpan();
             var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref Q_hess).AsWritableSpan();
 
-            const int maxIter = 100;
-            const double tol = 1e-10;
             for (int iter = 0; iter < maxIter; iter++)
             {
                 ApplyFrancisDoubleShiftDouble(hSpan, uSpan, n);
@@ -182,22 +188,21 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
             return (H, Q_hess);
         }
 
-        // Start U with Q_hess (the orthogonal matrix from Hessenberg reduction)
-        Matrix<T> U = Q_hess.Clone();
+        var hDouble = Tensor<T>.FromMatrix(H).Contiguous().Cast<double>();
+        var uDouble = Tensor<T>.FromMatrix(Q_hess).Contiguous().Cast<double>();
+        var hWork = hDouble.AsWritableSpan();
+        var uWork = uDouble.AsWritableSpan();
 
-        const int maxIterations = 100;
-        T tolerance = NumOps.FromDouble(1e-10);
-
-        for (int iter = 0; iter < maxIterations; iter++)
+        for (int iter = 0; iter < maxIter; iter++)
         {
-            // Perform Francis double-shift QR step
-            ApplyFrancisDoubleShift(H, U, n);
-
-            if (H.IsUpperTriangularMatrix(tolerance))
+            ApplyFrancisDoubleShiftDouble(hWork, uWork, n);
+            if (IsUpperTriangularDouble(hWork, n, tol))
+            {
                 break;
+            }
         }
 
-        return (H, U);
+        return (hDouble.Cast<T>().ToMatrix(), uDouble.Cast<T>().ToMatrix());
     }
 
     private static bool IsUpperTriangularDouble(ReadOnlySpan<double> h, int n, double tolerance)
@@ -326,114 +331,6 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
             {
                 x = h[(k + 1) * n + k];
                 y = k + 2 <= p ? h[(k + 2) * n + k] : 0.0;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Applies a Francis double-shift QR step using Givens rotations.
-    /// </summary>
-    private void ApplyFrancisDoubleShift(Matrix<T> H, Matrix<T> U, int n)
-    {
-        // Check if matrix is already (quasi-)triangular - no work needed
-        bool allSubdiagonalZero = true;
-        for (int i = 1; i < n; i++)
-        {
-            if (NumOps.GreaterThan(NumOps.Abs(H[i, i - 1]), NumOps.FromDouble(1e-14)))
-            {
-                allSubdiagonalZero = false;
-                break;
-            }
-        }
-        if (allSubdiagonalZero)
-        {
-            return; // Already triangular
-        }
-
-        // Find the active unreduced submatrix (deflation)
-        int p = n - 1;
-        while (p > 0 && NumOps.LessThanOrEquals(NumOps.Abs(H[p, p - 1]), NumOps.FromDouble(1e-14)))
-        {
-            H[p, p - 1] = NumOps.Zero; // Explicitly zero out
-            p--;
-        }
-
-        if (p == 0)
-        {
-            return; // Matrix is diagonal
-        }
-
-        int q = p - 1;
-        while (q > 0 && NumOps.GreaterThan(NumOps.Abs(H[q, q - 1]), NumOps.FromDouble(1e-14)))
-        {
-            q--;
-        }
-
-        // Use Wilkinson single shift for better convergence
-        // Compute shift as the eigenvalue of the trailing 2x2 block closest to H[p,p]
-        T d = NumOps.Divide(NumOps.Subtract(H[p - 1, p - 1], H[p, p]), NumOps.FromDouble(2.0));
-        T offDiag = H[p, p - 1];
-        T sign = NumOps.LessThan(d, NumOps.Zero) ? NumOps.FromDouble(-1.0) : NumOps.One;
-        T dSq = NumOps.Multiply(d, d);
-        T offSq = NumOps.Multiply(offDiag, offDiag);
-        T shift = NumOps.Subtract(H[p, p],
-            NumOps.Divide(offSq,
-                NumOps.Add(d, NumOps.Multiply(sign, NumOps.Sqrt(NumOps.Add(dSq, offSq))))));
-
-        // Apply shifted QR step: factor (H - shift*I) = Q*R, then H = R*Q + shift*I
-        // Do this implicitly with Givens rotations (bulge chasing)
-        T x = NumOps.Subtract(H[q, q], shift);
-        T y = H[q + 1, q];
-
-        for (int k = q; k < p; k++)
-        {
-            // Compute Givens rotation to zero out y
-            T r = NumOps.Sqrt(NumOps.Add(NumOps.Multiply(x, x), NumOps.Multiply(y, y)));
-            if (NumOps.LessThan(r, NumOps.FromDouble(1e-14)))
-            {
-                if (k < p - 1)
-                {
-                    x = H[k + 1, k];
-                    y = k + 2 <= p ? H[k + 2, k] : NumOps.Zero;
-                }
-                continue;
-            }
-
-            T c = NumOps.Divide(x, r);
-            T s2 = NumOps.Divide(y, r);
-
-            // Apply Givens rotation from LEFT: G^T * H (affects rows k and k+1)
-            for (int j = 0; j < n; j++)
-            {
-                T temp1 = H[k, j];
-                T temp2 = H[k + 1, j];
-                H[k, j] = NumOps.Add(NumOps.Multiply(c, temp1), NumOps.Multiply(s2, temp2));
-                H[k + 1, j] = NumOps.Subtract(NumOps.Multiply(c, temp2), NumOps.Multiply(s2, temp1));
-            }
-
-            // Apply Givens rotation from RIGHT: H * G (affects columns k and k+1)
-            for (int i = 0; i < n; i++)
-            {
-                T temp1 = H[i, k];
-                T temp2 = H[i, k + 1];
-                H[i, k] = NumOps.Add(NumOps.Multiply(c, temp1), NumOps.Multiply(s2, temp2));
-                H[i, k + 1] = NumOps.Subtract(NumOps.Multiply(c, temp2), NumOps.Multiply(s2, temp1));
-            }
-
-            // Accumulate transformation in U
-            for (int i = 0; i < n; i++)
-            {
-                T temp1 = U[i, k];
-                T temp2 = U[i, k + 1];
-                U[i, k] = NumOps.Add(NumOps.Multiply(c, temp1), NumOps.Multiply(s2, temp2));
-                U[i, k + 1] = NumOps.Subtract(NumOps.Multiply(c, temp2), NumOps.Multiply(s2, temp1));
-            }
-
-            // Prepare for next iteration (the bulge to chase)
-            if (k < p - 1)
-            {
-                x = H[k + 1, k];
-                y = k + 2 <= p ? H[k + 2, k] : NumOps.Zero;
             }
         }
     }

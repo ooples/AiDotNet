@@ -194,91 +194,114 @@ public class HessenbergDecomposition<T> : MatrixDecompositionBase<T>
     private (Matrix<T> H, Matrix<T> Q) ComputeHessenbergElementaryTransformations(Matrix<T> matrix)
     {
         var n = matrix.Rows;
-        var H = matrix.Clone();
-        var Q = Matrix<T>.CreateIdentity(n);
+        if (n == 0)
+        {
+            return (new Matrix<T>(0, 0), new Matrix<T>(0, 0));
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            var hMat = matrix.Clone();
+            var qMat = Matrix<T>.CreateIdentity(n);
+            ComputeHessenbergElementaryTransformationsDouble(
+                Unsafe.As<Matrix<T>, Matrix<double>>(ref hMat).AsWritableSpan(),
+                Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsWritableSpan(),
+                n);
+            return (hMat, qMat);
+        }
+
+        var hDouble = Tensor<T>.FromMatrix(matrix).Contiguous().Cast<double>();
+        var qArr = new double[n * n];
+        for (int i = 0; i < n; i++)
+        {
+            qArr[i * n + i] = 1.0;
+        }
+
+        ComputeHessenbergElementaryTransformationsDouble(hDouble.AsWritableSpan(), qArr, n);
+        return (hDouble.Cast<T>().ToMatrix(), new Tensor<double>(qArr, new[] { n, n }).Cast<T>().ToMatrix());
+    }
+
+    private static void ComputeHessenbergElementaryTransformationsDouble(Span<double> h, Span<double> q, int n)
+    {
+        const double eps = 1e-14;
 
         for (int k = 0; k < n - 2; k++)
         {
             // Check if pivot is near zero; if so, try to find a better pivot
-            if (NumOps.LessThan(NumOps.Abs(H[k + 1, k]), NumOps.FromDouble(1e-14)))
+            if (Math.Abs(h[(k + 1) * n + k]) < eps)
             {
-                // Find row with largest element to swap
                 int maxRow = k + 1;
-                T maxVal = NumOps.Abs(H[k + 1, k]);
+                double maxVal = Math.Abs(h[(k + 1) * n + k]);
                 for (int i = k + 2; i < n; i++)
                 {
-                    if (NumOps.GreaterThan(NumOps.Abs(H[i, k]), maxVal))
+                    double candidate = Math.Abs(h[i * n + k]);
+                    if (candidate > maxVal)
                     {
-                        maxVal = NumOps.Abs(H[i, k]);
+                        maxVal = candidate;
                         maxRow = i;
                     }
                 }
 
-                if (NumOps.GreaterThan(maxVal, NumOps.FromDouble(1e-14)) && maxRow != k + 1)
+                if (maxVal > eps && maxRow != k + 1)
                 {
                     // Swap rows in H (similarity transformation)
+                    int rowAOff = (k + 1) * n;
+                    int rowBOff = maxRow * n;
                     for (int j = 0; j < n; j++)
                     {
-                        T temp = H[k + 1, j];
-                        H[k + 1, j] = H[maxRow, j];
-                        H[maxRow, j] = temp;
+                        double temp = h[rowAOff + j];
+                        h[rowAOff + j] = h[rowBOff + j];
+                        h[rowBOff + j] = temp;
                     }
-                    // Swap columns in H (similarity transformation)
+
+                    // Swap columns in H and Q to maintain similarity and track transformation
                     for (int j = 0; j < n; j++)
                     {
-                        T temp = H[j, k + 1];
-                        H[j, k + 1] = H[j, maxRow];
-                        H[j, maxRow] = temp;
-                    }
-                    // Swap columns in Q to track transformation
-                    for (int j = 0; j < n; j++)
-                    {
-                        T temp = Q[j, k + 1];
-                        Q[j, k + 1] = Q[j, maxRow];
-                        Q[j, maxRow] = temp;
+                        int rowOff = j * n;
+                        double tempH = h[rowOff + k + 1];
+                        h[rowOff + k + 1] = h[rowOff + maxRow];
+                        h[rowOff + maxRow] = tempH;
+
+                        double tempQ = q[rowOff + k + 1];
+                        q[rowOff + k + 1] = q[rowOff + maxRow];
+                        q[rowOff + maxRow] = tempQ;
                     }
                 }
             }
 
             // Skip if pivot is still too small
-            if (NumOps.LessThan(NumOps.Abs(H[k + 1, k]), NumOps.FromDouble(1e-14)))
+            if (Math.Abs(h[(k + 1) * n + k]) < eps)
             {
                 continue;
             }
 
+            double pivot = h[(k + 1) * n + k];
+            int pivotRowOff = (k + 1) * n;
+
             for (int i = k + 2; i < n; i++)
             {
-                if (NumOps.GreaterThan(NumOps.Abs(H[i, k]), NumOps.FromDouble(1e-14)))
+                double hik = h[i * n + k];
+                if (Math.Abs(hik) > eps)
                 {
-                    T factor = NumOps.Divide(H[i, k], H[k + 1, k]);
+                    double factor = hik / pivot;
 
                     // Apply row operation from LEFT: row_i = row_i - factor * row_{k+1}
-                    for (int j = 0; j < n; j++)
-                    {
-                        H[i, j] = NumOps.Subtract(H[i, j], NumOps.Multiply(factor, H[k + 1, j]));
-                    }
+                    AxpyDouble(h.Slice(i * n, n), h.Slice(pivotRowOff, n), -factor);
 
                     // Apply column operation from RIGHT: col_{k+1} = col_{k+1} + factor * col_i
-                    // This is the inverse transformation to maintain similarity
+                    // and track transformation in Q: Q = Q * M
                     for (int j = 0; j < n; j++)
                     {
-                        H[j, k + 1] = NumOps.Add(H[j, k + 1], NumOps.Multiply(factor, H[j, i]));
-                    }
-
-                    // Track transformation in Q: Q = Q * M where M has 1s on diagonal,
-                    // and factor at position (k+1, i)
-                    for (int j = 0; j < n; j++)
-                    {
-                        Q[j, k + 1] = NumOps.Add(Q[j, k + 1], NumOps.Multiply(factor, Q[j, i]));
+                        int rowOff = j * n;
+                        h[rowOff + k + 1] += factor * h[rowOff + i];
+                        q[rowOff + k + 1] += factor * q[rowOff + i];
                     }
 
                     // Explicitly zero out
-                    H[i, k] = NumOps.Zero;
+                    h[i * n + k] = 0.0;
                 }
             }
         }
-
-        return (H, Q);
     }
 
     /// <summary>
@@ -325,119 +348,123 @@ public class HessenbergDecomposition<T> : MatrixDecompositionBase<T>
     private (Matrix<T> H, Matrix<T> Q) ComputeHessenbergLanczos(Matrix<T> matrix)
     {
         var n = matrix.Rows;
-        var H = new Matrix<T>(n, n);
-        var Q = new Matrix<T>(n, n);
-
-        // Initialize first Lanczos vector (normalized)
-        var v = new Vector<T>(n);
-        v[0] = NumOps.One;
-
-        // Store Lanczos vectors as columns of Q
-        for (int i = 0; i < n; i++)
+        if (n == 0)
         {
-            Q[i, 0] = v[i];
+            return (new Matrix<T>(0, 0), new Matrix<T>(0, 0));
         }
 
-        Vector<T> vPrev = new Vector<T>(n);
+        if (typeof(T) == typeof(double))
+        {
+            var hMat = new Matrix<T>(n, n);
+            var qMat = new Matrix<T>(n, n);
+            var aSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+            ComputeHessenbergLanczosDouble(
+                aSpan,
+                Unsafe.As<Matrix<T>, Matrix<double>>(ref hMat).AsWritableSpan(),
+                Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsWritableSpan(),
+                n);
+            return (hMat, qMat);
+        }
+
+        var aDouble = Tensor<T>.FromMatrix(matrix).Contiguous().Cast<double>().Data.Span;
+        var hArr = new double[n * n];
+        var qArr = new double[n * n];
+        ComputeHessenbergLanczosDouble(aDouble, hArr, qArr, n);
+        return (
+            new Tensor<double>(hArr, new[] { n, n }).Cast<T>().ToMatrix(),
+            new Tensor<double>(qArr, new[] { n, n }).Cast<T>().ToMatrix());
+    }
+
+    private static void ComputeHessenbergLanczosDouble(
+        ReadOnlySpan<double> a,
+        Span<double> h,
+        Span<double> q,
+        int n)
+    {
+        const double breakdownTolerance = 1e-14;
+
+        // Store Lanczos basis vectors contiguously as rows of `basis` for SIMD dot/axpy,
+        // and mirror each normalized vector into the corresponding column of Q.
+        var basis = new double[n * n];
+        basis[0] = 1.0;
+        q[0] = 1.0;
+
+        var w = new double[n];
 
         for (int j = 0; j < n; j++)
         {
+            var v = new ReadOnlySpan<double>(basis, j * n, n);
+
             // w = A * v_j
-            var w = matrix.Multiply(v);
+            for (int i = 0; i < n; i++)
+            {
+                w[i] = DotDouble(a.Slice(i * n, n), v);
+            }
 
             // Orthogonalize against previous vector (if j > 0)
             if (j > 0)
             {
-                T beta = H[j, j - 1];
-                for (int i = 0; i < n; i++)
-                {
-                    w[i] = NumOps.Subtract(w[i], NumOps.Multiply(beta, vPrev[i]));
-                }
+                double prevBeta = h[j * n + (j - 1)];
+                AxpyDouble(w, new ReadOnlySpan<double>(basis, (j - 1) * n, n), -prevBeta);
             }
 
             // Compute alpha = v_j^T * w
-            T alpha = NumOps.Zero;
-            alpha = NumOps.Add(alpha, Engine.DotProduct(v, w));
-            H[j, j] = alpha;
+            double alpha = DotDouble(v, w);
+            h[j * n + j] = alpha;
 
             // w = w - alpha * v_j
-            for (int i = 0; i < n; i++)
-            {
-                w[i] = NumOps.Subtract(w[i], NumOps.Multiply(alpha, v[i]));
-            }
+            AxpyDouble(w, v, -alpha);
 
             // Full reorthogonalization against all previous vectors for stability
             for (int k = 0; k <= j; k++)
             {
-                T dot = NumOps.Zero;
-                { var _e28 = new Vector<T>(n); for (int _i = 0; _i < n; _i++) _e28[_i] = Q[_i, k]; dot = NumOps.Add(dot, Engine.DotProduct(w, _e28)); }
-                for (int i = 0; i < n; i++)
-                {
-                    w[i] = NumOps.Subtract(w[i], NumOps.Multiply(dot, Q[i, k]));
-                }
+                var qk = new ReadOnlySpan<double>(basis, k * n, n);
+                double dot = DotDouble(w, qk);
+                AxpyDouble(w, qk, -dot);
             }
 
             if (j < n - 1)
             {
                 // Compute beta = ||w||
-                T beta = NumOps.Zero;
-                beta = NumOps.Add(beta, Engine.DotProduct(w, w));
-                beta = NumOps.Sqrt(beta);
-
-                H[j, j + 1] = beta;
-                H[j + 1, j] = beta;
+                double beta = Math.Sqrt(DotDouble(w, w));
+                h[j * n + (j + 1)] = beta;
+                h[(j + 1) * n + j] = beta;
 
                 // Check for breakdown
-                if (NumOps.LessThan(beta, NumOps.FromDouble(1e-14)))
+                if (beta < breakdownTolerance)
                 {
-                    // Breakdown: restart with a random vector orthogonal to current subspace
-                    w = new Vector<T>(n);
-                    w[(j + 1) % n] = NumOps.One;
+                    Array.Clear(w, 0, n);
+                    w[(j + 1) % n] = 1.0;
 
-                    // Orthogonalize against all previous vectors
                     for (int k = 0; k <= j; k++)
                     {
-                        T dot = NumOps.Zero;
-                        { var _e30 = new Vector<T>(n); for (int _i = 0; _i < n; _i++) _e30[_i] = Q[_i, k]; dot = NumOps.Add(dot, Engine.DotProduct(w, _e30)); }
-                        for (int i = 0; i < n; i++)
-                        {
-                            w[i] = NumOps.Subtract(w[i], NumOps.Multiply(dot, Q[i, k]));
-                        }
+                        var qk = new ReadOnlySpan<double>(basis, k * n, n);
+                        double dot = DotDouble(w, qk);
+                        AxpyDouble(w, qk, -dot);
                     }
 
-                    // Recompute norm
-                    beta = NumOps.Zero;
-                    beta = NumOps.Add(beta, Engine.DotProduct(w, w));
-                    beta = NumOps.Sqrt(beta);
-
-                    if (NumOps.LessThan(beta, NumOps.FromDouble(1e-14)))
+                    beta = Math.Sqrt(DotDouble(w, w));
+                    if (beta < breakdownTolerance)
                     {
                         // Complete breakdown, fill remaining with identity-like structure
                         for (int jj = j + 1; jj < n; jj++)
                         {
-                            Q[jj, jj] = NumOps.One;
+                            q[jj * n + jj] = 1.0;
                         }
                         break;
                     }
                 }
 
-                // v_{j+1} = w / beta
-                vPrev = v;
-                v = new Vector<T>(n);
+                // v_{j+1} = w / beta and store in basis row (j+1) and column (j+1) of Q
+                var nextV = new Span<double>(basis, (j + 1) * n, n);
                 for (int i = 0; i < n; i++)
                 {
-                    v[i] = NumOps.Divide(w[i], beta);
-                }
-
-                // Store in Q
-                for (int i = 0; i < n; i++)
-                {
-                    Q[i, j + 1] = v[i];
+                    double val = w[i] / beta;
+                    nextV[i] = val;
+                    q[i * n + (j + 1)] = val;
                 }
             }
         }
-
-        return (H, Q);
     }
 
     /// <summary>

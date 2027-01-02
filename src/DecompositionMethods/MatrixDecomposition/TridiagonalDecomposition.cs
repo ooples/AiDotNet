@@ -248,6 +248,13 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         // Solve tridiagonal system T * x = y in-place using Thomas algorithm
+        SolveTridiagonalInPlaceDouble(tSpan, xSpan, n);
+
+        return result;
+    }
+
+    private static void SolveTridiagonalInPlaceDouble(ReadOnlySpan<double> tSpan, Span<double> xSpan, int n)
+    {
         const int maxStackAllocSize = 256;
         double[]? dArr = n > maxStackAllocSize ? new double[n] : null;
         Span<double> d = dArr is not null ? dArr : stackalloc double[n];
@@ -265,8 +272,6 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
         {
             xSpan[i] = (xSpan[i] - tSpan[i * n + (i + 1)] * xSpan[i + 1]) / d[i];
         }
-
-        return result;
     }
 
     /// <summary>
@@ -286,28 +291,27 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     private Vector<T> SolveTridiagonal(Vector<T> b)
     {
         int n = TMatrix.Rows;
-        Vector<T> x = new(n);
-        Vector<T> d = new(n);
-        Vector<T> temp = new(n);
-
-        // Forward elimination
-        d[0] = TMatrix[0, 0];
-        x[0] = b[0];
-        for (int i = 1; i < n; i++)
+        if (n == 0)
         {
-            temp[i] = NumOps.Divide(TMatrix[i, i - 1], d[i - 1]);
-            d[i] = NumOps.Subtract(TMatrix[i, i], NumOps.Multiply(temp[i], TMatrix[i - 1, i]));
-            x[i] = NumOps.Subtract(b[i], NumOps.Multiply(temp[i], x[i - 1]));
+            return new Vector<T>(0);
         }
 
-        // Back substitution
-        x[n - 1] = NumOps.Divide(x[n - 1], d[n - 1]);
-        for (int i = n - 2; i >= 0; i--)
+        if (typeof(T) == typeof(double))
         {
-            x[i] = NumOps.Divide(NumOps.Subtract(x[i], NumOps.Multiply(TMatrix[i, i + 1], x[i + 1])), d[i]);
+            var result = new Vector<T>(n);
+            var tMat = TMatrix;
+            var tSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref tMat).AsSpan();
+            var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+            var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+            bSpan.CopyTo(xSpan);
+            SolveTridiagonalInPlaceDouble(tSpan, xSpan, n);
+            return result;
         }
 
-        return x;
+        var tDouble = Tensor<T>.FromMatrix(TMatrix).Contiguous().Cast<double>().Data.Span;
+        var xDouble = Tensor<T>.FromVector(b).Contiguous().Cast<double>();
+        SolveTridiagonalInPlaceDouble(tDouble, xDouble.AsWritableSpan(), n);
+        return xDouble.Cast<T>().ToVector();
     }
 
     /// <summary>
