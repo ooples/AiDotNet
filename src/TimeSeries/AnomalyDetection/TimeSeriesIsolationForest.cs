@@ -154,9 +154,9 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
         var scores = ComputeAnomalyScores(features);
 
         // Set threshold based on contamination rate
-        var sortedScores = scores.OrderByDescending(s => _numOps.ToDouble(s)).ToList();
-        int thresholdIndex = (int)(_options.ContaminationRate * sortedScores.Count);
-        _anomalyThreshold = _numOps.ToDouble(sortedScores[Math.Min(thresholdIndex, sortedScores.Count - 1)]);
+        var sortedScores = ConversionsHelper.ToDoubles<T>(scores.AsSpan()).OrderByDescending(s => s).ToArray();
+        int thresholdIndex = (int)(_options.ContaminationRate * sortedScores.Length);
+        _anomalyThreshold = sortedScores[Math.Min(thresholdIndex, sortedScores.Length - 1)];
 
         // Store ModelParameters for GetParameters() — use anomaly threshold + tree count
         ModelParameters = new Vector<T>(2);
@@ -337,11 +337,12 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
         int featureIndex = _random.Next(data.Columns);
 
         // Find min and max for this feature
+        var colValues = ConversionsHelper.ToDoubles<T>(data.GetColumn(featureIndex).AsSpan());
         double minVal = double.MaxValue;
         double maxVal = double.MinValue;
         for (int i = 0; i < n; i++)
         {
-            double val = _numOps.ToDouble(data[i, featureIndex]);
+            double val = colValues[i];
             minVal = Math.Min(minVal, val);
             maxVal = Math.Max(maxVal, val);
         }
@@ -361,7 +362,7 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
 
         for (int i = 0; i < n; i++)
         {
-            if (_numOps.ToDouble(data[i, featureIndex]) < splitValue)
+            if (colValues[i] < splitValue)
                 leftIndices.Add(i);
             else
                 rightIndices.Add(i);
@@ -386,7 +387,7 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
 
     private Vector<T> ComputeAnomalyScores(Matrix<T> features)
     {
-        var scores = new Vector<T>(features.Rows);
+        var rawScores = new double[features.Rows];
         double c = ComputeC(_effectiveSampleSize);
 
         for (int i = 0; i < features.Rows; i++)
@@ -404,11 +405,10 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
             // Anomaly score: s(x, n) = 2^(-E(h(x))/c(n)). A one-row subsample has c(1) = 0 and every path length 0,
             // so the ratio is 0/0; such a forest cannot tell any point apart and every point gets the neutral 0.5
             // (2^-1), as sklearn's IsolationForest does (np.divide(..., out=ones, where=denominator != 0)).
-            double score = c == 0.0 ? 0.5 : Math.Pow(2, -avgPathLength / c);
-            scores[i] = _numOps.FromDouble(score);
+            rawScores[i] = c == 0.0 ? 0.5 : Math.Pow(2, -avgPathLength / c);
         }
 
-        return scores;
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(rawScores));
     }
 
     private double ComputePathLength(IsolationTree<T> tree, Vector<T> sample, int currentDepth)

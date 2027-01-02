@@ -212,6 +212,7 @@ public class SITrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TOu
 
         var regWeightT = NumOps.FromDouble(regWeight);
         var replayLr = NumOps.Multiply(learningRate, NumOps.FromDouble(replayLrFactor));
+        var lossComparer = Comparer<T>.Default;
 
         for (int epoch = 0; epoch < epochsPerTask; epoch++)
         {
@@ -334,7 +335,7 @@ public class SITrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TOu
                 epochRegLoss = Engine.Mean(Engine.Multiply(new Vector<T>(batchRegLosses), regWeightT));
             }
 
-            var totalEpochLoss = NumOps.Add(epochTaskLoss, epochRegLoss);
+            var totalEpochLoss = Engine.Sum(new Vector<T>(new[] { epochTaskLoss, epochRegLoss }));
             lossHistory.Add(totalEpochLoss);
             regLossHistory.Add(epochRegLoss);
 
@@ -346,7 +347,7 @@ public class SITrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TOu
                 validationLoss = valResult.Loss;
 
                 // Early stopping check
-                if (NumOps.Compare(valResult.Loss, bestValidationLoss) < 0)
+                if (lossComparer.Compare(valResult.Loss, bestValidationLoss) < 0)
                 {
                     bestValidationLoss = valResult.Loss;
                     epochsWithoutImprovement = 0;

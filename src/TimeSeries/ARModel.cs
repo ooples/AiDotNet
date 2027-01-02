@@ -724,26 +724,18 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         }
 
         // Create an extended history that will include predictions
-        Vector<T> extendedHistory = new Vector<T>(history.Length + horizon);
-        for (int i = 0; i < history.Length; i++)
-        {
-            extendedHistory[i] = history[i];
-        }
+        var extendedHistory = new Vector<T>(history.Length + horizon);
+        var extendedSpan = extendedHistory.AsWritableSpan();
+        history.AsSpan().CopyTo(extendedSpan);
 
         // Generate predictions one by one
         for (int t = history.Length; t < extendedHistory.Length; t++)
         {
-            extendedHistory[t] = PredictAtIndex(extendedHistory, t, timeOffset, phi, mean);
+            extendedSpan[t] = PredictAtIndex(extendedHistory, t, timeOffset, phi, mean);
         }
 
         // Extract just the forecasted values
-        Vector<T> forecast = new Vector<T>(horizon);
-        for (int i = 0; i < horizon; i++)
-        {
-            forecast[i] = extendedHistory[history.Length + i];
-        }
-
-        return forecast;
+        return new Vector<T>(extendedSpan.Slice(history.Length, horizon).ToArray());
     }
 
     /// <summary>

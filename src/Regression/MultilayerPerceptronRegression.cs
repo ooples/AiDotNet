@@ -229,18 +229,24 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
             // for the weights and the biases alike (scikit-learn's MLP). This used to draw U(-0.5, 0.5) and scale
             // the weights by sqrt(2 / (in + out)), a bound sqrt(12) times too small, and left the biases unscaled.
             double bound = Math.Sqrt(6.0 / (inputSize + outputSize));
-            Matrix<T> weight = new Matrix<T>(outputSize, inputSize);
-            Vector<T> bias = new Vector<T>(outputSize);
+            var weightDoubles = new double[outputSize * inputSize];
+            var biasDoubles = new double[outputSize];
 
             for (int r = 0; r < outputSize; r++)
             {
+                int rowOffset = r * inputSize;
                 for (int c = 0; c < inputSize; c++)
                 {
-                    weight[r, c] = NumOps.FromDouble(bound * (2.0 * random.NextDouble() - 1.0));
+                    weightDoubles[rowOffset + c] = bound * (2.0 * random.NextDouble() - 1.0);
                 }
 
-                bias[r] = NumOps.FromDouble(bound * (2.0 * random.NextDouble() - 1.0));
+                biasDoubles[r] = bound * (2.0 * random.NextDouble() - 1.0);
             }
+
+            Matrix<T> weight = RegressionEngineOps2.FromRowMajor(
+                Vector<T>.Wrap(Array.ConvertAll(weightDoubles, NumOps.FromDouble)),
+                outputSize, inputSize);
+            Vector<T> bias = Vector<T>.Wrap(Array.ConvertAll(biasDoubles, NumOps.FromDouble));
 
             _weights.Add(weight);
             _biases.Add(bias);

@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Kernels;
@@ -221,14 +223,32 @@ public class MaternKernel<T> : IKernelFunction<T>
         }
 
         // General nu needs the modified Bessel function K_nu, which has no engine op yet.
-        // Compute Euclidean distance
-        double r = 0;
-        for (int i = 0; i < x1.Length; i++)
+        // Compute Euclidean distance using the vectorized engine (or a direct double span fast path on CPU).
+        var generalEngine = AiDotNetEngine.Current;
+        double r;
+        if (generalEngine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && typeof(T) == typeof(double))
         {
-            double diff = _numOps.ToDouble(x1[i]) - _numOps.ToDouble(x2[i]);
-            r += diff * diff;
+            int n = x1.Length;
+            ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+            ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+            double sq = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                sq += d * d;
+            }
+            r = Math.Sqrt(sq);
         }
-        r = Math.Sqrt(r);
+        else
+        {
+            using (new NoGradScope<double>())
+            {
+                var x1Double = new Vector<double>(ConversionsHelper.ToDoubles<T>(x1.AsSpan()));
+                var x2Double = new Vector<double>(ConversionsHelper.ToDoubles<T>(x2.AsSpan()));
+                var diff = generalEngine.Subtract(x1Double, x2Double);
+                r = Math.Sqrt(generalEngine.DotProduct(diff, diff));
+            }
+        }
 
         double result = ComputeMatern(r);
         return _numOps.FromDouble(result);

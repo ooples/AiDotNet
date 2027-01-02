@@ -754,7 +754,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         if (v != null)
         {
             w.Write(v.Length);
-            for (int i = 0; i < v.Length; i++) w.Write(NumOps.ToDouble(v[i]));
+            double[] doubles = Array.ConvertAll(v.ToArray(), NumOps.ToDouble);
+            for (int i = 0; i < doubles.Length; i++) w.Write(doubles[i]);
         }
     }
 
@@ -762,8 +763,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         if (!r.ReadBoolean()) return null;
         int len = r.ReadInt32();
-        var v = new Vector<T>(len);
-        for (int i = 0; i < len; i++) v[i] = NumOps.FromDouble(r.ReadDouble());
-        return v;
+        var doubles = new double[len];
+        for (int i = 0; i < len; i++) doubles[i] = r.ReadDouble();
+        return Vector<T>.Wrap(Array.ConvertAll(doubles, NumOps.FromDouble));
     }
 }

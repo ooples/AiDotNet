@@ -1088,9 +1088,10 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
 
             // Recursive forecasting requires the final observed targets as its initial lag state.
             writer.Write(_trainingTargetTail.Count);
-            foreach (T value in _trainingTargetTail)
+            double[] targetTailDoubles = Array.ConvertAll(_trainingTargetTail.ToArray(), NumOps.ToDouble);
+            for (int i = 0; i < targetTailDoubles.Length; i++)
             {
-                writer.Write(NumOps.ToDouble(value));
+                writer.Write(targetTailDoubles[i]);
             }
             writer.Write(_trainingRowCount);
 
@@ -1196,11 +1197,12 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
                     $"The serialized training-target tail is invalid or truncated ({targetTailCount} values).");
             }
 
-            _trainingTargetTail = new List<T>(targetTailCount);
+            var targetTailDoubles = new double[targetTailCount];
             for (int i = 0; i < targetTailCount; i++)
             {
-                _trainingTargetTail.Add(NumOps.FromDouble(reader.ReadDouble()));
+                targetTailDoubles[i] = reader.ReadDouble();
             }
+            _trainingTargetTail = new List<T>(Array.ConvertAll(targetTailDoubles, NumOps.FromDouble));
             _trainingRowCount = reader.ReadInt32();
             if (_trainingRowCount < 0)
             {

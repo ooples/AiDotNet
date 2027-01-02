@@ -435,28 +435,41 @@ public class SelfSupervisedLearningSession<T>
             return 0;
         }
 
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         var validationFeatures = _method.Encode(validationData);
         var numVal = validationFeatures.Shape[0];
         var numTrain = _cachedTrainingFeatures.Shape[0];
         var dim = validationFeatures.Shape[1];
 
+        // Cap per-chunk workspace to ~2 MiB of doubles (256K elements) so validation over large
+        // cached feature banks stays memory-bounded instead of materializing full [numTrain, dim] buffers.
+        const int MaxChunkElements = 256 * 1024;
+        int chunkRows = Math.Max(1, Math.Min(numTrain, MaxChunkElements / Math.Max(1, dim)));
+
         int correctCount = 0;
+        var distances = new (double distance, int label)[numTrain];
+        int topK = Math.Max(0, Math.Min(k, numTrain));
 
         for (int v = 0; v < numVal; v++)
         {
-            // Compute distances to all training samples
-            var distances = new (double distance, int label)[numTrain];
+            var vRow = Engine.TensorSlice(validationFeatures, new[] { v, 0 }, new[] { 1, dim }).Cast<double>();
 
-            for (int t = 0; t < numTrain; t++)
+            // Compute squared Euclidean distances to training samples in bounded row chunks
+            for (int start = 0; start < numTrain; start += chunkRows)
             {
-                double dist = 0;
-                for (int d = 0; d < dim; d++)
+                int count = Math.Min(chunkRows, numTrain - start);
+                var trainChunk = Engine.TensorSlice(_cachedTrainingFeatures, new[] { start, 0 }, new[] { count, dim }).Cast<double>();
+                var vRowBroadcast = count == 1 ? vRow : Engine.TensorBroadcastTo(vRow, new[] { count, dim });
+                var diff = Engine.TensorSubtract(vRowBroadcast, trainChunk);
+                var distTensor = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
+                var distChunk = (distTensor.IsContiguous ? distTensor : distTensor.Contiguous()).AsSpan();
+
+                for (int t = 0; t < count; t++)
                 {
-                    var diff = NumOps.ToDouble(validationFeatures[v, d]) -
-                               NumOps.ToDouble(_cachedTrainingFeatures[t, d]);
-                    dist += diff * diff;
+                    int trainIdx = start + t;
+                    distances[trainIdx] = (distChunk[t], _cachedTrainingLabels[trainIdx]);
                 }
-                distances[t] = (dist, _cachedTrainingLabels[t]);
             }
 
             // Find k nearest neighbors
@@ -464,7 +477,7 @@ public class SelfSupervisedLearningSession<T>
 
             // Majority vote among k nearest
             var labelCounts = new Dictionary<int, int>();
-            for (int i = 0; i < Math.Min(k, numTrain); i++)
+            for (int i = 0; i < topK; i++)
             {
                 var label = distances[i].label;
                 labelCounts[label] = labelCounts.GetValueOrDefault(label, 0) + 1;
@@ -518,11 +531,10 @@ public class SelfSupervisedLearningSession<T>
 
     private static void SaveParameters(string path, Vector<T> parameters)
     {
-        var doubleParams = new double[parameters.Length];
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            doubleParams[i] = NumOps.ToDouble(parameters[i]);
-        }
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var doubleParams = parameters.Length > 0
+            ? Tensor<T>.FromVector(parameters).Cast<double>().ToArray()
+            : Array.Empty<double>();
         File.WriteAllBytes(path, DoubleArrayToBytes(doubleParams));
     }
 
@@ -572,12 +584,14 @@ public class SelfSupervisedLearningSession<T>
 
         var paramBytes = File.ReadAllBytes(paramsPath);
         var doubleParams = BytesToDoubleArray(paramBytes);
-        var parameters = new T[doubleParams.Length];
-        for (int i = 0; i < doubleParams.Length; i++)
+        Vector<T> loadedParameters;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            parameters[i] = NumOps.FromDouble(doubleParams[i]);
+            loadedParameters = doubleParams.Length > 0
+                ? Tensor<double>.FromVector(new Vector<double>(doubleParams)).Cast<T>().ToVector()
+                : new Vector<T>(0);
         }
-        encoder.UpdateParameters(new Vector<T>(parameters));
+        encoder.UpdateParameters(loadedParameters);
 
         // Deserialize config
         var config = JsonSerializer.Deserialize<SelfSupervisedLearningConfig<T>>(checkpointData.ConfigJson)

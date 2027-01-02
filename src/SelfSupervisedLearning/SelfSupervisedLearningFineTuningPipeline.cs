@@ -71,13 +71,17 @@ public class SelfSupervisedLearningFineTuningPipeline<T>
         var rng = RandomHelper.Shared;
         var scale = Math.Sqrt(2.0 / encoderOutputDim);
 
-        _classifierWeights = new T[encoderOutputDim * numClasses];
-        _classifierBias = new T[numClasses];
-
-        for (int i = 0; i < _classifierWeights.Length; i++)
+        var rawWeights = new double[encoderOutputDim * numClasses];
+        for (int i = 0; i < rawWeights.Length; i++)
         {
-            _classifierWeights[i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
+            rawWeights[i] = (rng.NextDouble() * 2 - 1) * scale;
         }
+
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            _classifierWeights = new Tensor<double>(rawWeights, new[] { rawWeights.Length }).Cast<T>().ToArray();
+        }
+        _classifierBias = new T[numClasses];
     }
 
     /// <summary>

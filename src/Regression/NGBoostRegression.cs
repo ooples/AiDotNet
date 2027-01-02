@@ -456,17 +456,21 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public async Task<Matrix<T>> PredictQuantilesAsync(Matrix<T> input, Vector<double> quantiles)
     {
         var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
-        var result = new Matrix<T>(input.Rows, quantiles.Length);
+        var quantilesT = Array.ConvertAll(quantiles.ToArray(), NumOps.FromDouble);
+        int rows = input.Rows;
+        int cols = quantilesT.Length;
+        var flat = new T[rows * cols];
 
-        for (int i = 0; i < input.Rows; i++)
+        for (int i = 0; i < rows; i++)
         {
-            for (int q = 0; q < quantiles.Length; q++)
+            int rowOffset = i * cols;
+            for (int q = 0; q < cols; q++)
             {
-                result[i, q] = distributions[i].InverseCdf(NumOps.FromDouble(quantiles[q]));
+                flat[rowOffset + q] = distributions[i].InverseCdf(quantilesT[q]);
             }
         }
 
-        return result;
+        return RegressionEngineOps2.FromRowMajor(Vector<T>.Wrap(flat), rows, cols);
     }
 
     /// <summary>

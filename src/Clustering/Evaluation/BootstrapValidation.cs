@@ -82,7 +82,7 @@ public class BootstrapValidation<T>
             : RandomHelper.CreateSecureRandom();
 
         var silhouetteScores = new List<double>();
-        var inertiaValues = new List<double>();
+        var inertiaValuesT = new List<T>();
         var daviesBouldinScores = new List<double>();
         var calinskiHarabaszScores = new List<double>();
 
@@ -115,8 +115,10 @@ public class BootstrapValidation<T>
             silhouetteScores.Add(silhouetteMetric.Compute(bootstrapSample, labels));
             daviesBouldinScores.Add(daviesBouldinMetric.Compute(bootstrapSample, labels));
             calinskiHarabaszScores.Add(calinskiHarabaszMetric.Compute(bootstrapSample, labels));
-            if (kmeans.Inertia is { } inertia) inertiaValues.Add(_numOps.ToDouble(inertia));
+            if (kmeans.Inertia is { } inertia) inertiaValuesT.Add(inertia);
         }
+
+        var inertiaValues = new List<double>(ConversionsHelper.ToDoubles<T>(inertiaValuesT.ToArray()));
 
         return new BootstrapResult
         {

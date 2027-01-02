@@ -145,20 +145,26 @@ public class NegativeSiSnrLoss<T> : LossFunctionBase<T>
         // Hungarian method. The mask is a constant, so the gradient flows only through the chosen pairs.
         var choice = new Tensor<T>(new[] { batch, sources, sources });
         var cost = new double[sources, sources];
+        var pairDoubles = pairs.Cast<double>().AsSpan();
+        var choiceSpan = choice.AsWritableSpan();
+        var one = NumOps.One;
+        int stride = sources * sources;
         for (int b = 0; b < batch; b++)
         {
+            int batchOffset = b * stride;
             for (int i = 0; i < sources; i++)
             {
+                int rowOffset = batchOffset + i * sources;
                 for (int j = 0; j < sources; j++)
                 {
-                    double score = NumOps.ToDouble(pairs[b, i, j]);
+                    double score = pairDoubles[rowOffset + j];
                     // A NaN score must not stall the assignment; it can only be chosen as a last resort.
                     cost[i, j] = double.IsNaN(score) ? double.MaxValue / 4 : -score;
                 }
             }
 
             int[] assignment = MinimumCostAssignment(cost, sources);
-            for (int i = 0; i < sources; i++) choice[b, i, assignment[i]] = NumOps.One;
+            for (int i = 0; i < sources; i++) choiceSpan[batchOffset + i * sources + assignment[i]] = one;
         }
 
         var chosen = Engine.ReduceSum(Engine.TensorMultiply(pairs, choice), new[] { 1, 2 }, keepDims: false);

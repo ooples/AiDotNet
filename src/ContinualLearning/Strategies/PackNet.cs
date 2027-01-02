@@ -331,9 +331,13 @@ public class PackNet<T, TInput, TOutput> : ContinualLearningStrategyBase<T, TInp
             return mask;
         }
 
+        // Bulk-convert importance and parameter magnitudes to double before sorting/thresholding
+        var importanceDoubles = importance.AsTensor().Cast<double>().ToArray();
+        var parameterMagnitudes = Engine.TensorAbs(parameters.AsTensor()).Cast<double>().ToArray();
+
         // Sort available parameters by importance
         var sortedIndices = availableIndices
-            .OrderByDescending(i => Convert.ToDouble(importance[i]))
+            .OrderByDescending(i => importanceDoubles[i])
             .ToList();
 
         // Keep top (1 - pruneRatio) fraction
@@ -343,10 +347,9 @@ public class PackNet<T, TInput, TOutput> : ContinualLearningStrategyBase<T, TInp
         for (int i = 0; i < keepCount; i++)
         {
             int paramIdx = sortedIndices[i];
-            double magnitude = Math.Abs(Convert.ToDouble(parameters[paramIdx]));
 
             // Only keep if above minimum magnitude
-            if (magnitude >= minMagnitude)
+            if (parameterMagnitudes[paramIdx] >= minMagnitude)
             {
                 mask[paramIdx] = true;
             }

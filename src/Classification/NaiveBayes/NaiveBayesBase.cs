@@ -119,11 +119,7 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
         if (Options.ClassPriors != null && Options.ClassPriors.Length == NumClasses)
         {
             // Use custom priors
-            var priors = new Vector<T>(NumClasses);
-            for (int c = 0; c < NumClasses; c++)
-            {
-                priors[c] = NumOps.FromDouble(Options.ClassPriors[c]);
-            }
+            var priors = Vector<T>.Wrap(Array.ConvertAll(Options.ClassPriors, NumOps.FromDouble));
 
             LogPriors = NumClasses == 0 ? priors : engine.TensorLog(priors.AsTensor()).ToVector();
         }

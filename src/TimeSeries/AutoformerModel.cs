@@ -411,7 +411,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
     protected override void SerializeCore(BinaryWriter writer)
     {
         writer.Write(_trainingSeries.Length);
-        for (int i = 0; i < _trainingSeries.Length; i++) writer.Write(_numOps.ToDouble(_trainingSeries[i]));
+        foreach (double v in ConversionsHelper.ToDoubles<T>(_trainingSeries.AsSpan())) writer.Write(v);
         writer.Write(_scaleMean);
         writer.Write(_scaleStd);
     }
@@ -420,8 +420,9 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
     protected override void DeserializeCore(BinaryReader reader)
     {
         int length = reader.ReadInt32();
-        _trainingSeries = new Vector<T>(length);
-        for (int i = 0; i < length; i++) _trainingSeries[i] = _numOps.FromDouble(reader.ReadDouble());
+        var raw = new double[length];
+        for (int i = 0; i < length; i++) raw[i] = reader.ReadDouble();
+        _trainingSeries = new Vector<T>(ConversionsHelper.FromDoubles<T>(raw));
         _scaleMean = reader.ReadDouble();
         _scaleStd = reader.ReadDouble();
     }

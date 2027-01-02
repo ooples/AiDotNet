@@ -151,10 +151,10 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     public Matrix<T> SampleForecasts(Vector<T> history, int steps)
     {
         var paths = Paths(history, steps);
-        var result = new Matrix<T>(paths.Length, steps);
+        var raw = new double[paths.Length * steps];
         for (int s = 0; s < paths.Length; s++)
-            for (int h = 0; h < steps; h++) result[s, h] = _numOps.FromDouble(paths[s][h]);
-        return result;
+            Array.Copy(paths[s], 0, raw, s * steps, steps);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { paths.Length, steps }).ToMatrix();
     }
 
     /// <summary>The point forecast of the <paramref name="steps"/> values after <paramref name="history"/>: the median
@@ -184,9 +184,9 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
         var result = new Dictionary<double, Vector<T>>();
         foreach (double q in quantiles)
         {
-            var values = new Vector<T>(steps);
-            for (int h = 0; h < steps; h++) values[h] = _numOps.FromDouble(ChronosT5<T>.Quantile(paths.Select(p => p[h]), q));
-            result[q] = values;
+            var raw = new double[steps];
+            for (int h = 0; h < steps; h++) raw[h] = ChronosT5<T>.Quantile(paths.Select(p => p[h]), q);
+            result[q] = new Vector<T>(ConversionsHelper.FromDoubles<T>(raw));
         }
         return result;
     }
@@ -245,15 +245,16 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     protected override void SerializeCore(BinaryWriter writer)
     {
         writer.Write(_trainingSeries.Length);
-        for (int i = 0; i < _trainingSeries.Length; i++) writer.Write(_numOps.ToDouble(_trainingSeries[i]));
+        foreach (double v in ConversionsHelper.ToDoubles<T>(_trainingSeries.AsSpan())) writer.Write(v);
     }
 
     /// <inheritdoc />
     protected override void DeserializeCore(BinaryReader reader)
     {
         int length = reader.ReadInt32();
-        _trainingSeries = new Vector<T>(length);
-        for (int i = 0; i < length; i++) _trainingSeries[i] = _numOps.FromDouble(reader.ReadDouble());
+        var raw = new double[length];
+        for (int i = 0; i < length; i++) raw[i] = reader.ReadDouble();
+        _trainingSeries = new Vector<T>(ConversionsHelper.FromDoubles<T>(raw));
     }
 }
 

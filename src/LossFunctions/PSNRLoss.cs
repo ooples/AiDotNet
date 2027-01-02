@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
@@ -59,14 +60,19 @@ public class PSNRLoss<T> : LossFunctionBase<T>
             return ComputeBatchedPsnrDirectCpu(predicted.AsSpan(), actual.AsSpan(), batch: 1, inner: predicted.Length, _weight * Scale);
         }
 
-        double sum = 0;
-        for (int i = 0; i < predicted.Length; i++)
+        if (predicted.Length == 0)
         {
-            double diff = NumOps.ToDouble(predicted[i]) - NumOps.ToDouble(actual[i]);
-            sum += diff * diff;
+            return NumOps.FromDouble(_weight * Scale * Math.Log(Epsilon));
         }
-        double mse = predicted.Length == 0 ? 0 : sum / predicted.Length;
-        return NumOps.FromDouble(_weight * Scale * Math.Log(mse + Epsilon));
+
+        using (new NoGradScope<double>())
+        {
+            var predDouble = new Vector<double>(ConversionsHelper.ToDoubles<T>(predicted.AsSpan()));
+            var actualDouble = new Vector<double>(ConversionsHelper.ToDoubles<T>(actual.AsSpan()));
+            var diff = Engine.Subtract(predDouble, actualDouble);
+            double mse = Engine.DotProduct(diff, diff) / predicted.Length;
+            return NumOps.FromDouble(_weight * Scale * Math.Log(mse + Epsilon));
+        }
     }
 
     /// <inheritdoc />

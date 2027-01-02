@@ -209,6 +209,7 @@ public class GEMTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
         // Track accumulated task gradient for storing after training
         Vector<T>? accumulatedTaskGradient = null;
         int gradientAccumulationCount = 0;
+        var lossComparer = Comparer<T>.Default;
 
         for (int epoch = 0; epoch < epochsPerTask; epoch++)
         {
@@ -332,7 +333,7 @@ public class GEMTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 validationLoss = valResult.Loss;
 
                 // Early stopping check
-                if (NumOps.Compare(valResult.Loss, bestValidationLoss) < 0)
+                if (lossComparer.Compare(valResult.Loss, bestValidationLoss) < 0)
                 {
                     bestValidationLoss = valResult.Loss;
                     epochsWithoutImprovement = 0;

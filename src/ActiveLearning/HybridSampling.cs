@@ -48,6 +48,7 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
 {
     private readonly INumericOperations<T> _numOps;
     private readonly List<(IActiveLearningStrategy<T> Strategy, double Weight)> _strategies;
+    private readonly T[] _strategyWeights;
     private readonly CombinationMethod _method;
 
     private bool _useBatchDiversity;
@@ -95,6 +96,10 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
         {
             throw new ArgumentException("At least one strategy must be provided.", nameof(strategies));
         }
+
+        _strategyWeights = new Tensor<double>(_strategies.Select(s => s.Weight).ToArray(), new[] { _strategies.Count })
+            .Cast<T>()
+            .ToArray();
     }
 
     /// <summary>
@@ -217,7 +222,7 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
         for (int s = 0; s < _strategies.Count; s++)
         {
             var scores = SamplePrefix(NormalizeScores(Tensor<T>.FromVector(allScores[s])), numSamples);
-            result = engine.TensorAdd(result, engine.TensorMultiplyScalar(scores, _numOps.FromDouble(_strategies[s].Weight)));
+            result = engine.TensorAdd(result, engine.TensorMultiplyScalar(scores, _strategyWeights[s]));
         }
 
         return result.ToVector();
@@ -240,7 +245,7 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
             var normalized = SamplePrefix(NormalizeScores(Tensor<T>.FromVector(allScores[s])), numSamples);
 
             // Add epsilon to avoid zero products, then apply weight as exponent
-            var weightedValue = engine.TensorPower(engine.TensorAddScalar(normalized, epsilon), _numOps.FromDouble(_strategies[s].Weight));
+            var weightedValue = engine.TensorPower(engine.TensorAddScalar(normalized, epsilon), _strategyWeights[s]);
             result = engine.TensorMultiply(result, weightedValue);
         }
 
@@ -261,21 +266,21 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
 
         for (int s = 0; s < _strategies.Count; s++)
         {
-            var scores = allScores[s];
+            var scoreDoubles = Tensor<T>.FromVector(allScores[s]).Cast<double>().AsSpan();
             var weight = _strategies[s].Weight;
 
             // Compute ranks with proper tie handling
-            var indexedScores = new List<(int Index, double Score)>();
+            var indexedScores = new List<(int Index, double Score)>(numSamples);
             for (int i = 0; i < numSamples; i++)
             {
-                indexedScores.Add((i, _numOps.ToDouble(scores[i])));
+                indexedScores.Add((i, scoreDoubles[i]));
             }
 
             // Sort by score descending
             var sorted = indexedScores.OrderByDescending(x => x.Score).ToList();
 
             // Assign average ranks for tied samples
-            var weightedRanks = new T[numSamples];
+            var weightedRanks = new double[numSamples];
             int pos = 0;
             while (pos < sorted.Count)
             {
@@ -287,16 +292,16 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
                 {
                     pos++;
                 }
-                // Borda ranks decrease by one per position. Weight their midpoint in double before converting to T.
+                // Borda ranks decrease by one per position. Weight their midpoint in double before bulk-converting to T.
                 double averageRank = numSamples - tieStart - (pos - tieStart - 1) * 0.5;
-                var weightedRank = _numOps.FromDouble(averageRank * weight);
+                double weightedRank = averageRank * weight;
                 for (int r = tieStart; r < pos; r++)
                 {
                     weightedRanks[sorted[r].Index] = weightedRank;
                 }
             }
 
-            result = engine.TensorAdd(result, new Tensor<T>(weightedRanks, new[] { numSamples }));
+            result = engine.TensorAdd(result, new Tensor<double>(weightedRanks, new[] { numSamples }).Cast<T>());
         }
 
         return result.ToVector();

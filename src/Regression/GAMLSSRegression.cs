@@ -695,9 +695,10 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         if (vec != null)
         {
             writer.Write(vec.Length);
-            for (int i = 0; i < vec.Length; i++)
+            double[] doubles = Array.ConvertAll(vec.ToArray(), NumOps.ToDouble);
+            for (int i = 0; i < doubles.Length; i++)
             {
-                writer.Write(NumOps.ToDouble(vec[i]));
+                writer.Write(doubles[i]);
             }
         }
     }
@@ -708,12 +709,12 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
         if (!hasValue) return null;
 
         int length = reader.ReadInt32();
-        var vec = new Vector<T>(length);
+        var doubles = new double[length];
         for (int i = 0; i < length; i++)
         {
-            vec[i] = NumOps.FromDouble(reader.ReadDouble());
+            doubles[i] = reader.ReadDouble();
         }
-        return vec;
+        return Vector<T>.Wrap(Array.ConvertAll(doubles, NumOps.FromDouble));
     }
 
 }

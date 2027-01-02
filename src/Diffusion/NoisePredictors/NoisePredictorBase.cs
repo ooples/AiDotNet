@@ -2630,13 +2630,12 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
         }
 
         var result = new Vector<T>(ParameterCountHelper.ToFlatVectorSize(total));
+        var destination = result.AsWritableSpan();
         int offset = 0;
         foreach (var slot in slots)
         {
-            for (int i = 0; i < slot.ScalarCount; i++)
-            {
-                result[offset++] = slot.ReadScalar(i);
-            }
+            slot.CopyTo(destination.Slice(offset, slot.ScalarCount));
+            offset += slot.ScalarCount;
         }
 
         return result;
@@ -2678,13 +2677,12 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
                 $"Expected {expected} parameters, got {parameters.Length}.", nameof(parameters));
         }
 
+        var source = parameters.AsSpan();
         int offset = 0;
         foreach (var slot in slots)
         {
-            for (int i = 0; i < slot.ScalarCount; i++)
-            {
-                slot.WriteScalar(i, parameters[offset++]);
-            }
+            slot.CopyFrom(source.Slice(offset, slot.ScalarCount));
+            offset += slot.ScalarCount;
         }
 
         // The inference gate's value memo is keyed by the input and the structure version, not the weights:

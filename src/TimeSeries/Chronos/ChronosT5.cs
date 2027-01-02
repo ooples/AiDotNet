@@ -212,9 +212,9 @@ internal sealed class ChronosT5<T>
 
     private static Tensor<T> Ids(int[] ids)
     {
-        var tensor = new Tensor<T>(new[] { ids.Length });
-        for (int i = 0; i < ids.Length; i++) tensor[i] = NumOps.FromDouble(ids[i]);
-        return tensor;
+        var raw = new double[ids.Length];
+        for (int i = 0; i < ids.Length; i++) raw[i] = ids[i];
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { ids.Length });
     }
 
     /// <summary>
