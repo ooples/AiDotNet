@@ -91,13 +91,7 @@ namespace AiDotNet.AutoML.NAS
             _attentionWeights = new Tensor<T>([_attentionHiddenSize, numArchitectureChoices]);
             _attentionGradients = new Matrix<T>(_attentionHiddenSize, numArchitectureChoices);
 
-            for (int i = 0; i < _attentionWeights.Shape[0]; i++)
-            {
-                for (int j = 0; j < _attentionWeights.Shape[1]; j++)
-                {
-                    _attentionWeights[i, j] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_attentionWeights.AsWritableSpan(), () => (_random.NextDouble() - 0.5) * 0.1);
 
             _performanceMemory = new Dictionary<string, T>();
 
@@ -335,32 +329,27 @@ namespace AiDotNet.AutoML.NAS
         public Vector<T> CreateContextVector()
         {
             var context = new Vector<T>(_attentionHiddenSize);
+            if (_attentionHiddenSize == 0)
+            {
+                return context;
+            }
 
+            Span<T> span = context.AsWritableSpan();
             if (_performanceMemory.Count > 0)
             {
                 // Simple context: average performance and recent trends
-                T avgPerformance = _ops.Zero;
-                foreach (var perf in _performanceMemory.Values)
-                {
-                    avgPerformance = _ops.Add(avgPerformance, perf);
-                }
-                avgPerformance = _ops.Divide(avgPerformance, _ops.FromDouble(_performanceMemory.Count));
+                var values = new Vector<T>(_performanceMemory.Values);
+                T avgPerformance = _ops.Divide(AiDotNetEngine.Current.Sum(values), _ops.FromDouble(values.Length));
 
-                context[0] = avgPerformance;
+                span[0] = avgPerformance;
 
                 // Fill rest with random exploration
-                for (int i = 1; i < context.Length; i++)
-                {
-                    context[i] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                }
+                ConversionsHelper.FillFromSamples(span.Slice(1), () => (_random.NextDouble() - 0.5) * 0.1);
             }
             else
             {
                 // Initial exploration: random context
-                for (int i = 0; i < context.Length; i++)
-                {
-                    context[i] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                }
+                ConversionsHelper.FillFromSamples(span, () => (_random.NextDouble() - 0.5) * 0.1);
             }
 
             return context;

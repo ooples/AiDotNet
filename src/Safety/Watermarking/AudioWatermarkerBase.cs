@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using AiDotNet.Helpers;
 using AiDotNet.Safety.Audio;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -310,18 +311,10 @@ public abstract class AudioWatermarkerBase<T> : AudioSafetyModuleBase<T>, IAudio
     }
 
     private double[] ToDoubles(Vector<T> samples)
-    {
-        var values = new double[samples.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(samples[i]);
-        return values;
-    }
+        => samples.Length == 0 ? Array.Empty<double>() : ConversionsHelper.ToDoubles<T>(samples.AsSpan());
 
     private Vector<T> FromDoubles(double[] values)
-    {
-        var result = new Vector<T>(values.Length);
-        for (int i = 0; i < values.Length; i++) result[i] = NumOps.FromDouble(values[i]);
-        return result;
-    }
+        => values.Length == 0 ? new Vector<T>(0) : new Vector<T>(ConversionsHelper.FromDoubles<T>(values));
 
     // Orthonormal DCT-II of a power-of-two frame through one complex FFT (Makhoul 1980).
     private static double[] Dct(double[] x)

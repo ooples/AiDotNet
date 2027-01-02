@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Safety.Image;
@@ -406,17 +407,8 @@ public abstract class ImageWatermarkerBase<T> : ImageSafetyModuleBase<T>, IImage
     }
 
     private double[] ToDoubles(Tensor<T> image)
-    {
-        var data = image.ToArray();
-        var values = new double[data.Length];
-        for (int i = 0; i < data.Length; i++) values[i] = NumOps.ToDouble(data[i]);
-        return values;
-    }
+        => image.Length == 0 ? Array.Empty<double>() : ConversionsHelper.ToDoubles<T>(image.Contiguous().AsSpan());
 
     private Tensor<T> FromDoubles(Tensor<T> image, double[] values)
-    {
-        var data = new T[values.Length];
-        for (int i = 0; i < values.Length; i++) data[i] = NumOps.FromDouble(values[i]);
-        return new Tensor<T>(data, image.Shape.ToArray());
-    }
+        => new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), image.Shape.ToArray());
 }

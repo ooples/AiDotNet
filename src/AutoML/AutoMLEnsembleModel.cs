@@ -493,17 +493,29 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
 
     private Vector<T> Vote(IReadOnlyList<Vector<T>> predictions)
     {
-        int length = predictions[0].Length;
-        var output = new Vector<T>(length);
-        var weightVector = GetSafeNormalizedWeights(predictions.Count);
+        if (predictions.Count == 0 || predictions[0].Length == 0)
+        {
+            return new Vector<T>(0);
+        }
 
+        int memberCount = predictions.Count;
+        int length = predictions[0].Length;
+        var weightVector = GetSafeNormalizedWeights(memberCount);
+
+        var predictionData = new double[memberCount][];
+        for (int m = 0; m < memberCount; m++)
+        {
+            predictionData[m] = ConversionsHelper.ToDoubles<T>(predictions[m].AsSpan());
+        }
+
+        var bestLabels = new double[length];
+        var counts = new Dictionary<int, double>();
         for (int i = 0; i < length; i++)
         {
-            var counts = new Dictionary<int, double>();
-
-            for (int m = 0; m < predictions.Count; m++)
+            counts.Clear();
+            for (int m = 0; m < memberCount; m++)
             {
-                int label = NumOps.ToInt32(predictions[m][i]);
+                int label = (int)Math.Round(predictionData[m][i]);
                 double weight = weightVector[m];
 
                 counts[label] = counts.TryGetValue(label, out var existing)
@@ -511,11 +523,23 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
                     : weight;
             }
 
-            int bestLabel = counts.OrderByDescending(kvp => kvp.Value).ThenBy(kvp => kvp.Key).First().Key;
-            output[i] = NumOps.FromDouble(bestLabel);
+            int bestLabel = 0;
+            double bestWeight = double.NegativeInfinity;
+            bool hasBest = false;
+            foreach (var kvp in counts)
+            {
+                if (!hasBest || kvp.Value > bestWeight || (kvp.Value == bestWeight && kvp.Key < bestLabel))
+                {
+                    bestWeight = kvp.Value;
+                    bestLabel = kvp.Key;
+                    hasBest = true;
+                }
+            }
+
+            bestLabels[i] = bestLabel;
         }
 
-        return output;
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(bestLabels));
     }
 
     private double[] GetSafeNormalizedWeights(int expectedCount)

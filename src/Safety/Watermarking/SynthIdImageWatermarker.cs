@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -169,9 +170,9 @@ public partial class SynthIdImageWatermarker<T> : StegaStampWatermarker<T>
     {
         var logits = DecodeLogits(Resized(AsBatch(images)));
         int b = logits.Shape[0], column = Settings.SecretBits;
-        var scores = new double[b];
-        for (int n = 0; n < b; n++) scores[n] = NumOps.ToDouble(logits[n, column]);
-        return scores;
+        if (b == 0) return Array.Empty<double>();
+        var detectionColumn = Engine.TensorSlice(logits, new[] { 0, column }, new[] { b, 1 });
+        return ConversionsHelper.ToDoubles<T>(detectionColumn.Contiguous().AsSpan());
     }
 
     /// <summary>

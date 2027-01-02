@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.Hybrid;
@@ -255,18 +256,21 @@ public class MMHCAlgorithm<T> : HybridBase<T>
             }
         }
 
-        // Build adjacency using Matrix<T>
-        var W = new Matrix<T>(d, d);
+        if (d == 0)
+            return new Matrix<T>(0, 0);
+
+        // Build adjacency in double and convert once to Matrix<T>
+        var weights = new double[d * d];
         for (int j = 0; j < d; j++)
         {
             foreach (int i in parents[j])
             {
                 double corr = Math.Abs(ComputeCorrelation(data, i, j));
-                W[i, j] = NumOps.FromDouble(Math.Max(corr, 1e-10));
+                weights[i * d + j] = Math.Max(corr, 1e-10);
             }
         }
 
-        return W;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 
     /// <summary>

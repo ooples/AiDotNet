@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.Functional;
@@ -130,7 +131,9 @@ public class CAMAlgorithm<T> : FunctionalBase<T>
 
     private Matrix<T> FitAndPrune(Matrix<T> data, int n, int d, List<int> causalOrder)
     {
-        var W = new Matrix<T>(d, d);
+        if (d == 0) return new Matrix<T>(0, 0);
+
+        var weights = new double[d * d];
 
         for (int idx = 1; idx < d; idx++)
         {
@@ -160,12 +163,12 @@ public class CAMAlgorithm<T> : FunctionalBase<T>
 
                 if (significantByLR || significantByVariance)
                 {
-                    W[parent, target] = NumOps.FromDouble(Math.Sqrt(Math.Max(0, varianceReduction)));
+                    weights[parent * d + target] = Math.Sqrt(Math.Max(0, varianceReduction));
                 }
             }
         }
 
-        return W;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 
     private double ComputeAdditiveResidualVariance(Matrix<T> data, int n, int target, List<int> parents)

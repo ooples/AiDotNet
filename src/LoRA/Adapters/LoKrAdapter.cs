@@ -163,14 +163,8 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
         _scaling = NumOps.Divide(_alpha, NumOps.FromDouble(effectiveRank));
 
         // Initialize matrix A with random values (Gaussian with std = 1/sqrt(effectiveRank))
-        T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(effectiveRank)));
-        for (int i = 0; i < _matrixA.Shape[0]; i++)
-        {
-            for (int j = 0; j < _matrixA.Shape[1]; j++)
-            {
-                _matrixA[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-            }
-        }
+        double stddev = 1.0 / Math.Sqrt(effectiveRank);
+        ConversionsHelper.FillFromSamples(_matrixA.AsWritableSpan(), () => Random.NextGaussian() * stddev);
 
         // Matrix B starts at zero (a fresh tensor is zero-filled), so LoKr has no effect initially
 

@@ -376,11 +376,14 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
         AppendHashComponent(hash, name);
         AppendHashComponent(hash, matrix.Rows.ToString(CultureInfo.InvariantCulture));
         AppendHashComponent(hash, matrix.Columns.ToString(CultureInfo.InvariantCulture));
+        ReadOnlySpan<T> data = matrix.AsSpan();
+        int columns = matrix.Columns;
         for (int row = 0; row < matrix.Rows; row++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            for (int column = 0; column < matrix.Columns; column++)
-                AppendHashComponent(hash, FormatValue(matrix[row, column]));
+            int rowOffset = row * columns;
+            for (int column = 0; column < columns; column++)
+                AppendHashComponent(hash, FormatValue(data[rowOffset + column]));
         }
     }
 
@@ -392,10 +395,11 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
     {
         AppendHashComponent(hash, name);
         AppendHashComponent(hash, vector.Length.ToString(CultureInfo.InvariantCulture));
-        for (int index = 0; index < vector.Length; index++)
+        ReadOnlySpan<T> data = vector.AsSpan();
+        for (int index = 0; index < data.Length; index++)
         {
             if ((index & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            AppendHashComponent(hash, FormatValue(vector[index]));
+            AppendHashComponent(hash, FormatValue(data[index]));
         }
     }
 

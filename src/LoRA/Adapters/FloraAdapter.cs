@@ -139,13 +139,7 @@ public partial class FloraAdapter<T> : LoRAAdapterBase<T>
 
         Matrix<T> newA = new Matrix<T>(inputSize, _rank);
         double stddev = 1.0 / Math.Sqrt(_rank);
-        for (int i = 0; i < inputSize; i++)
-        {
-            for (int j = 0; j < _rank; j++)
-            {
-                newA[i, j] = NumOps.FromDouble(_random.NextGaussian() * stddev);
-            }
-        }
+        ConversionsHelper.FillFromSamples(newA.AsWritableSpan(), () => _random.NextGaussian() * stddev);
 
         Matrix<T> transferMatrix = ComputeTransferMatrix(oldA, newA);
         // Correct order: transferMatrix * momentum (project momentum into new parameter space)

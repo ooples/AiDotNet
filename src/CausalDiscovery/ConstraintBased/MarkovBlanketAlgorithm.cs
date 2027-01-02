@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.ConstraintBased;
@@ -97,8 +98,11 @@ public class MarkovBlanketAlgorithm<T> : ConstraintBasedBase<T>
             blankets[target] = FindMarkovBlanket(X, n, d, target);
         }
 
-        // Build adjacency using Matrix<T>
-        var W = new Matrix<T>(d, d);
+        if (d == 0)
+            return new Matrix<T>(0, 0);
+
+        // Build adjacency in double and convert once to Matrix<T>
+        var weights = new double[d * d];
         for (int i = 0; i < d; i++)
         {
             for (int j = i + 1; j < d; j++)
@@ -106,14 +110,13 @@ public class MarkovBlanketAlgorithm<T> : ConstraintBasedBase<T>
                 if (blankets[i].Contains(j) || blankets[j].Contains(i))
                 {
                     double mi = ComputeMI(X, i, j, n);
-                    T miT = NumOps.FromDouble(mi);
-                    W[i, j] = miT;
-                    W[j, i] = miT;
+                    weights[i * d + j] = mi;
+                    weights[j * d + i] = mi;
                 }
             }
         }
 
-        return W;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 
     private HashSet<int> FindMarkovBlanket(int[,] X, int n, int d, int target)

@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.InformationTheoretic;
@@ -80,7 +81,7 @@ public class TransferEntropyAlgorithm<T> : InfoTheoreticBase<T>
         if (effectiveN < 2 * _maxLag + 3)
             throw new ArgumentException($"Insufficient samples for TransferEntropy: need at least {3 * _maxLag + 3} rows for maxLag={_maxLag}, got {n}.");
 
-        var result = new Matrix<T>(d, d);
+        var weights = new double[d * d];
 
         for (int source = 0; source < d; source++)
         {
@@ -94,11 +95,11 @@ public class TransferEntropyAlgorithm<T> : InfoTheoreticBase<T>
                 double te = ComputeTransferEntropy(data, source, target, n);
 
                 if (te > _threshold)
-                    result[source, target] = NumOps.FromDouble(te);
+                    weights[source * d + target] = te;
             }
         }
 
-        return result;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 
     private double ComputeTransferEntropy(Matrix<T> data, int source, int target, int n)

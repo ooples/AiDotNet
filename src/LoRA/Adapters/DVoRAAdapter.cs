@@ -280,29 +280,15 @@ public partial class DVoRAAdapter<T> : LoRAAdapterBase<T>
             }
 
             Random rng = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
-            var ops = MathHelper.GetNumericOperations<T>();
+            double stddev = 1.0 / Math.Sqrt(rank);
 
             // Initialize matrix A (inputSize × rank) with Gaussian random values
             _sharedMatrixA = new Matrix<T>(inputSize, rank);
-            T stddevA = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < inputSize; i++)
-            {
-                for (int j = 0; j < rank; j++)
-                {
-                    _sharedMatrixA[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevA);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_sharedMatrixA.AsWritableSpan(), () => rng.NextGaussian() * stddev);
 
             // Initialize matrix B (rank × outputSize) with Gaussian random values
             _sharedMatrixB = new Matrix<T>(rank, outputSize);
-            T stddevB = ops.Sqrt(ops.Divide(ops.One, ops.FromDouble(rank)));
-            for (int i = 0; i < rank; i++)
-            {
-                for (int j = 0; j < outputSize; j++)
-                {
-                    _sharedMatrixB[i, j] = ops.Multiply(ops.FromDouble(rng.NextGaussian()), stddevB);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_sharedMatrixB.AsWritableSpan(), () => rng.NextGaussian() * stddev);
         }
     }
 

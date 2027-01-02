@@ -515,16 +515,33 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
         Matrix<T> matrixB = _loraLayer.GetMatrixB();
         T lowImportance = NumOps.FromDouble(0.01);
 
+        int rowsA = matrixA.Rows;
+        int colsA = matrixA.Columns;
+        int colsB = matrixB.Columns;
+        Span<T> spanA = matrixA.AsWritableSpan();
+        Span<T> spanB = matrixB.AsWritableSpan();
+        Span<T> importanceSpan = _importanceScores.AsWritableSpan();
+        T[] colBuffer = rowsA > 0 ? new T[rowsA] : Array.Empty<T>();
+
         foreach (int r in inactiveIndices)
         {
             // Reinitialize column r of matrix A [inputSize, rank] with small random values.
-            for (int i = 0; i < matrixA.Rows; i++)
-                matrixA[i, r] = NumOps.FromDouble((_rng.NextDouble() - 0.5) * 0.02);
-            // Reinitialize row r of matrix B [rank, outputSize] with small random values.
-            for (int j = 0; j < matrixB.Columns; j++)
-                matrixB[r, j] = NumOps.FromDouble((_rng.NextDouble() - 0.5) * 0.02);
+            if (rowsA > 0)
+            {
+                ConversionsHelper.FillFromSamples(colBuffer.AsSpan(), () => (_rng.NextDouble() - 0.5) * 0.02);
+                for (int i = 0; i < rowsA; i++)
+                {
+                    spanA[i * colsA + r] = colBuffer[i];
+                }
+            }
 
-            _importanceScores[r] = lowImportance;
+            // Reinitialize row r of matrix B [rank, outputSize] with small random values.
+            if (colsB > 0)
+            {
+                ConversionsHelper.FillFromSamples(spanB.Slice(r * colsB, colsB), () => (_rng.NextDouble() - 0.5) * 0.02);
+            }
+
+            importanceSpan[r] = lowImportance;
             _activeIndices.Add(r);
         }
 

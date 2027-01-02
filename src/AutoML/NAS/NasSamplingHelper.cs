@@ -477,13 +477,17 @@ namespace AiDotNet.AutoML.NAS
                 return result;
             }
 
-            var gumbelLogits = new Vector<T>(logits.Length);
-            for (int i = 0; i < logits.Length; i++)
+            var gumbel = new Vector<T>(logits.Length);
+            ConversionsHelper.FillFromSamples(gumbel.AsWritableSpan(), () =>
             {
                 double u = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                T gumbel = ops.FromDouble(-Math.Log(-Math.Log(u)));
-                gumbelLogits[i] = ops.Divide(ops.Add(logits[i], gumbel), temperature);
-            }
+                return -Math.Log(-Math.Log(u));
+            });
+
+            var engine = AiDotNetEngine.Current;
+            var gumbelLogits = engine.TensorDivideScalar(
+                engine.TensorAdd(logits.AsTensor(), gumbel.AsTensor()),
+                temperature).ToVector();
 
             var probabilities = Softmax(gumbelLogits, ops);
 
@@ -492,23 +496,9 @@ namespace AiDotNet.AutoML.NAS
                 return probabilities;
             }
 
-            int maxIdx = 0;
-            T maxVal = probabilities[0];
-            for (int i = 1; i < probabilities.Length; i++)
-            {
-                if (ops.GreaterThan(probabilities[i], maxVal))
-                {
-                    maxVal = probabilities[i];
-                    maxIdx = i;
-                }
-            }
-
+            int maxIdx = ConversionsHelper.ArgMax<T>(probabilities.AsSpan());
             var oneHot = new Vector<T>(probabilities.Length);
-            for (int i = 0; i < oneHot.Length; i++)
-            {
-                oneHot[i] = i == maxIdx ? ops.One : ops.Zero;
-            }
-
+            oneHot[maxIdx] = ops.One;
             return oneHot;
         }
 

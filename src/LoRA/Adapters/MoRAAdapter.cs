@@ -207,63 +207,52 @@ public partial class MoRAAdapter<T> : LoRAAdapterBase<T>
 
     private Matrix<T> GenerateOrthogonalMatrix(int rows, int cols)
     {
-        Matrix<T> randomMatrix = new Matrix<T>(rows, cols);
-        for (int i = 0; i < rows; i++)
+        if (rows <= 0 || cols <= 0)
         {
-            for (int j = 0; j < cols; j++)
-            {
-                randomMatrix[i, j] = NumOps.FromDouble(Random.NextGaussian());
-            }
+            return new Matrix<T>(Math.Max(0, rows), Math.Max(0, cols));
         }
 
-        Matrix<T> orthogonal = new Matrix<T>(rows, cols);
+        Matrix<T> randomMatrix = new Matrix<T>(rows, cols);
+        ConversionsHelper.FillFromSamples(randomMatrix.AsWritableSpan(), () => Random.NextGaussian());
+
+        Matrix<T> randomTransposed = Engine.MatrixTranspose(randomMatrix);
+        ReadOnlySpan<T> srcSpan = randomTransposed.AsSpan();
+        Matrix<T> orthogonalTransposed = new Matrix<T>(cols, rows);
+        Span<T> dstSpan = orthogonalTransposed.AsWritableSpan();
+        Vector<T>[] basisColumns = new Vector<T>[cols];
+        T epsilon = NumOps.FromDouble(1e-10);
 
         for (int j = 0; j < cols; j++)
         {
-            Vector<T> column = new Vector<T>(rows);
-            for (int i = 0; i < rows; i++)
-            {
-                column[i] = randomMatrix[i, j];
-            }
+            Vector<T> column = Vector<T>.FromSpan(srcSpan.Slice(j * rows, rows));
 
             for (int k = 0; k < j; k++)
             {
-                Vector<T> prevColumn = new Vector<T>(rows);
-                for (int i = 0; i < rows; i++)
-                {
-                    prevColumn[i] = orthogonal[i, k];
-                }
-
-                T dotProduct = NumOps.Zero;
-                dotProduct = NumOps.Add(dotProduct, Engine.DotProduct(column, prevColumn));
-
-                for (int i = 0; i < rows; i++)
-                {
-                    column[i] = NumOps.Subtract(column[i], NumOps.Multiply(dotProduct, prevColumn[i]));
-                }
+                Vector<T> prevColumn = basisColumns[k];
+                T dotProduct = Engine.DotProduct(column, prevColumn);
+                column = Engine.Subtract(column, Engine.Multiply(prevColumn, dotProduct));
             }
 
-            T norm = NumOps.Zero;
-            norm = NumOps.Add(norm, Engine.DotProduct(column, column));
-            norm = NumOps.Sqrt(norm);
+            T norm = NumOps.Sqrt(Engine.DotProduct(column, column));
+            Vector<T> normalized = NumOps.GreaterThan(norm, epsilon)
+                ? Engine.Divide(column, norm)
+                : CreateUnitBasisVector(rows, j);
 
-            if (NumOps.GreaterThan(norm, NumOps.FromDouble(1e-10)))
-            {
-                for (int i = 0; i < rows; i++)
-                {
-                    orthogonal[i, j] = NumOps.Divide(column[i], norm);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < rows; i++)
-                {
-                    orthogonal[i, j] = i == j ? NumOps.One : NumOps.Zero;
-                }
-            }
+            basisColumns[j] = normalized;
+            normalized.AsSpan().CopyTo(dstSpan.Slice(j * rows, rows));
         }
 
-        return orthogonal;
+        return Engine.MatrixTranspose(orthogonalTransposed);
+    }
+
+    private static Vector<T> CreateUnitBasisVector(int rows, int index)
+    {
+        Vector<T> unit = new Vector<T>(rows);
+        if ((uint)index < (uint)rows)
+        {
+            unit.AsWritableSpan()[index] = MathHelper.GetNumericOperations<T>().One;
+        }
+        return unit;
     }
 
     /// <summary>

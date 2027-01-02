@@ -330,16 +330,10 @@ public partial class VBLoRAAdapter<T> : LoRAAdapterBase<T>
             if (!_globalBankA.ContainsKey(_bankKey))
             {
                 Matrix<T> bankA = new Matrix<T>(inputSize, _bankSizeA);
-                T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(_bankSizeA)));
+                double stddev = 1.0 / Math.Sqrt(_bankSizeA);
 
                 // Initialize with Gaussian random values (similar to standard LoRA A matrix)
-                for (int i = 0; i < inputSize; i++)
-                {
-                    for (int j = 0; j < _bankSizeA; j++)
-                    {
-                        bankA[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-                    }
-                }
+                ConversionsHelper.FillFromSamples(bankA.AsWritableSpan(), () => Random.NextGaussian() * stddev);
 
                 _globalBankA[_bankKey] = bankA;
             }
@@ -348,18 +342,10 @@ public partial class VBLoRAAdapter<T> : LoRAAdapterBase<T>
             if (!_globalBankB.ContainsKey(_bankKey))
             {
                 Matrix<T> bankB = new Matrix<T>(_bankSizeB, outputSize);
-                T stddev = NumOps.Multiply(
-                    NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(_bankSizeB))),
-                    NumOps.FromDouble(0.01));
+                double stddev = 0.01 / Math.Sqrt(_bankSizeB);
 
                 // Initialize with small Gaussian random values so both A and B receive gradient signal immediately.
-                for (int i = 0; i < _bankSizeB; i++)
-                {
-                    for (int j = 0; j < outputSize; j++)
-                    {
-                        bankB[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-                    }
-                }
+                ConversionsHelper.FillFromSamples(bankB.AsWritableSpan(), () => Random.NextGaussian() * stddev);
 
                 _globalBankB[_bankKey] = bankB;
             }

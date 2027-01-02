@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.Functional;
@@ -73,7 +74,7 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
 
         if (n < 3 || d < 2) return new Matrix<T>(d, d);
 
-        var W = new Matrix<T>(d, d);
+        var weights = new double[d * d];
 
         // Pairwise IGCI score computation
         for (int i = 0; i < d; i++)
@@ -87,11 +88,11 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
                 {
                     if (score < 0)
                     {
-                        W[i, j] = NumOps.FromDouble(-score);
+                        weights[i * d + j] = -score;
                     }
                     else
                     {
-                        W[j, i] = NumOps.FromDouble(score);
+                        weights[j * d + i] = score;
                     }
                 }
                 else
@@ -105,7 +106,7 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
             }
         }
 
-        return W;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 
     /// <summary>
@@ -115,14 +116,9 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     private double ComputeIGCIScore(Matrix<T> data, int n, int col1, int col2)
     {
-        // Extract and uniformize both columns via rank transform
-        var x = new double[n];
-        var y = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            x[i] = NumOps.ToDouble(data[i, col1]);
-            y[i] = NumOps.ToDouble(data[i, col2]);
-        }
+        // Extract both columns once via Engine.GetColumn and ConversionsHelper
+        var x = ConversionsHelper.ToDoubles<T>(Engine.GetColumn(data, col1).AsSpan());
+        var y = ConversionsHelper.ToDoubles<T>(Engine.GetColumn(data, col2).AsSpan());
 
         // Affine min-max rescale to [0, 1] — the "uniform reference measure" of
         // the IGCI slope estimator (Daniusis et al. 2010 / Janzing et al. 2012,

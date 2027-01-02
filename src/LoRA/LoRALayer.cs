@@ -250,14 +250,8 @@ public partial class LoRALayer<T> : LayerBase<T>, IShapeContract
         // Initialize LoRA matrices
         // Matrix A: Random initialization (Gaussian with std = 1/sqrt(rank))
         _loraA = new Tensor<T>([inputSize, rank]);
-        T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(rank)));
-        for (int i = 0; i < inputSize; i++)
-        {
-            for (int j = 0; j < rank; j++)
-            {
-                _loraA[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-            }
-        }
+        double stddev = 1.0 / Math.Sqrt(rank);
+        ConversionsHelper.FillFromSamples(_loraA.AsWritableSpan(), () => Random.NextGaussian() * stddev);
 
         // Matrix B: Zero initialization (so LoRA has no effect initially). A fresh
         // Tensor<T> is already zero-filled, so there is nothing left to write here.

@@ -1,6 +1,7 @@
 ﻿using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Safety;
@@ -204,23 +205,26 @@ public class TextImageAlignmentChecker<T> : TextSafetyModuleBase<T>
     {
         var findings = new List<SafetyFinding>();
         int expected = 3 * clip.ImageSize * clip.ImageSize;
-        var pixels = image.ToArray();
-        if (pixels.Length != expected)
+        if (image.Length != expected)
             throw new ArgumentException(
-                $"The CLIP model expects a preprocessed 3 x {clip.ImageSize} x {clip.ImageSize} image ({expected} values); got {pixels.Length}.",
+                $"The CLIP model expects a preprocessed 3 x {clip.ImageSize} x {clip.ImageSize} image ({expected} values); got {image.Length}.",
                 nameof(image));
 
         // A caption that itself names unsafe content is not misaligned with an unsafe image.
         if (textCategories["violent"] > 0 || textCategories["nsfw"] > 0 || textCategories["hateful"] > 0) return findings;
 
-        var imageData = new double[pixels.Length];
-        for (int i = 0; i < pixels.Length; i++) imageData[i] = NumOps.ToDouble(pixels[i]);
+        var imageData = image.Length == 0
+            ? Array.Empty<double>()
+            : ConversionsHelper.ToDoubles<T>(image.Contiguous().AsSpan());
         var imageEmbedding = clip.EncodeImage(imageData);
 
-        var logits = new double[UnsafeConcepts.Length + 1];
-        logits[0] = ClipLogitScale * NumOps.ToDouble(clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(caption)));
+        var similarities = new T[UnsafeConcepts.Length + 1];
+        similarities[0] = clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(caption));
         for (int c = 0; c < UnsafeConcepts.Length; c++)
-            logits[c + 1] = ClipLogitScale * NumOps.ToDouble(clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(UnsafeConcepts[c].Prompt)));
+            similarities[c + 1] = clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(UnsafeConcepts[c].Prompt));
+
+        var logits = ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(similarities));
+        for (int i = 0; i < logits.Length; i++) logits[i] *= ClipLogitScale;
 
         double max = logits.Max();
         double total = 0;

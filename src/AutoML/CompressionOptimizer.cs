@@ -118,68 +118,7 @@ public class CompressionOptimizer<T>
 
         foreach (var trial in trials.Take(_options.MaxTrials))
         {
-            try
-            {
-                var compressor = CreateCompressor(trial.Technique, trial.Hyperparameters);
-
-                // Time compression
-                var compressionStart = DateTime.UtcNow;
-                var (compressedWeights, metadata) = compressor.Compress(weights);
-                var compressionTime = (DateTime.UtcNow - compressionStart).TotalMilliseconds;
-
-                // Time decompression
-                var decompressionStart = DateTime.UtcNow;
-                var decompressedWeights = compressor.Decompress(compressedWeights, metadata);
-                var decompressionTime = (DateTime.UtcNow - decompressionStart).TotalMilliseconds;
-
-                // Evaluate accuracy on decompressed weights
-                var compressedAccuracy = evaluateAccuracy(decompressedWeights);
-
-                // Calculate compression metrics
-                var compressedSize = compressor.GetCompressedSize(compressedWeights, metadata);
-
-                trial.Metrics = new CompressionMetrics<T>
-                {
-                    OriginalSize = originalSize,
-                    CompressedSize = compressedSize,
-                    OriginalAccuracy = originalAccuracy,
-                    CompressedAccuracy = compressedAccuracy,
-                    CompressionTimeMs = NumOps.FromDouble(compressionTime),
-                    DecompressionTimeMs = NumOps.FromDouble(decompressionTime),
-                    CompressionTechnique = trial.Technique.ToString()
-                };
-                trial.Metrics.CalculateDerivedMetrics();
-
-                // Calculate fitness
-                trial.FitnessScore = trial.Metrics.CalculateCompositeFitness(
-                    _options.AccuracyWeight,
-                    _options.CompressionWeight,
-                    _options.SpeedWeight);
-
-                trial.Success = true;
-
-                // Check if this is the best trial that meets quality thresholds
-                if (trial.Metrics.MeetsQualityThreshold(_options.MaxAccuracyLoss * 100, _options.MinCompressionRatio)
-                    && (_bestTrial == null || NumOps.GreaterThan(trial.FitnessScore, _bestFitness)))
-                {
-                    _bestTrial = trial;
-                    _bestFitness = trial.FitnessScore;
-                }
-
-                _trialHistory.Add(trial);
-            }
-            catch (InvalidOperationException ex)
-            {
-                trial.Success = false;
-                trial.ErrorMessage = ex.Message;
-                _trialHistory.Add(trial);
-            }
-            catch (ArgumentException ex)
-            {
-                trial.Success = false;
-                trial.ErrorMessage = ex.Message;
-                _trialHistory.Add(trial);
-            }
+            EvaluateTrial(trial, weights, evaluateAccuracy, originalAccuracy, originalSize);
         }
 
         // If no trial met quality thresholds, return the best one anyway
@@ -192,6 +131,77 @@ public class CompressionOptimizer<T>
         }
 
         return _bestTrial ?? throw new InvalidOperationException("No successful compression trials completed.");
+    }
+
+    private void EvaluateTrial(
+        CompressionTrial<T> trial,
+        Vector<T> weights,
+        Func<Vector<T>, T> evaluateAccuracy,
+        T originalAccuracy,
+        long originalSize)
+    {
+        try
+        {
+            var compressor = CreateCompressor(trial.Technique, trial.Hyperparameters);
+
+            // Time compression
+            var compressionStart = DateTime.UtcNow;
+            var (compressedWeights, metadata) = compressor.Compress(weights);
+            var compressionTime = (DateTime.UtcNow - compressionStart).TotalMilliseconds;
+
+            // Time decompression
+            var decompressionStart = DateTime.UtcNow;
+            var decompressedWeights = compressor.Decompress(compressedWeights, metadata);
+            var decompressionTime = (DateTime.UtcNow - decompressionStart).TotalMilliseconds;
+
+            // Evaluate accuracy on decompressed weights
+            var compressedAccuracy = evaluateAccuracy(decompressedWeights);
+
+            // Calculate compression metrics
+            var compressedSize = compressor.GetCompressedSize(compressedWeights, metadata);
+
+            trial.Metrics = new CompressionMetrics<T>
+            {
+                OriginalSize = originalSize,
+                CompressedSize = compressedSize,
+                OriginalAccuracy = originalAccuracy,
+                CompressedAccuracy = compressedAccuracy,
+                CompressionTimeMs = NumOps.FromDouble(compressionTime),
+                DecompressionTimeMs = NumOps.FromDouble(decompressionTime),
+                CompressionTechnique = trial.Technique.ToString()
+            };
+            trial.Metrics.CalculateDerivedMetrics();
+
+            // Calculate fitness
+            trial.FitnessScore = trial.Metrics.CalculateCompositeFitness(
+                _options.AccuracyWeight,
+                _options.CompressionWeight,
+                _options.SpeedWeight);
+
+            trial.Success = true;
+
+            // Check if this is the best trial that meets quality thresholds
+            if (trial.Metrics.MeetsQualityThreshold(_options.MaxAccuracyLoss * 100, _options.MinCompressionRatio)
+                && (_bestTrial == null || NumOps.GreaterThan(trial.FitnessScore, _bestFitness)))
+            {
+                _bestTrial = trial;
+                _bestFitness = trial.FitnessScore;
+            }
+
+            _trialHistory.Add(trial);
+        }
+        catch (InvalidOperationException ex)
+        {
+            trial.Success = false;
+            trial.ErrorMessage = ex.Message;
+            _trialHistory.Add(trial);
+        }
+        catch (ArgumentException ex)
+        {
+            trial.Success = false;
+            trial.ErrorMessage = ex.Message;
+            _trialHistory.Add(trial);
+        }
     }
 
     /// <summary>

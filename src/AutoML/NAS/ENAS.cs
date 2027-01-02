@@ -140,10 +140,14 @@ namespace AiDotNet.AutoML.NAS
 
             // Every controller parameter starts uniform in [-range, range] (0.1 in the paper).
             double initRange = options.ControllerInitRange;
-            _controllerWeights = ControllerShapes()
-                .Select(shape => new Vector<T>(Enumerable.Range(0, shape[0] * shape[1])
-                    .Select(_ => _ops.FromDouble((_random.NextDouble() * 2.0 - 1.0) * initRange))))
-                .ToList();
+            var shapes = ControllerShapes();
+            _controllerWeights = new List<Vector<T>>(shapes.Length);
+            for (int i = 0; i < shapes.Length; i++)
+            {
+                var w = new Vector<T>(shapes[i][0] * shapes[i][1]);
+                ConversionsHelper.FillFromSamples(w.AsWritableSpan(), () => (_random.NextDouble() * 2.0 - 1.0) * initRange);
+                _controllerWeights.Add(w);
+            }
             _controllerGradients = _controllerWeights.Select(w => new Vector<T>(w.Length)).ToList();
             _controllerMomentum = _controllerWeights.Select(w => new Vector<T>(w.Length)).ToList();
             _controllerVelocity = _controllerWeights.Select(w => new Vector<T>(w.Length)).ToList();
@@ -311,7 +315,7 @@ namespace AiDotNet.AutoML.NAS
             var probabilities = engine.TensorExp(logProbabilities);
 
             int choice = replay is null
-                ? SampleFromDistribution(probabilities.ToVector().ToList())
+                ? SampleFromDistribution(probabilities.AsSpan())
                 : replay[decisions.Count];
             decisions.Add(choice);
 
@@ -361,18 +365,24 @@ namespace AiDotNet.AutoML.NAS
         /// <summary>
         /// Samples from a probability distribution
         /// </summary>
-        private int SampleFromDistribution(List<T> probs)
+        private int SampleFromDistribution(ReadOnlySpan<T> probs)
         {
+            if (probs.Length == 0)
+            {
+                return -1;
+            }
+
+            double[] probValues = ConversionsHelper.ToDoubles<T>(probs);
             double rand = _random.NextDouble(), cumulative = 0.0;
 
-            for (int i = 0; i < probs.Count; i++)
+            for (int i = 0; i < probValues.Length; i++)
             {
-                cumulative += _ops.ToDouble(probs[i]);
+                cumulative += probValues[i];
                 if (rand <= cumulative)
                     return i;
             }
 
-            return probs.Count - 1;
+            return probValues.Length - 1;
         }
 
         /// <summary>
@@ -465,10 +475,7 @@ namespace AiDotNet.AutoML.NAS
             {
                 // Initialize new shared weights
                 var weights = new Vector<T>(100);  // Fixed size for simplicity
-                for (int i = 0; i < weights.Length; i++)
-                {
-                    weights[i] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                }
+                ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => (_random.NextDouble() - 0.5) * 0.1);
                 _sharedWeights[operationKey] = weights;
                 _sharedGradients[operationKey] = new Vector<T>(100);
             }

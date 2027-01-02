@@ -695,13 +695,20 @@ public partial class HRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     public Dictionary<(int row, int col), T> GetSparseUpdates()
     {
-        var updates = new Dictionary<(int row, int col), T>();
         int activeCount = ActiveSparseParams;
-        for (int i = 0; i < activeCount; i++)
+        int limit = Math.Min(activeCount, Math.Min(_sparseRows.Length, Math.Min(_sparseColumns.Length, _sparseValues.Length)));
+        var updates = new Dictionary<(int row, int col), T>(Math.Max(0, limit));
+        if (limit <= 0)
         {
-            int row = (int)Convert.ToDouble(_sparseRows[i]);
-            int col = (int)Convert.ToDouble(_sparseColumns[i]);
-            updates[(row, col)] = _sparseValues[i];
+            return updates;
+        }
+
+        double[] rows = ConversionsHelper.ToDoubles<T>(_sparseRows.AsSpan().Slice(0, limit));
+        double[] cols = ConversionsHelper.ToDoubles<T>(_sparseColumns.AsSpan().Slice(0, limit));
+        ReadOnlySpan<T> values = _sparseValues.AsSpan().Slice(0, limit);
+        for (int i = 0; i < limit; i++)
+        {
+            updates[((int)rows[i], (int)cols[i])] = values[i];
         }
         return updates;
     }

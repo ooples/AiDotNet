@@ -93,13 +93,7 @@ namespace AiDotNet.AutoML.NAS
             for (int i = 0; i < _numNodes; i++)
             {
                 var alpha = new Matrix<T>(i + 1, _numOperations);
-                for (int j = 0; j < alpha.Rows; j++)
-                {
-                    for (int k = 0; k < alpha.Columns; k++)
-                    {
-                        alpha[j, k] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.2);
-                    }
-                }
+                ConversionsHelper.FillFromSamples(alpha.AsWritableSpan(), () => (_random.NextDouble() - 0.5) * 0.2);
                 _architectureParams.Add(alpha);
                 _architectureGradients.Add(new Matrix<T>(i + 1, _numOperations));
             }
@@ -115,18 +109,29 @@ namespace AiDotNet.AutoML.NAS
                 return NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
 
             var result = new Matrix<T>(alpha.Rows, alpha.Columns);
-            var probabilities = NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
+            if (alpha.Rows == 0 || alpha.Columns == 0)
+            {
+                return result;
+            }
 
-            for (int row = 0; row < alpha.Rows; row++)
+            var probabilities = NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
+            double[] probData = ConversionsHelper.ToDoubles<T>(probabilities.AsSpan());
+            Span<T> resultSpan = result.AsWritableSpan();
+            T one = _ops.One;
+            int rows = alpha.Rows;
+            int cols = alpha.Columns;
+
+            for (int row = 0; row < rows; row++)
             {
                 // Sample one path based on probabilities (binarization)
                 double rand = _random.NextDouble();
                 double cumulative = 0.0;
                 int selectedPath = 0;
+                int rowOffset = row * cols;
 
-                for (int col = 0; col < alpha.Columns; col++)
+                for (int col = 0; col < cols; col++)
                 {
-                    cumulative += _ops.ToDouble(probabilities[row, col]);
+                    cumulative += probData[rowOffset + col];
                     if (rand <= cumulative)
                     {
                         selectedPath = col;
@@ -134,11 +139,8 @@ namespace AiDotNet.AutoML.NAS
                     }
                 }
 
-                // Binary encoding: only selected path is 1, others are 0
-                for (int col = 0; col < alpha.Columns; col++)
-                {
-                    result[row, col] = col == selectedPath ? _ops.One : _ops.Zero;
-                }
+                // Binary encoding: only selected path is 1, others remain zero-initialized
+                resultSpan[rowOffset + selectedPath] = one;
             }
 
             return result;

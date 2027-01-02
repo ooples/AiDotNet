@@ -156,9 +156,10 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
             // precision required by the 1e-8 acyclicity tolerance and destabilizes line search.
             // Keep the public float boundary while solving the small weight matrix in double.
             var preciseData = new Matrix<double>(data.Rows, data.Columns);
-            for (int row = 0; row < data.Rows; row++)
-                for (int column = 0; column < data.Columns; column++)
-                    preciseData[row, column] = NumOps.ToDouble(data[row, column]);
+            if (data.Rows > 0 && data.Columns > 0)
+            {
+                ConversionsHelper.ToDoubles<T>(data.AsSpan(), preciseData.AsWritableSpan());
+            }
             var solver = new NOTEARSLinear<double>(new CausalDiscoveryOptions
             {
                 SparsityPenalty = Lambda1,
@@ -173,9 +174,10 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
             _lastH = solver._lastH;
             _lastLoss = solver._lastLoss;
             var weights = new Matrix<T>(data.Columns, data.Columns);
-            for (int row = 0; row < weights.Rows; row++)
-                for (int column = 0; column < weights.Columns; column++)
-                    weights[row, column] = NumOps.FromDouble(preciseWeights[row, column]);
+            if (weights.Rows > 0 && weights.Columns > 0)
+            {
+                ConversionsHelper.FromDoubles<T>(preciseWeights.AsSpan(), weights.AsWritableSpan());
+            }
             return weights;
         }
 
@@ -536,19 +538,35 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
 
     private double[] FlattenMatrix(Matrix<T> matrix, int d)
     {
-        var result = new double[d * d];
+        int len = d * d;
+        if (len == 0)
+        {
+            return Array.Empty<double>();
+        }
+
+        if (matrix.Rows == d && matrix.Columns == d)
+        {
+            return ConversionsHelper.ToDoubles<T>(matrix.AsSpan());
+        }
+
+        var result = new double[len];
+        var src = matrix.AsSpan();
         for (int i = 0; i < d; i++)
-            for (int j = 0; j < d; j++)
-                result[i * d + j] = NumOps.ToDouble(matrix[i, j]);
+        {
+            ConversionsHelper.ToDoubles<T>(src.Slice(i * matrix.Columns, d), new Span<double>(result, i * d, d));
+        }
+
         return result;
     }
 
     private Matrix<T> UnflattenMatrix(double[] vector, int d)
     {
         var result = new Matrix<T>(d, d);
-        for (int i = 0; i < d; i++)
-            for (int j = 0; j < d; j++)
-                result[i, j] = NumOps.FromDouble(vector[i * d + j]);
+        if (d > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(vector, 0, d * d), result.AsWritableSpan());
+        }
+
         return result;
     }
 

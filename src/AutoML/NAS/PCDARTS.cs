@@ -154,13 +154,7 @@ namespace AiDotNet.AutoML.NAS
             for (int i = 0; i < _numNodes; i++)
             {
                 var alpha = new Matrix<T>(i + 1, _numOperations);
-                for (int j = 0; j < alpha.Rows; j++)
-                {
-                    for (int k = 0; k < alpha.Columns; k++)
-                    {
-                        alpha[j, k] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.2);
-                    }
-                }
+                ConversionsHelper.FillFromSamples(alpha.AsWritableSpan(), () => (_random.NextDouble() - 0.5) * 0.2);
                 _architectureParams.Add(alpha);
                 _architectureGradients.Add(new Matrix<T>(i + 1, _numOperations));
             }

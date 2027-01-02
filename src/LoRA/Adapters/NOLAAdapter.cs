@@ -215,15 +215,8 @@ public partial class NOLAAdapter<T> : LoRAAdapterBase<T>
         Random gen = RandomHelper.CreateSeededRandom(_seed + basisIndex);
 
         Matrix<T> basis = new Matrix<T>(rows, cols);
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < cols; j++)
-            {
-                // Uniform distribution in [-1, 1]
-                double value = gen.NextDouble() * 2.0 - 1.0;
-                basis[i, j] = NumOps.FromDouble(value);
-            }
-        }
+        // Uniform distribution in [-1, 1]
+        ConversionsHelper.FillFromSamples(basis.AsWritableSpan(), () => gen.NextDouble() * 2.0 - 1.0);
         return basis;
     }
 

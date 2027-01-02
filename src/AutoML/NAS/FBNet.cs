@@ -124,10 +124,7 @@ namespace AiDotNet.AutoML.NAS
             for (int i = 0; i < _numLayers; i++)
             {
                 var theta = new Vector<T>(_numOperations);
-                for (int j = 0; j < theta.Length; j++)
-                {
-                    theta[j] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.2);
-                }
+                ConversionsHelper.FillFromSamples(theta.AsWritableSpan(), () => (_random.NextDouble() - 0.5) * 0.2);
                 _architectureParams.Add(theta);
                 _architectureGradients.Add(new Vector<T>(_numOperations));
             }

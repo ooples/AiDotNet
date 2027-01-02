@@ -140,8 +140,16 @@ public class NeuralArchitectureSearch<T>
         T momentum = _ops.FromDouble(settings.WeightMomentum);
         T weightDecay = _ops.FromDouble(settings.WeightDecay);
         T gradientClipNorm = _ops.FromDouble(settings.GradientClipNorm);
-        T[] weightLearningRates = CosineAnnealedLearningRates(_maxEpochs,
-            _ops.FromDouble(settings.WeightMaxLearningRate), _ops.FromDouble(settings.WeightMinLearningRate));
+        T weightMaxLR = _ops.FromDouble(settings.WeightMaxLearningRate);
+        T weightMinLR = _ops.FromDouble(settings.WeightMinLearningRate);
+
+        if (_maxEpochs <= 0)
+        {
+            var initialArchitecture = supernet.DeriveArchitecture();
+            Console.WriteLine("\nDerived Architecture:");
+            Console.WriteLine(initialArchitecture.GetDescription());
+            return initialArchitecture;
+        }
 
         // Initialize Adam momentum buffers for architecture parameters
         var archMomentum = new List<Matrix<T>>();
@@ -195,7 +203,7 @@ public class NeuralArchitectureSearch<T>
             var weightGrads = supernet.GetWeightGradients();
             var weightKeys = weightParams.Keys.ToList();
 
-            T weightsLR = weightLearningRates[epoch];
+            T weightsLR = CosineAnnealedLearningRate(epoch, _maxEpochs, weightMaxLR, weightMinLR);
             T clipScale = GradientClipScale(weightKeys.Select(key => weightGrads[key]), gradientClipNorm);
 
             foreach (var key in weightKeys)
@@ -220,11 +228,7 @@ public class NeuralArchitectureSearch<T>
             }
 
             // Update best score
-            T currentScore = _ops.Divide(_ops.One, _ops.Add(_ops.One, valLoss)); // Convert loss to score
-            if (_ops.GreaterThan(currentScore, BestScore))
-            {
-                BestScore = currentScore;
-            }
+            UpdateBestScore(valLoss);
         }
 
         // Derive final discrete architecture from continuous parameters
@@ -235,12 +239,32 @@ public class NeuralArchitectureSearch<T>
         return finalArchitecture;
     }
 
+    private T CosineAnnealedLearningRate(int epoch, int maxEpochs, T maxLearningRate, T minLearningRate)
+    {
+        double angle = maxEpochs <= 0 ? 0.0 : Math.PI * epoch / maxEpochs;
+        T halfCosine = _ops.FromDouble(0.5 * (1.0 + Math.Cos(angle)));
+        return _ops.Add(_ops.Multiply(halfCosine, _ops.Subtract(maxLearningRate, minLearningRate)), minLearningRate);
+    }
+
+    private void UpdateBestScore(T valLoss)
+    {
+        T currentScore = _ops.Divide(_ops.One, _ops.Add(_ops.One, valLoss)); // Convert loss to score
+        if (_ops.GreaterThan(currentScore, BestScore))
+        {
+            BestScore = currentScore;
+        }
+    }
+
     /// <summary>
     /// Cosine annealing without restarts for epochs 0..epochs (inclusive):
     /// lr_e = min + (max - min) * (1 + cos(pi * e / epochs)) / 2.
     /// </summary>
     internal static T[] CosineAnnealedLearningRates(int epochs, T maxLearningRate, T minLearningRate)
     {
+        if (epochs < 0)
+        {
+            return Array.Empty<T>();
+        }
         var ops = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
         var epochIndex = engine.TensorArange<T>(0, epochs + 1, 1);

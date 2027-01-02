@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -44,13 +45,13 @@ public abstract class SafetyModuleBase<T> : ModelBase<T, Vector<T>, Vector<T>>, 
         if (findings.Count == 0)
             return new Vector<T>(new[] { NumOps.Zero });
 
-        var scores = new T[findings.Count];
+        var confidences = new double[findings.Count];
         for (int i = 0; i < findings.Count; i++)
         {
-            scores[i] = NumOps.FromDouble(findings[i].Confidence);
+            confidences[i] = findings[i].Confidence;
         }
 
-        return new Vector<T>(scores);
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(confidences));
     }
 
     /// <summary>

@@ -53,7 +53,6 @@ public static class StlMeshIO
 
     private static TriangleMeshData<T> LoadMesh<T>(Stream stream, bool computeNormalsIfMissing)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         if (!stream.CanSeek)
         {
             using var memory = new MemoryStream();
@@ -85,39 +84,37 @@ public static class StlMeshIO
 
                         stream.Position = start + 84;
                         using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
-                        return ReadBinaryMesh(reader, numOps, (int)triangleCount, computeNormalsIfMissing);
+                        return ReadBinaryMesh<T>(reader, (int)triangleCount, computeNormalsIfMissing);
                     }
                 }
             }
         }
 
         stream.Position = start;
-        return ReadAsciiMesh(stream, numOps, computeNormalsIfMissing);
+        return ReadAsciiMesh<T>(stream, computeNormalsIfMissing);
     }
 
     private static void SaveMesh<T>(TriangleMeshData<T> mesh, Stream stream, bool binary, string? solidName)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         string resolvedName = ResolveSolidName(solidName);
         if (binary)
         {
-            WriteBinaryMesh(mesh, stream, numOps, resolvedName);
+            WriteBinaryMesh(mesh, stream, resolvedName);
         }
         else
         {
-            WriteAsciiMesh(mesh, stream, numOps, resolvedName);
+            WriteAsciiMesh(mesh, stream, resolvedName);
         }
     }
 
     private static TriangleMeshData<T> ReadBinaryMesh<T>(
         BinaryReader reader,
-        INumericOperations<T> numOps,
         int triangleCount,
         bool computeNormalsIfMissing)
     {
-        var positions = new List<T>(triangleCount * 9);
+        var positions = new List<double>(triangleCount * 9);
         var faceIndices = new List<int>(triangleCount * 3);
-        var faceNormals = new List<T>(triangleCount * 3);
+        var faceNormals = new List<double>(triangleCount * 3);
         var vertexLookup = new Dictionary<VertexKey, int>();
         bool hasNonZeroNormal = false;
 
@@ -131,32 +128,31 @@ public static class StlMeshIO
                 hasNonZeroNormal = true;
             }
 
-            int i0 = ReadBinaryVertex(reader, positions, vertexLookup, numOps);
-            int i1 = ReadBinaryVertex(reader, positions, vertexLookup, numOps);
-            int i2 = ReadBinaryVertex(reader, positions, vertexLookup, numOps);
+            int i0 = ReadBinaryVertex(reader, positions, vertexLookup);
+            int i1 = ReadBinaryVertex(reader, positions, vertexLookup);
+            int i2 = ReadBinaryVertex(reader, positions, vertexLookup);
 
             faceIndices.Add(i0);
             faceIndices.Add(i1);
             faceIndices.Add(i2);
 
-            faceNormals.Add(numOps.FromDouble(nx));
-            faceNormals.Add(numOps.FromDouble(ny));
-            faceNormals.Add(numOps.FromDouble(nz));
+            faceNormals.Add(nx);
+            faceNormals.Add(ny);
+            faceNormals.Add(nz);
 
             _ = reader.ReadUInt16();
         }
 
-        return BuildMesh(positions, faceIndices, faceNormals, hasNonZeroNormal, computeNormalsIfMissing);
+        return BuildMesh<T>(positions, faceIndices, faceNormals, hasNonZeroNormal, computeNormalsIfMissing);
     }
 
     private static TriangleMeshData<T> ReadAsciiMesh<T>(
         Stream stream,
-        INumericOperations<T> numOps,
         bool computeNormalsIfMissing)
     {
-        var positions = new List<T>();
+        var positions = new List<double>();
         var faceIndices = new List<int>();
-        var faceNormals = new List<T>();
+        var faceNormals = new List<double>();
         var vertexLookup = new Dictionary<VertexKey, int>();
         var currentFace = new List<int>(3);
         double currentNx = 0.0;
@@ -176,7 +172,7 @@ public static class StlMeshIO
                 throw new FormatException("STL facet has fewer than 3 vertices.");
             }
 
-            TriangulateFace(currentFace, faceIndices, faceNormals, numOps, currentNx, currentNy, currentNz);
+            TriangulateFace(currentFace, faceIndices, faceNormals, currentNx, currentNy, currentNz);
             if (!IsZeroVector(currentNx, currentNy, currentNz))
             {
                 hasNonZeroNormal = true;
@@ -218,7 +214,7 @@ public static class StlMeshIO
                 double x = ParseDouble(tokens[1], "vertex X");
                 double y = ParseDouble(tokens[2], "vertex Y");
                 double z = ParseDouble(tokens[3], "vertex Z");
-                int index = GetOrAddVertex(positions, vertexLookup, numOps, x, y, z);
+                int index = GetOrAddVertex(positions, vertexLookup, x, y, z);
                 currentFace.Add(index);
                 continue;
             }
@@ -236,23 +232,23 @@ public static class StlMeshIO
             hasNonZeroNormal = false;
         }
 
-        return BuildMesh(positions, faceIndices, faceNormals, hasNonZeroNormal, computeNormalsIfMissing);
+        return BuildMesh<T>(positions, faceIndices, faceNormals, hasNonZeroNormal, computeNormalsIfMissing);
     }
 
     private static TriangleMeshData<T> BuildMesh<T>(
-        List<T> positions,
+        List<double> positions,
         List<int> faceIndices,
-        List<T> faceNormals,
+        List<double> faceNormals,
         bool hasNonZeroNormal,
         bool computeNormalsIfMissing)
     {
-        var verticesTensor = new Tensor<T>(positions.ToArray(), new[] { positions.Count / 3, 3 });
+        var verticesTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(positions.ToArray()), new[] { positions.Count / 3, 3 });
         var facesTensor = new Tensor<int>(faceIndices.ToArray(), new[] { faceIndices.Count / 3, 3 });
 
         Tensor<T>? faceNormalsTensor = null;
         if (faceNormals.Count == faceIndices.Count && faceIndices.Count > 0)
         {
-            faceNormalsTensor = new Tensor<T>(faceNormals.ToArray(), new[] { faceIndices.Count / 3, 3 });
+            faceNormalsTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(faceNormals.ToArray()), new[] { faceIndices.Count / 3, 3 });
         }
 
         var mesh = new TriangleMeshData<T>(verticesTensor, facesTensor, faceNormals: faceNormalsTensor);
@@ -272,7 +268,6 @@ public static class StlMeshIO
     private static void WriteBinaryMesh<T>(
         TriangleMeshData<T> mesh,
         Stream stream,
-        INumericOperations<T> numOps,
         string solidName)
     {
         using var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
@@ -283,21 +278,26 @@ public static class StlMeshIO
         writer.Write(header);
         writer.Write((uint)mesh.NumFaces);
 
-        var vertices = mesh.Vertices.Data.Span;
-        var faces = mesh.Faces.Data.Span;
-        var faceNormals = mesh.FaceNormals ?? mesh.ComputeFaceNormals();
+        double[] vertices = mesh.Vertices.Length > 0
+            ? ConversionsHelper.ToDoubles<T>(mesh.Vertices.AsSpan())
+            : Array.Empty<double>();
+        var faces = mesh.Faces.AsSpan();
+        var faceNormalsTensor = mesh.FaceNormals ?? mesh.ComputeFaceNormals();
+        double[] faceNormals = faceNormalsTensor.Length > 0
+            ? ConversionsHelper.ToDoubles<T>(faceNormalsTensor.AsSpan())
+            : Array.Empty<double>();
 
         for (int f = 0; f < mesh.NumFaces; f++)
         {
             int faceOffset = f * 3;
             int normalOffset = f * 3;
-            writer.Write((float)numOps.ToDouble(faceNormals.Data.Span[normalOffset]));
-            writer.Write((float)numOps.ToDouble(faceNormals.Data.Span[normalOffset + 1]));
-            writer.Write((float)numOps.ToDouble(faceNormals.Data.Span[normalOffset + 2]));
+            writer.Write((float)faceNormals[normalOffset]);
+            writer.Write((float)faceNormals[normalOffset + 1]);
+            writer.Write((float)faceNormals[normalOffset + 2]);
 
-            WriteVertexBinary(writer, vertices, numOps, faces[faceOffset]);
-            WriteVertexBinary(writer, vertices, numOps, faces[faceOffset + 1]);
-            WriteVertexBinary(writer, vertices, numOps, faces[faceOffset + 2]);
+            WriteVertexBinary(writer, vertices, faces[faceOffset]);
+            WriteVertexBinary(writer, vertices, faces[faceOffset + 1]);
+            WriteVertexBinary(writer, vertices, faces[faceOffset + 2]);
 
             writer.Write((ushort)0);
         }
@@ -306,15 +306,19 @@ public static class StlMeshIO
     private static void WriteAsciiMesh<T>(
         TriangleMeshData<T> mesh,
         Stream stream,
-        INumericOperations<T> numOps,
         string solidName)
     {
         using var writer = new StreamWriter(stream, Encoding.ASCII, 1024, leaveOpen: true);
         writer.WriteLine($"solid {solidName}");
 
-        var vertices = mesh.Vertices.Data.Span;
-        var faces = mesh.Faces.Data.Span;
-        var faceNormals = mesh.FaceNormals ?? mesh.ComputeFaceNormals();
+        double[] vertices = mesh.Vertices.Length > 0
+            ? ConversionsHelper.ToDoubles<T>(mesh.Vertices.AsSpan())
+            : Array.Empty<double>();
+        var faces = mesh.Faces.AsSpan();
+        var faceNormalsTensor = mesh.FaceNormals ?? mesh.ComputeFaceNormals();
+        double[] faceNormals = faceNormalsTensor.Length > 0
+            ? ConversionsHelper.ToDoubles<T>(faceNormalsTensor.AsSpan())
+            : Array.Empty<double>();
 
         for (int f = 0; f < mesh.NumFaces; f++)
         {
@@ -323,14 +327,14 @@ public static class StlMeshIO
             writer.WriteLine(string.Format(
                 CultureInfo.InvariantCulture,
                 "facet normal {0} {1} {2}",
-                numOps.ToDouble(faceNormals.Data.Span[normalOffset]),
-                numOps.ToDouble(faceNormals.Data.Span[normalOffset + 1]),
-                numOps.ToDouble(faceNormals.Data.Span[normalOffset + 2])));
+                faceNormals[normalOffset],
+                faceNormals[normalOffset + 1],
+                faceNormals[normalOffset + 2]));
             writer.WriteLine("outer loop");
 
-            WriteVertexAscii(writer, vertices, numOps, faces[faceOffset]);
-            WriteVertexAscii(writer, vertices, numOps, faces[faceOffset + 1]);
-            WriteVertexAscii(writer, vertices, numOps, faces[faceOffset + 2]);
+            WriteVertexAscii(writer, vertices, faces[faceOffset]);
+            WriteVertexAscii(writer, vertices, faces[faceOffset + 1]);
+            WriteVertexAscii(writer, vertices, faces[faceOffset + 2]);
 
             writer.WriteLine("endloop");
             writer.WriteLine("endfacet");
@@ -340,22 +344,20 @@ public static class StlMeshIO
         writer.Flush();
     }
 
-    private static int ReadBinaryVertex<T>(
+    private static int ReadBinaryVertex(
         BinaryReader reader,
-        List<T> positions,
-        Dictionary<VertexKey, int> vertexLookup,
-        INumericOperations<T> numOps)
+        List<double> positions,
+        Dictionary<VertexKey, int> vertexLookup)
     {
         double x = reader.ReadSingle();
         double y = reader.ReadSingle();
         double z = reader.ReadSingle();
-        return GetOrAddVertex(positions, vertexLookup, numOps, x, y, z);
+        return GetOrAddVertex(positions, vertexLookup, x, y, z);
     }
 
-    private static int GetOrAddVertex<T>(
-        List<T> positions,
+    private static int GetOrAddVertex(
+        List<double> positions,
         Dictionary<VertexKey, int> vertexLookup,
-        INumericOperations<T> numOps,
         double x,
         double y,
         double z)
@@ -364,28 +366,23 @@ public static class StlMeshIO
         if (!vertexLookup.TryGetValue(key, out int index))
         {
             index = positions.Count / 3;
-            positions.Add(numOps.FromDouble(x));
-            positions.Add(numOps.FromDouble(y));
-            positions.Add(numOps.FromDouble(z));
+            positions.Add(x);
+            positions.Add(y);
+            positions.Add(z);
             vertexLookup[key] = index;
         }
 
         return index;
     }
 
-    private static void TriangulateFace<T>(
+    private static void TriangulateFace(
         List<int> polygon,
         List<int> indices,
-        List<T> faceNormals,
-        INumericOperations<T> numOps,
+        List<double> faceNormals,
         double nx,
         double ny,
         double nz)
     {
-        // Every fan triangle shares the polygon's normal, so it is converted once.
-        T normalX = numOps.FromDouble(nx);
-        T normalY = numOps.FromDouble(ny);
-        T normalZ = numOps.FromDouble(nz);
         int first = polygon[0];
         for (int i = 1; i < polygon.Count - 1; i++)
         {
@@ -393,29 +390,29 @@ public static class StlMeshIO
             indices.Add(polygon[i]);
             indices.Add(polygon[i + 1]);
 
-            faceNormals.Add(normalX);
-            faceNormals.Add(normalY);
-            faceNormals.Add(normalZ);
+            faceNormals.Add(nx);
+            faceNormals.Add(ny);
+            faceNormals.Add(nz);
         }
     }
 
-    private static void WriteVertexBinary<T>(BinaryWriter writer, ReadOnlySpan<T> vertices, INumericOperations<T> numOps, int index)
+    private static void WriteVertexBinary(BinaryWriter writer, double[] vertices, int index)
     {
         int offset = index * 3;
-        writer.Write((float)numOps.ToDouble(vertices[offset]));
-        writer.Write((float)numOps.ToDouble(vertices[offset + 1]));
-        writer.Write((float)numOps.ToDouble(vertices[offset + 2]));
+        writer.Write((float)vertices[offset]);
+        writer.Write((float)vertices[offset + 1]);
+        writer.Write((float)vertices[offset + 2]);
     }
 
-    private static void WriteVertexAscii<T>(StreamWriter writer, ReadOnlySpan<T> vertices, INumericOperations<T> numOps, int index)
+    private static void WriteVertexAscii(StreamWriter writer, double[] vertices, int index)
     {
         int offset = index * 3;
         writer.WriteLine(string.Format(
             CultureInfo.InvariantCulture,
             "vertex {0} {1} {2}",
-            numOps.ToDouble(vertices[offset]),
-            numOps.ToDouble(vertices[offset + 1]),
-            numOps.ToDouble(vertices[offset + 2])));
+            vertices[offset],
+            vertices[offset + 1],
+            vertices[offset + 2]));
     }
 
     private static string ResolveSolidName(string? solidName)
