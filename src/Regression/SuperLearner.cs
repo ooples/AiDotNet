@@ -784,7 +784,7 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
 
         var weights = new double[m];
         double initWeight = 1.0 / m;
-        Array.Fill(weights, initWeight);
+        ArrayPolyfill.Fill(weights, initWeight);
 
         double[] gramFlat;
         double[] xty;
