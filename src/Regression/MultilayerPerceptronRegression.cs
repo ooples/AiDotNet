@@ -286,6 +286,23 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     public override bool SupportsParameterInitialization => false;
 
     /// <inheritdoc />
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc />
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        if (_useOLS && _olsCoefficients is not null)
+        {
+            visitor.Vector(_olsCoefficients);
+            visitor.Scalar(ref _olsIntercept);
+            return;
+        }
+
+        visitor.Matrices(_weights);
+        visitor.Vectors(_biases);
+    }
+
+    /// <inheritdoc />
     public override IEnumerable<int> GetActiveFeatureIndices()
     {
         if (_useOLS && _olsCoefficients is not null)

@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Attributes;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -120,4 +124,127 @@ public sealed class ModelGateChecksTests
     [Fact]
     public void AnArrayOfOwnEnumValues_IsDescribedByItsValues()
         => Assert.Equal("[MaxPool, AvgPool]", TrainingDefaultsGate.Describe(new[] { NHiTSPoolingMode.MaxPool, NHiTSPoolingMode.AvgPool }));
+
+    [Fact]
+    public void ParameterFreeModel_WhoseAnswersChange_PassesTrainingChangesCheck()
+    {
+        var probe = new Matrix<double>(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 } });
+        var target = new Vector<double>(new double[] { 5.0, 11.0 });
+        using var untrained = new GateStubRegressor(hasParameters: false, changeAnswersOnTrain: true, refusePredictBeforeTrain: false);
+        using var trained = new GateStubRegressor(hasParameters: false, changeAnswersOnTrain: true, refusePredictBeforeTrain: false);
+        double[] startWeights = untrained.GetParameters().ToArray();
+        double[]? startAnswers = ModelLifecycleGate.AnswersOrNull<double, Matrix<double>, Vector<double>>(untrained, probe);
+        byte[] startState = untrained.Serialize();
+
+        trained.Train(probe, target);
+        Assert.Null(ModelLifecycleGate.CheckTrainingChangesModel(trained, probe, startWeights, startAnswers, startState));
+    }
+
+    [Fact]
+    public void ParameterFreeModel_WhoseAnswersDoNotChange_StillFailsTrainingChangesCheck()
+    {
+        var probe = new Matrix<double>(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 } });
+        var target = new Vector<double>(new double[] { 5.0, 11.0 });
+        using var untrained = new GateStubRegressor(hasParameters: false, changeAnswersOnTrain: false, refusePredictBeforeTrain: false);
+        using var trained = new GateStubRegressor(hasParameters: false, changeAnswersOnTrain: false, refusePredictBeforeTrain: false);
+        double[] startWeights = untrained.GetParameters().ToArray();
+        double[]? startAnswers = ModelLifecycleGate.AnswersOrNull<double, Matrix<double>, Vector<double>>(untrained, probe);
+        byte[] startState = untrained.Serialize();
+
+        // Even though Train mutates serialized state (e.g. a fit counter), predictions stayed identical.
+        trained.Train(probe, target);
+        Assert.False(startState.SequenceEqual(trained.Serialize()));
+        string? failure = ModelLifecycleGate.CheckTrainingChangesModel(trained, probe, startWeights, startAnswers, startState);
+        Assert.Equal("training changed no answer", failure);
+    }
+
+    [Fact]
+    public void ParameterFreeModel_ThatRefusesUntrainedPredict_PassesOnceTrainedProducesFiniteAnswers()
+    {
+        var probe = new Matrix<double>(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 } });
+        var target = new Vector<double>(new double[] { 5.0, 11.0 });
+        using var untrained = new GateStubRegressor(hasParameters: false, changeAnswersOnTrain: true, refusePredictBeforeTrain: true);
+        using var trained = new GateStubRegressor(hasParameters: false, changeAnswersOnTrain: true, refusePredictBeforeTrain: true);
+        double[] startWeights = untrained.GetParameters().ToArray();
+        double[]? startAnswers = ModelLifecycleGate.AnswersOrNull<double, Matrix<double>, Vector<double>>(untrained, probe);
+        Assert.Null(startAnswers);
+        byte[] startState = untrained.Serialize();
+
+        trained.Train(probe, target);
+        Assert.Null(ModelLifecycleGate.CheckTrainingChangesModel(trained, probe, startWeights, startAnswers, startState));
+    }
+
+    [Fact]
+    public void ParametricModel_WhoseWeightsDoNotChange_FailsTrainingChangesCheck()
+    {
+        var probe = new Matrix<double>(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 } });
+        var target = new Vector<double>(new double[] { 5.0, 11.0 });
+        using var untrained = new GateStubRegressor(hasParameters: true, changeAnswersOnTrain: true, refusePredictBeforeTrain: false);
+        using var trained = new GateStubRegressor(hasParameters: true, changeAnswersOnTrain: true, refusePredictBeforeTrain: false);
+        double[] startWeights = untrained.GetParameters().ToArray();
+        byte[] startState = untrained.Serialize();
+
+        trained.Train(probe, target);
+        string? failure = ModelLifecycleGate.CheckTrainingChangesModel(trained, probe, startWeights, null, startState);
+        Assert.Equal("training changed no weight", failure);
+    }
+
+    private sealed class GateStubRegressor : NonLinearRegressionBase<double>
+    {
+        private readonly bool _hasParameters;
+        private readonly bool _changeAnswersOnTrain;
+        private readonly bool _refusePredictBeforeTrain;
+        private int _fitCount;
+        private double _offset;
+
+        public GateStubRegressor(bool hasParameters, bool changeAnswersOnTrain, bool refusePredictBeforeTrain)
+        {
+            _hasParameters = hasParameters;
+            _changeAnswersOnTrain = changeAnswersOnTrain;
+            _refusePredictBeforeTrain = refusePredictBeforeTrain;
+        }
+
+        public override long ParameterCount => _hasParameters ? 2 : 0;
+
+        public override Vector<double> GetParameters()
+            => _hasParameters ? new Vector<double>(new[] { 1.0, 2.0 }) : new Vector<double>(0);
+
+        public override void Train(Matrix<double> x, Vector<double> y)
+        {
+            _fitCount++;
+            if (_changeAnswersOnTrain)
+            {
+                _offset += 3.5;
+            }
+        }
+
+        protected override void OptimizeModel(Matrix<double> x, Vector<double> y) => Train(x, y);
+
+        public override Vector<double> Predict(Matrix<double> input)
+        {
+            if (_refusePredictBeforeTrain && _fitCount == 0)
+            {
+                throw new InvalidOperationException("Model must be trained before making predictions.");
+            }
+
+            var output = new double[input.Rows];
+            for (int i = 0; i < input.Rows; i++)
+            {
+                output[i] = input[i, 0] + _offset;
+            }
+
+            return new Vector<double>(output);
+        }
+
+        public override byte[] Serialize() => BitConverter.GetBytes(_fitCount).Concat(BitConverter.GetBytes(_offset)).ToArray();
+
+        public override void Deserialize(byte[] modelData)
+        {
+            _fitCount = BitConverter.ToInt32(modelData, 0);
+            _offset = BitConverter.ToDouble(modelData, sizeof(int));
+        }
+
+        protected override IFullModel<double, Matrix<double>, Vector<double>> CreateInstance()
+            => new GateStubRegressor(_hasParameters, _changeAnswersOnTrain, _refusePredictBeforeTrain);
+    }
 }

@@ -680,6 +680,26 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override bool SupportsParameterInitialization => false;
 
+    /// <inheritdoc />
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc />
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        visitor.Vector(_fixedEffects);
+        visitor.Matrix(_randomEffectVariance);
+        if (_randomEffects is not null && _randomEffects.Count > 0)
+        {
+            var keys = _randomEffects.Keys.OrderBy(k => k).ToArray();
+            for (int i = 0; i < keys.Length; i++)
+            {
+                visitor.Vector(_randomEffects[keys[i]]);
+            }
+        }
+
+        visitor.Scalar(ref _residualVariance);
+    }
+
     /// <summary>
     /// Returns all features used by the model.
     /// </summary>

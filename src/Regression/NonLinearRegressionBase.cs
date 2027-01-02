@@ -829,8 +829,28 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// that work with the model's parameters as a group.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// True when a subclass owns its own numeric weights instead of the base kernel <see cref="B"/> and <see cref="Alphas"/>.
+    /// </summary>
+    private protected virtual bool HasCustomParameters => false;
+
+    /// <summary>
+    /// Visits every numeric weight owned by the subclass in a single canonical order, folded by
+    /// <see cref="ParameterCount"/>, <see cref="GetParameters"/>, <see cref="SetParameters"/> and <see cref="WithParameters"/>.
+    /// </summary>
+    private protected virtual void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+    }
+
     public virtual Vector<T> GetParameters()
     {
+        if (HasCustomParameters)
+        {
+            var reader = RegressionParameterVisitor<T>.ForRead(ParameterCount);
+            VisitParameters(reader);
+            return reader.Result;
+        }
+
         // All parameters: the bias term first, then all alpha coefficients
         return Vector<T>.Concatenate(new[] { new Vector<T>(new[] { B }), Alphas });
     }
@@ -857,6 +877,25 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// </remarks>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
+        if (parameters is null)
+        {
+            throw new ArgumentNullException(nameof(parameters));
+        }
+
+        if (HasCustomParameters)
+        {
+            long expected = ParameterCount;
+            if (parameters.Length != expected)
+            {
+                throw new ArgumentException($"Parameters vector length ({parameters.Length}) " +
+                                           $"does not match expected length ({expected}).", nameof(parameters));
+            }
+
+            var customClone = (NonLinearRegressionBase<T>)this.Clone();
+            customClone.SetParameters(parameters);
+            return customClone;
+        }
+
         // Verify that the parameters vector has the correct length
         if (parameters.Length != Alphas.Length + 1)
         {
@@ -982,6 +1021,25 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// <param name="parameters">A vector containing the model parameters.</param>
     public virtual void SetParameters(Vector<T> parameters)
     {
+        if (parameters is null)
+        {
+            throw new ArgumentNullException(nameof(parameters));
+        }
+
+        if (HasCustomParameters)
+        {
+            long expected = ParameterCount;
+            if (parameters.Length != expected)
+            {
+                throw new ArgumentException($"Parameters vector length ({parameters.Length}) " +
+                                           $"does not match expected length ({expected}).", nameof(parameters));
+            }
+
+            var writer = RegressionParameterVisitor<T>.ForWrite(parameters);
+            VisitParameters(writer);
+            return;
+        }
+
         if (parameters.Length < 1)
         {
             throw new ArgumentException("Parameters vector must have at least one element (bias term).", nameof(parameters));
@@ -1129,7 +1187,17 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// <inheritdoc />
     public virtual long ParameterCount
     {
-        get { return Alphas.Length + 1; } // Alphas + bias term
+        get
+        {
+            if (HasCustomParameters)
+            {
+                var counter = RegressionParameterVisitor<T>.ForCount();
+                VisitParameters(counter);
+                return counter.Count;
+            }
+
+            return Alphas.Length + 1; // Alphas + bias term
+        }
     }
 
     /// <inheritdoc/>

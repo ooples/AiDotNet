@@ -110,6 +110,19 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
+    /// <inheritdoc/>
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc/>
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        visitor.Vector(_countCoefficients);
+        visitor.Scalar(ref _countIntercept);
+        visitor.Vector(_zeroCoefficients);
+        visitor.Scalar(ref _zeroIntercept);
+        visitor.Scalar(ref _dispersion);
+    }
+
     /// <summary>
     /// Gets the count model coefficients.
     /// </summary>

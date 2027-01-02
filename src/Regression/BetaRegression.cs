@@ -115,6 +115,18 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
+    /// <inheritdoc/>
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc/>
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        visitor.Vector(_meanCoefficients);
+        visitor.Scalar(ref _meanIntercept);
+        visitor.Vector(_precisionCoefficients);
+        visitor.Scalar(ref _precisionIntercept);
+    }
+
     // SupportsParameterInitialization=false is inherited from AsyncDecisionTreeRegressionBase
 
     /// <summary>

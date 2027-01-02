@@ -185,6 +185,24 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
+    /// <inheritdoc/>
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc/>
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        if (_useOLS && _olsCoefficients is not null)
+        {
+            visitor.Vector(_olsCoefficients);
+            return;
+        }
+
+        visitor.Matrices(_weights);
+        visitor.Vectors(_biases);
+        visitor.Vectors(_bnGamma);
+        visitor.Vectors(_bnBeta);
+    }
+
     /// <summary>
     /// Initializes a new instance of DeepSurv.
     /// </summary>

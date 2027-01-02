@@ -138,6 +138,17 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;  // EBM is not truly tree-based, but uses boosting
 
+    /// <inheritdoc/>
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc/>
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        visitor.Scalar(ref _intercept);
+        visitor.Vectors(_shapeFunctions);
+        visitor.Matrices(_interactionMatrices);
+    }
+
     private protected override bool AcceptsMissingFeatures => true;
 
     private protected override bool AcceptsNoFeatures => true;

@@ -213,6 +213,30 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
+    /// <inheritdoc/>
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc/>
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        visitor.Matrices(_sharedWeights);
+        for (int c = 0; c < _causeWeights.Count; c++)
+        {
+            visitor.Matrices(_causeWeights[c]);
+        }
+
+        visitor.Matrices(_outputWeights);
+        visitor.Vectors(_sharedBiases);
+        for (int c = 0; c < _causeBiases.Count; c++)
+        {
+            visitor.Vectors(_causeBiases[c]);
+        }
+
+        visitor.Vectors(_outputBiases);
+        visitor.Vectors(_bnGamma);
+        visitor.Vectors(_bnBeta);
+    }
+
     /// <summary>
     /// Initializes a new instance of DeepHit.
     /// </summary>

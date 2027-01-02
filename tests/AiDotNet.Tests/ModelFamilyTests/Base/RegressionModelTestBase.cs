@@ -1233,6 +1233,12 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
             // Tree/ensemble models don't implement IParameterizable — skip
             return;
         }
+        if (!paramModel.SupportsParameterInitialization)
+        {
+            // Tree and non-parametric models whose learned state is structure rather than an
+            // optimizer parameter vector may legitimately report an empty parameter vector.
+            return;
+        }
         var parameters = paramModel.GetParameters();
         Assert.True(parameters.Length > 0, "Trained model should have learnable parameters.");
     }

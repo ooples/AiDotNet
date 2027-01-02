@@ -890,6 +890,16 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override bool SupportsParameterInitialization => false;
 
+    /// <inheritdoc />
+    private protected override bool HasCustomParameters => true;
+
+    /// <inheritdoc />
+    private protected override void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+        visitor.Vector(_metaWeights);
+        visitor.Scalar(ref _metaIntercept);
+    }
+
     /// <summary>
     /// Returns all features since the ensemble uses sub-models on all features.
     /// </summary>

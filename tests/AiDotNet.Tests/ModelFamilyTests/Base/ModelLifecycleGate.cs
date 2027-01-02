@@ -143,6 +143,7 @@ internal static class ModelLifecycleGate
         Run run;
         AiModelResult<T, TInput, TOutput>? result = null;
         var answers = Array.Empty<double>();
+        double[]? startAnswers = null;
         byte[]? untrained = null;
         double[]? startWeights = null;
         IFullModel<T, TInput, TOutput>? configured = null;
@@ -150,7 +151,7 @@ internal static class ModelLifecycleGate
         try
         {
             // Preserve the independent baseline and creation order. After the
-            // first fit only its weight and serialized snapshots are compared.
+            // first fit only its weight, answer and serialized snapshots are compared.
             using var first = create();
             run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
             if (!loadOnly)
@@ -159,6 +160,8 @@ internal static class ModelLifecycleGate
                 await run.AttemptAsync("Train", async () =>
                 {
                     startWeights = Weights(first);
+                    if (startWeights is null || startWeights.Length == 0)
+                        startAnswers = AnswersOrNull<T, TInput, TOutput>(first, probe);
                     try { untrained = first.Serialize(); }
                     catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
 
@@ -196,14 +199,11 @@ internal static class ModelLifecycleGate
         run.Attempt("TrainingChangesTheModel", () =>
         {
             if (trained.Model is not { } model) return "the result holds no model";
-            if (startWeights is { Length: > 0 } && Weights(model) is { } weights && weights.SequenceEqual(startWeights)) return "training changed no weight";
-            // A model that refused to be saved before training has gained a state when it can be saved now; one that
-            // still refuses throws here, and the step fails.
-            var state = model.Serialize();
-            return untrained is not null && state.SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
+            return CheckTrainingChangesModel(model, probe, startWeights, startAnswers, untrained);
         });
-        // The comparison captured these snapshots. Release both before saving and reloading.
+        // The comparison captured these snapshots. Release all before saving and reloading.
         startWeights = null;
+        startAnswers = null;
         untrained = null;
         run.Attempt("Reload", () => run.InSavedFile(path =>
         {
@@ -363,6 +363,44 @@ internal static class ModelLifecycleGate
 
         return Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0, survival) is { } changed
             ? "cloning or disposing the clone changed the original: " + changed : null;
+    }
+
+    /// <summary>
+    /// Checks that training changed the model: its parameter vector when it has one, otherwise its answers on
+    /// <paramref name="probe"/>, and in every case its serialized state.
+    /// </summary>
+    internal static string? CheckTrainingChangesModel<T, TInput, TOutput>(
+        IFullModel<T, TInput, TOutput> model, TInput probe,
+        double[]? startWeights, double[]? startAnswers, byte[]? untrained)
+    {
+        var weights = Weights(model);
+        bool hasParameterVector = (startWeights is { Length: > 0 }) || (weights is { Length: > 0 });
+        if (hasParameterVector)
+        {
+            if (startWeights is { Length: > 0 } && weights is { Length: > 0 } && weights.SequenceEqual(startWeights))
+                return "training changed no weight";
+        }
+        else
+        {
+            var afterAnswers = AnswersOrNull<T, TInput, TOutput>(model, probe);
+            if (afterAnswers is null || afterAnswers.Length == 0) return NoAnswers;
+            bool survival = model is SurvivalModelBase<T>;
+            if (Difference<T>(afterAnswers, afterAnswers, 0, survival) is { } invalid) return invalid;
+            if (startAnswers is { Length: > 0 } && Difference<T>(startAnswers, afterAnswers, 0, survival) is null)
+                return "training changed no answer";
+        }
+
+        // A model that refused to be saved before training has gained a state when it can be saved now; one that
+        // still refuses throws here, and the step fails.
+        var state = model.Serialize();
+        return untrained is not null && state.SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
+    }
+
+    /// <summary>The answers, or null for an untrained model that refuses to predict.</summary>
+    internal static double[]? AnswersOrNull<T, TInput, TOutput>(IFullModel<T, TInput, TOutput> model, TInput probe)
+    {
+        try { return Values<T, TOutput>(model.Predict(probe)); }
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException or ArgumentException) { return null; }
     }
 
     /// <summary>The weights, or null for a model that has none or none yet.</summary>

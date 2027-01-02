@@ -516,17 +516,39 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// This is primarily used by advanced algorithms and not typically needed for regular use.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// True when a subclass owns its own numeric weights instead of a decision-tree node structure.
+    /// </summary>
+    private protected virtual bool HasCustomParameters => false;
+
+    /// <summary>
+    /// Visits every numeric weight owned by the subclass in a single canonical order, folded by
+    /// <see cref="ParameterCount"/>, <see cref="GetParameters"/>, <see cref="SetParameters"/> and <see cref="WithParameters"/>.
+    /// </summary>
+    private protected virtual void VisitParameters(RegressionParameterVisitor<T> visitor)
+    {
+    }
+
     public virtual Vector<T> GetParameters()
     {
+        if (HasCustomParameters)
+        {
+            var reader = RegressionParameterVisitor<T>.ForRead(ParameterCount);
+            VisitParameters(reader);
+            return reader.Result;
+        }
+
         // One block per tree: the node count, then four values per node (split feature, split value, prediction, and
-        // 1 for a leaf, 0 for a split, 2 for a split that sends missing values left). A model without trees is a single 0.
+        // 1 for a leaf, 0 for a split, 2 for a split that sends missing values left). A model without trees reports
+        // an empty parameter vector.
         var roots = FittedTrees;
-        Vector<T> parameters = new(ParameterCountHelper.ToFlatVectorSize(ParameterCount));
-        int currentIndex = 0;
         if (roots.Count == 0)
         {
-            parameters[0] = NumOps.Zero;
+            return new Vector<T>(0);
         }
+
+        Vector<T> parameters = new(ParameterCountHelper.ToFlatVectorSize(ParameterCount));
+        int currentIndex = 0;
 
         var nodeCounts = ConversionsHelper.FromDoubles<T>(roots.Select(root => (double)TreeNodes.Count(root)).ToArray());
         for (int t = 0; t < roots.Count; t++)
@@ -543,12 +565,38 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// The fitted trees. A single-tree model has its <see cref="Root"/>; an ensemble returns its members' roots, so the
     /// feature and parameter methods of this class describe the whole ensemble.
     /// </summary>
-    private protected virtual IReadOnlyList<DecisionTreeNode<T>> FittedTrees =>
-        Root is null ? Array.Empty<DecisionTreeNode<T>>() : new[] { Root };
+    private protected virtual IReadOnlyList<DecisionTreeNode<T>> FittedTrees
+    {
+        get
+        {
+            if (Root is not null)
+            {
+                return new[] { Root };
+            }
+
+            var roots = new List<DecisionTreeNode<T>>();
+            foreach (var tree in FittedMemberTrees)
+            {
+                if (tree.GetRoot() is { } root)
+                {
+                    roots.Add(root);
+                }
+            }
+
+            return roots;
+        }
+    }
 
     /// <summary>Replaces the fitted trees, one root per tree.</summary>
     private protected virtual void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots)
     {
+        var members = FittedMemberTrees.ToList();
+        if (members.Count > 0)
+        {
+            ReplaceRoots(members, roots);
+            return;
+        }
+
         if (roots.Count != 1)
         {
             throw new ArgumentException($"{GetType().Name} holds one tree; the parameters describe {roots.Count}.", nameof(roots));
@@ -626,6 +674,21 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public virtual void SetParameters(Vector<T> parameters)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        if (HasCustomParameters)
+        {
+            long expected = ParameterCount;
+            if (parameters.Length != expected)
+            {
+                throw new ArgumentException(
+                    $"Expected {expected} parameters for {GetType().Name}, but got {parameters.Length}.",
+                    nameof(parameters));
+            }
+
+            var writer = RegressionParameterVisitor<T>.ForWrite(parameters);
+            VisitParameters(writer);
+            return;
+        }
+
         if (parameters.Length == 0) return;
 
         throw new ArgumentException(
@@ -639,6 +702,21 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+
+        if (HasCustomParameters)
+        {
+            long expected = ParameterCount;
+            if (parameters.Length != expected)
+            {
+                throw new ArgumentException(
+                    $"Expected {expected} parameters for {GetType().Name}, but got {parameters.Length}.",
+                    nameof(parameters));
+            }
+
+            var customCopy = (AsyncDecisionTreeRegressionBase<T>)Clone();
+            customCopy.SetParameters(parameters);
+            return customCopy;
+        }
 
         // A copy of this model, so everything the vector does not hold (an ensemble's starting value, learning rate and
         // tree weights) is kept, with the trees replaced by the vector's.
@@ -970,9 +1048,16 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     {
         get
         {
+            if (HasCustomParameters)
+            {
+                var counter = RegressionParameterVisitor<T>.ForCount();
+                VisitParameters(counter);
+                return counter.Count;
+            }
+
             long count = 0;
             foreach (var root in FittedTrees) count += (4L * TreeNodes.Count(root)) + 1;
-            return Math.Max(1, count);
+            return count;
         }
     }
 
