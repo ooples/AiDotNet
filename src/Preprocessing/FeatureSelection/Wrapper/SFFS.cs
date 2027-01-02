@@ -149,48 +149,20 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
     {
         if (subset.Count == 0) return double.NegativeInfinity;
 
-        int n = data.Rows;
-        var subData = new T[n, subset.Count];
-
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < subset.Count; j++)
-                subData[i, j] = data[i, subset[j]];
-
-        return scorer(new Matrix<T>(subData), target);
+        return scorer(FeatureSelectionEngineOps.SelectColumns(Engine, data, subset), target);
     }
 
     private double DefaultScorer(Matrix<T> data, Vector<T> target)
     {
-        // Use average absolute correlation as score
-        int n = data.Rows;
         int p = data.Columns;
+        if (p == 0)
+            return double.NegativeInfinity;
 
-        double yMean = 0;
-        for (int i = 0; i < n; i++)
-            yMean += NumOps.ToDouble(target[i]);
-        yMean /= n;
-
+        double[] correlations = FeatureSelectionEngineOps.ComputePearsonCorrelations(
+            Engine, NumOps, data, target, useAbsoluteValue: true);
         double totalCorr = 0;
         for (int j = 0; j < p; j++)
-        {
-            double xMean = 0;
-            for (int i = 0; i < n; i++)
-                xMean += NumOps.ToDouble(data[i, j]);
-            xMean /= n;
-
-            double sxy = 0, sxx = 0, syy = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double xDiff = NumOps.ToDouble(data[i, j]) - xMean;
-                double yDiff = NumOps.ToDouble(target[i]) - yMean;
-                sxy += xDiff * yDiff;
-                sxx += xDiff * xDiff;
-                syy += yDiff * yDiff;
-            }
-
-            double corr = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0;
-            totalCorr += corr;
-        }
+            totalCorr += correlations[j];
 
         return totalCorr / p;
     }
@@ -208,15 +180,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         if (_selectedIndices is null)
             throw new InvalidOperationException("SFFS has not been fitted.");
 
-        int numRows = data.Rows;
-        int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
-
-        for (int i = 0; i < numRows; i++)
-            for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
-
-        return new Matrix<T>(result);
+        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
     }
 
     /// <inheritdoc />
