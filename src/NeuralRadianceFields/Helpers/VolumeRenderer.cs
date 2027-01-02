@@ -55,7 +55,7 @@ internal static class VolumeRenderer<T>
     /// <param name="sampleTs">Each sample's distance along its ray, or null for uniform spacing.</param>
     public static Tensor<T> Spacings(int numRays, int numSamples, double[] rayNear, double[] rayFar, double[]? sampleTs)
     {
-        var deltas = new Tensor<T>(new[] { numRays, numSamples });
+        var deltas = new double[numRays * numSamples];
         for (int r = 0; r < numRays; r++)
         {
             double uniform = Math.Max(0.0, (rayFar[r] - rayNear[r]) / numSamples);
@@ -71,11 +71,14 @@ internal static class VolumeRenderer<T>
                     delta = Math.Max(0.0, t1 - t0);
                 }
 
-                deltas[idx] = Ops.FromDouble(delta);
+                deltas[idx] = delta;
             }
         }
 
-        return deltas;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            return new Tensor<double>(deltas, new[] { numRays, numSamples }).Cast<T>();
+        }
     }
 
     /// <summary>

@@ -829,8 +829,6 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
         int numRays = rayOrigins.Shape[0];
         var numOps = NumOps;
 
-        var positions = new T[numRays * numSamples * 3];
-        var directions = new T[numRays * numSamples * 3];
         var sampleTs = new double[numRays * numSamples];
         var rayNear = new double[numRays];
         var rayFar = new double[numRays];
@@ -864,23 +862,11 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
                 }
 
                 sampleTs[r * numSamples + s] = t;
-                var tValue = numOps.FromDouble(t);
-
-                for (int d = 0; d < 3; d++)
-                {
-                    var origin = rayOrigins.Data.Span[r * 3 + d];
-                    var dir = rayDirections.Data.Span[r * 3 + d];
-                    positions[(r * numSamples + s) * 3 + d] = numOps.Add(origin, numOps.Multiply(tValue, dir));
-                    directions[(r * numSamples + s) * 3 + d] = dir;
-                }
             }
         }
 
-        return (new Tensor<T>(positions, [numRays * numSamples, 3]),
-            new Tensor<T>(directions, [numRays * numSamples, 3]),
-            sampleTs,
-            rayNear,
-            rayFar);
+        var (positions, directions) = BuildSamplePositions(rayOrigins, rayDirections, sampleTs);
+        return (positions, directions, sampleTs, rayNear, rayFar);
     }
 
     private (Tensor<T> positions, Tensor<T> directions) BuildSamplePositions(
@@ -889,29 +875,26 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
         double[] sampleTs)
     {
         int numRays = rayOrigins.Shape[0];
-        int numSamples = sampleTs.Length / numRays;
-        var positions = new T[numRays * numSamples * 3];
-        var directions = new T[numRays * numSamples * 3];
-        var numOps = NumOps;
-
-        for (int r = 0; r < numRays; r++)
+        int numSamples = numRays > 0 ? sampleTs.Length / numRays : 0;
+        int totalSamples = numRays * numSamples;
+        if (totalSamples == 0)
         {
-            for (int s = 0; s < numSamples; s++)
-            {
-                double t = sampleTs[r * numSamples + s];
-                var tValue = numOps.FromDouble(t);
-                for (int d = 0; d < 3; d++)
-                {
-                    var origin = rayOrigins.Data.Span[r * 3 + d];
-                    var dir = rayDirections.Data.Span[r * 3 + d];
-                    positions[(r * numSamples + s) * 3 + d] = numOps.Add(origin, numOps.Multiply(tValue, dir));
-                    directions[(r * numSamples + s) * 3 + d] = dir;
-                }
-            }
+            return (new Tensor<T>(new[] { 0, 3 }), new Tensor<T>(new[] { 0, 3 }));
         }
 
-        return (new Tensor<T>(positions, [numRays * numSamples, 3]),
-            new Tensor<T>(directions, [numRays * numSamples, 3]));
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var origins3D = Engine.Reshape(rayOrigins.Contiguous(), new[] { numRays, 1, 3 });
+        var dirs3D = Engine.Reshape(rayDirections.Contiguous(), new[] { numRays, 1, 3 });
+        var ts3D = new Tensor<double>(sampleTs, new[] { numRays, numSamples, 1 }).Cast<T>();
+
+        var positions = Engine.Reshape(
+            Engine.TensorAdd(origins3D, Engine.TensorMultiply(ts3D, dirs3D)).Contiguous(),
+            new[] { totalSamples, 3 });
+        var directions = Engine.Reshape(
+            Engine.TensorBroadcastTo(dirs3D, new[] { numRays, numSamples, 3 }).Contiguous(),
+            new[] { totalSamples, 3 });
+
+        return (positions, directions);
     }
 
     private double[] ComputeSampleWeights(
@@ -923,8 +906,11 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
         double[] sampleTs)
     {
         var weights = new double[numRays * numSamples];
-        var densityData = density.Data.Span;
-        var numOps = NumOps;
+        double[] densityValues;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            densityValues = density.Contiguous().Cast<double>().ToArray();
+        }
 
         for (int r = 0; r < numRays; r++)
         {
@@ -945,7 +931,7 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
                     deltaT = 0.0;
                 }
 
-                double sigma = numOps.ToDouble(densityData[idx]);
+                double sigma = densityValues[idx];
                 double alpha = 1.0 - Math.Exp(-sigma * deltaT);
                 weights[idx] = transmittance * alpha;
                 transmittance *= (1.0 - alpha);
