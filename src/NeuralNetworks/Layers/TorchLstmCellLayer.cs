@@ -68,10 +68,15 @@ public sealed partial class TorchLstmCellLayer<T> : LayerBase<T>, IShapeContract
             biasIh.Length != gates || biasHh.Length != gates) throw new ArgumentException("LSTM checkpoint shape differs.");
         void Load(DenseLayer<T> layer, int input, double[] weights, double[] biases)
         {
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>()) layer.Forward(new Tensor<T>(new[] { 1, input }));
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+            layer.Forward(new Tensor<T>(new[] { 1, input }));
             var w = layer.GetWeights(); var b = layer.GetBiases();
-            new Tensor<double>(biases, new[] { gates }).Cast<T>().AsSpan().CopyTo(b.AsWritableSpan());
-            Engine.TensorTranspose(new Tensor<double>(weights, new[] { gates, input }).Cast<T>()).AsSpan().CopyTo(w.AsWritableSpan());
+            ConversionsHelper.FromDoubles<T>(biases, b.AsWritableSpan());
+            var transposed = Engine.TensorTranspose(new Tensor<double>(weights, new[] { gates, input })).Contiguous();
+            ConversionsHelper.FromDoubles<T>(transposed.AsSpan(), w.AsWritableSpan());
+            b.MarkModified();
+            w.MarkModified();
             Engine.InvalidatePersistentTensor(w); Engine.InvalidatePersistentTensor(b);
         }
         Load(_input, _inputSize, weightIh, biasIh); Load(_recurrent, _hiddenSize, weightHh, biasHh);

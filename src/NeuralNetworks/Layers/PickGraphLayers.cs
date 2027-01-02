@@ -54,7 +54,9 @@ public partial class PickGcnLayer<T> : LayerBase<T>, IShapeContract
         var random = LayerInitializationSeedScope.NextRandom();
         _wVi = KaimingUniform(inDim, inDim, random);
         _wVj = KaimingUniform(inDim, inDim, random);
-        _biasH = Engine.TensorRandomUniformRange<T>(new[] { inDim }, NumOps.Zero, NumOps.One, random.Next());
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            _biasH = AiDotNet.Helpers.ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(new[] { inDim }, NumOps.Zero, NumOps.One, random.Next()));
         _wNode = KaimingUniform(inDim, outDim, random);
         _wAlpha = KaimingUniform(inDim, outDim, random);
         RegisterTrainableParameter(_wVi, PersistentTensorRole.Weights);
@@ -80,7 +82,10 @@ public partial class PickGcnLayer<T> : LayerBase<T>, IShapeContract
     internal Tensor<T> KaimingUniform(int rows, int cols, Random random)
     {
         T bound = NumOps.FromDouble(1.0 / Math.Sqrt(cols));
-        return Engine.TensorRandomUniformRange<T>(new[] { rows, cols }, NumOps.Negate(bound), bound, random.Next());
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return AiDotNet.Helpers.ArenaOwnership.Owned(
+            Engine.TensorRandomUniformRange<T>(new[] { rows, cols }, NumOps.Negate(bound), bound, random.Next()));
     }
 
     /// <inheritdoc/>
@@ -215,7 +220,9 @@ public partial class PickGraphLayer<T> : LayerBase<T>, IShapeContract
     {
         T low = centered ? NumOps.FromDouble(-bound) : NumOps.Zero;
         T high = NumOps.FromDouble(bound);
-        return Engine.TensorRandomUniformRange<T>(shape, low, high, random.Next());
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return AiDotNet.Helpers.ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(shape, low, high, random.Next()));
     }
 
     /// <inheritdoc/>

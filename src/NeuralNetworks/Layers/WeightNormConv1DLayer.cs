@@ -90,17 +90,22 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            var dirRaw = new double[_direction.Length];
-            for (int i = 0; i < dirRaw.Length; i++) dirRaw[i] = (2 * random.NextDouble() - 1) * bound;
-            new Tensor<double>(dirRaw, _direction.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(_direction.AsWritableSpan());
-
-            var biasRaw = new double[outChannels];
-            for (int i = 0; i < outChannels; i++) biasRaw[i] = (2 * random.NextDouble() - 1) * bound;
-            new Tensor<double>(biasRaw, new[] { outChannels }).Cast<T>().AsSpan().CopyTo(_bias.AsWritableSpan());
+            ConversionsHelper.FillFromSamples(_direction.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+            _direction.MarkModified();
+            ConversionsHelper.FillFromSamples(_bias.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+            _bias.MarkModified();
         }
         int per = inChannels * kernelSize;
-        var dirMatrix = Engine.Reshape(_direction, new[] { outChannels, per });
-        _length = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(dirMatrix, dirMatrix), new[] { 1 }, keepDims: false));
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var dirDouble = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_direction.AsSpan()), new[] { outChannels, per });
+            var lenDouble = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(dirDouble, dirDouble), new[] { 1 }, keepDims: false));
+            _length = new Tensor<T>(new[] { outChannels });
+            ConversionsHelper.FromDoubles<T>(lenDouble.Contiguous().AsSpan(), _length.AsWritableSpan());
+            _length.MarkModified();
+        }
         RegisterTrainableParameter(_direction, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_length, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
@@ -211,6 +216,7 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public override void UpdateParameters(T learningRate)
     {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var gradients = GetParameterGradients();
         int total = _direction.Length + _length.Length + _bias.Length;
         if (gradients.Length != total) return;

@@ -113,11 +113,10 @@ public partial class TiedEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     /// <paramref name="zeroRow"/> when given, as <c>nn.Embedding(padding_idx=...)</c> starts its padding row.</summary>
     internal void Reinitialize(Func<double> sample, int? zeroRow = null)
     {
-        var values = new double[_table.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = sample();
+        ConversionsHelper.FillFromSamples(_table.AsWritableSpan(), sample);
         if (zeroRow is int row)
-            Array.Clear(values, row * _dimension, _dimension);
-        new Tensor<double>(values, _table.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(_table.AsWritableSpan());
+            _table.AsWritableSpan().Slice(row * _dimension, _dimension).Fill(NumOps.Zero);
+        _table.MarkModified();
         Engine.InvalidatePersistentTensor(_table);
     }
 
@@ -129,7 +128,10 @@ public partial class TiedEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         if (values.Length % _dimension != 0 || values.Length > _table.Length)
             throw new ArgumentException($"Expected whole rows of {_dimension}, at most {_table.Length} values; got {values.Length}.", nameof(values));
         if (values.Length > 0)
-            new Tensor<double>(values, new[] { values.Length }).Cast<T>().AsSpan().CopyTo(_table.AsWritableSpan().Slice(0, values.Length));
+        {
+            ConversionsHelper.FromDoubles<T>(values, _table.AsWritableSpan().Slice(0, values.Length));
+            _table.MarkModified();
+        }
         Engine.InvalidatePersistentTensor(_table);
     }
 
@@ -163,7 +165,8 @@ public partial class TiedEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     {
         if (values.Length != _table.Length)
             throw new ArgumentException($"Expected {_table.Length} values, got {values.Length}.", nameof(values));
-        new Tensor<double>(values, _table.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(_table.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(values, _table.AsWritableSpan());
+        _table.MarkModified();
         Engine.InvalidatePersistentTensor(_table);
     }
 

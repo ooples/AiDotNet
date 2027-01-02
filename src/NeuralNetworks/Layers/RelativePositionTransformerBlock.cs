@@ -311,11 +311,24 @@ public partial class RelativePositionTransformerBlock<T> : LayerBase<T>
         for (int t = 0; t < length; t++) positions[t] = t;
         var freqs = new double[d];
         for (int i = 0; i < d; i++) freqs[i] = Math.Pow(10000.0, -2.0 * (i % half) / d);
-        var angles = Engine.TensorMatMul(
-            new Tensor<double>(positions, new[] { length, 1 }).Cast<T>(),
-            new Tensor<double>(freqs, new[] { 1, d }).Cast<T>());
-        var cos = Engine.TensorCos(angles);
-        var sin = Engine.TensorSin(angles);
+        Tensor<T> cos;
+        Tensor<T> sin;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var angles = Engine.TensorMatMul(
+                new Tensor<double>(positions, new[] { length, 1 }),
+                new Tensor<double>(freqs, new[] { 1, d }));
+            var cosDouble = Engine.TensorCos(angles);
+            var sinDouble = Engine.TensorSin(angles);
+            var angleShape = new[] { length, d };
+            cos = new Tensor<T>(angleShape);
+            sin = new Tensor<T>(angleShape);
+            ConversionsHelper.FromDoubles<T>(cosDouble.Contiguous().AsSpan(), cos.AsWritableSpan());
+            ConversionsHelper.FromDoubles<T>(sinDouble.Contiguous().AsSpan(), sin.AsWritableSpan());
+            cos.MarkModified();
+            sin.MarkModified();
+        }
         var rope = Engine.TensorSlice(x, new[] { 0, 0 }, new[] { length, d });
         var rotatedHalf = Engine.TensorConcatenate(new[]
         {

@@ -89,6 +89,7 @@ public partial class LSTMCellLayer<T> : LayerBase<T>, IShapeContract
         var biasHh = source.Read(biasHhName, new[] { gates });
         int gIdx = 0;
         ConversionsHelper.FillFromSamples(bias.AsWritableSpan(), () => biasIh[gIdx] + biasHh[gIdx++]);
+        bias.MarkModified();
         Engine.InvalidatePersistentTensor(input);
         Engine.InvalidatePersistentTensor(bias);
         Engine.InvalidatePersistentTensor(recurrent);
@@ -124,6 +125,9 @@ public partial class LSTMCellLayer<T> : LayerBase<T>, IShapeContract
         });
         int bIdx = 0;
         ConversionsHelper.FillFromSamples(bias.AsWritableSpan(), () => biasIh[bIdx] + biasHh[bIdx++]);
+        input.MarkModified();
+        recurrent.MarkModified();
+        bias.MarkModified();
         Engine.InvalidatePersistentTensor(input);
         Engine.InvalidatePersistentTensor(bias);
         Engine.InvalidatePersistentTensor(recurrent);

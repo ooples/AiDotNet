@@ -75,9 +75,26 @@ public partial class FrozenBatchNormLayer<T> : LayerBase<T>
         if (input.Rank < 2 || input.Shape[1] != _channels)
             throw new ArgumentException($"Expected [batch, {_channels}, ...], got [{string.Join(", ", input.Shape)}].", nameof(input));
         // y = x · a + b with a = γ / √(σ² + ε) and b = β − μ · a, broadcast along every axis but the channels.
-        var varPlusEps = Engine.TensorAddScalar(_runningVariance, NumOps.FromDouble(_epsilon));
-        var a = Engine.TensorDivide(_scale, Engine.TensorSqrt(varPlusEps));
-        var b = Engine.TensorSubtract(_shift, Engine.TensorMultiply(_runningMean, a));
+        // Compute frozen affine coefficients in double so small epsilon (e.g. 1e-8) never underflows to 0 in Half.
+        Tensor<T> a;
+        Tensor<T> b;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var chanShape = new[] { _channels };
+            var varD = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_runningVariance.Contiguous().AsSpan()), chanShape);
+            var scaleD = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_scale.Contiguous().AsSpan()), chanShape);
+            var meanD = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_runningMean.Contiguous().AsSpan()), chanShape);
+            var shiftD = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_shift.Contiguous().AsSpan()), chanShape);
+            var aDouble = Engine.TensorDivide(scaleD, Engine.TensorSqrt(Engine.TensorAddScalar(varD, _epsilon)));
+            var bDouble = Engine.TensorSubtract(shiftD, Engine.TensorMultiply(meanD, aDouble));
+            a = new Tensor<T>(chanShape);
+            b = new Tensor<T>(chanShape);
+            ConversionsHelper.FromDoubles<T>(aDouble.Contiguous().AsSpan(), a.AsWritableSpan());
+            ConversionsHelper.FromDoubles<T>(bDouble.Contiguous().AsSpan(), b.AsWritableSpan());
+            a.MarkModified();
+            b.MarkModified();
+        }
         var shape = new int[input.Rank];
         var tiles = new int[input.Rank];
         for (int d = 0; d < input.Rank; d++)

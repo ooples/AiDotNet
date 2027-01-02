@@ -97,12 +97,24 @@ public partial class Conv2DLayer<T> : LayerBase<T>, IShapeContract
         double bound = 1.0 / Math.Sqrt((double)inChannels * kernelHeight * kernelWidth);
         _kernel = new Tensor<T>(new[] { outChannels, inChannels, kernelHeight, kernelWidth });
         ConversionsHelper.FillFromSamples(_kernel.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+        _kernel.MarkModified();
         _bias = new Tensor<T>(new[] { outChannels });
         if (useBias)
+        {
             ConversionsHelper.FillFromSamples(_bias.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+            _bias.MarkModified();
+        }
         int per = inChannels * kernelHeight * kernelWidth;
-        var v = Engine.Reshape(_kernel, new[] { outChannels, per });
-        _gain = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(v, v), new[] { 1 }, keepDims: false));
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var vDouble = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_kernel.AsSpan()), new[] { outChannels, per });
+            var gainDouble = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(vDouble, vDouble), new[] { 1 }, keepDims: false));
+            _gain = new Tensor<T>(new[] { outChannels });
+            ConversionsHelper.FromDoubles<T>(gainDouble.Contiguous().AsSpan(), _gain.AsWritableSpan());
+            _gain.MarkModified();
+        }
         RegisterTrainableParameter(_kernel, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_gain, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);

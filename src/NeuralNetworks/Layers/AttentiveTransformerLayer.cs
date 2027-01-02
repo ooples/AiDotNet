@@ -280,6 +280,7 @@ public partial class AttentiveTransformerLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public T ComputeSparsityLoss(Tensor<T> attentionMask)
     {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int batchSize = attentionMask.Shape[0];
         var epsTensor = Tensor<T>.CreateDefault(attentionMask._shape, NumOps.FromDouble(1e-15));
         var pSafe = Engine.TensorAdd(attentionMask, epsTensor);

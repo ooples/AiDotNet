@@ -139,9 +139,21 @@ public partial class TriaffineSpanLayer<T> : LayerBase<T>, IShapeContract
         var aScoring = BoundaryContraction(scoring, head, tail, s);                                                // [R, S, S, d]
         var auxiliary = Engine.ReduceSum(Engine.TensorMultiply(aScoring, spans), new[] { 3 }, keepDims: false);    // [R, S, S]
         // Select the top-m valid spans by their best non-None auxiliary score (section 3.6).
-        var bestSpanScores = r > 1
-            ? Engine.ReduceMax(Engine.TensorSlice(auxiliary, new[] { 1, 0, 0 }, new[] { r - 1, s, s }), new[] { 0 }, keepDims: false, out _).Cast<double>().AsSpan()
-            : ReadOnlySpan<double>.Empty;
+        double[] bestSpanScores;
+        if (r > 1)
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var maxScores = Engine.ReduceMax(
+                Engine.TensorSlice(auxiliary, new[] { 1, 0, 0 }, new[] { r - 1, s, s }),
+                new[] { 0 },
+                keepDims: false,
+                out _);
+            bestSpanScores = ConversionsHelper.ToDoubles<T>(maxScores.Contiguous().AsSpan());
+        }
+        else
+        {
+            bestSpanScores = Array.Empty<double>();
+        }
         var candidates = new List<(double Score, int I, int J)>();
         for (int i = 0; i < s; i++)
             for (int j = i; j < s; j++)

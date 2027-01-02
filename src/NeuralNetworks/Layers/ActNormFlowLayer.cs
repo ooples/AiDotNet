@@ -79,18 +79,24 @@ public partial class ActNormFlowLayer<T> : LayerBase<T>, IInvertibleFlowStep<T>
     // b = -m e^{s}, so the first batch comes out with zero mean and unit variance.
     private void InitializeFromData(Tensor<T> x)
     {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         int batch = x.Shape[0], time = x.Shape[2];
-        var meanTensor = Engine.ReduceMean(x, new[] { 0, 2 }, keepDims: false);
+        var xContig = x.IsContiguous ? x : x.Contiguous();
+        var xDouble = new Tensor<double>(ConversionsHelper.ToDoubles<T>(xContig.AsSpan()), x.Shape.ToArray());
+        var meanTensor = Engine.ReduceMean(xDouble, new[] { 0, 2 }, keepDims: false);
         var meanTiled = Engine.TensorTile(Engine.Reshape(meanTensor, new[] { 1, _channels, 1 }), new[] { batch, 1, time });
-        var diff = Engine.TensorSubtract(x, meanTiled);
+        var diff = Engine.TensorSubtract(xDouble, meanTiled);
         var varTensor = Engine.ReduceMean(Engine.TensorMultiply(diff, diff), new[] { 0, 2 }, keepDims: false);
-        var epsTensor = Tensor<T>.CreateDefault(new[] { _channels }, NumOps.FromDouble(1e-6));
+        var epsTensor = Tensor<double>.CreateDefault(new[] { _channels }, 1e-6);
         var safeVar = Engine.TensorMax(varTensor, epsTensor);
-        var logScale = Engine.TensorMultiplyScalar(Engine.TensorLog(safeVar), NumOps.FromDouble(-0.5));
+        var logScale = Engine.TensorMultiplyScalar(Engine.TensorLog(safeVar), -0.5);
         var scale = Engine.TensorExp(logScale);
         var bias = Engine.TensorNegate(Engine.TensorMultiply(meanTensor, scale));
-        logScale.AsSpan().CopyTo(_logScale.AsWritableSpan());
-        bias.AsSpan().CopyTo(_bias.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(logScale.Contiguous().AsSpan(), _logScale.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(bias.Contiguous().AsSpan(), _bias.AsWritableSpan());
+        _logScale.MarkModified();
+        _bias.MarkModified();
         Engine.InvalidatePersistentTensor(_logScale);
         Engine.InvalidatePersistentTensor(_bias);
         _initialized = true;
@@ -99,6 +105,7 @@ public partial class ActNormFlowLayer<T> : LayerBase<T>, IInvertibleFlowStep<T>
     /// <inheritdoc />
     public override void UpdateParameters(T learningRate)
     {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var gradients = GetParameterGradients();
         if (gradients.Length != 2 * _channels) return;
         var gradTensor = new Tensor<T>(new[] { 2 * _channels }, gradients);
@@ -108,6 +115,8 @@ public partial class ActNormFlowLayer<T> : LayerBase<T>, IInvertibleFlowStep<T>
         var newBias = Engine.TensorSubtract(_bias, Engine.TensorMultiplyScalar(biasGrad, learningRate));
         newLogScale.AsSpan().CopyTo(_logScale.AsWritableSpan());
         newBias.AsSpan().CopyTo(_bias.AsWritableSpan());
+        _logScale.MarkModified();
+        _bias.MarkModified();
         Engine.InvalidatePersistentTensor(_logScale);
         Engine.InvalidatePersistentTensor(_bias);
     }

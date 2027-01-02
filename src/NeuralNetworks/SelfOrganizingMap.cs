@@ -182,6 +182,7 @@ public partial class SelfOrganizingMap<T> : VectorModelLayoutBase<T>
             }
         }
         Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(_weights.AsWritableSpan());
+        _weights.MarkModified();
     }
 
     /// <summary>The shared map over this model's codebook, with SOM_PAK's schedules over <c>TotalEpochs</c> steps.</summary>

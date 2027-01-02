@@ -221,6 +221,7 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
             }
         }
         Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(_weights.AsWritableSpan());
+        _weights.MarkModified();
     }
 
     /// <summary>

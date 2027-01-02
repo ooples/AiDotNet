@@ -792,6 +792,8 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
     private bool IsIdentity(Tensor<T> graph)
     {
         if (graph.Rank != 2 || graph.Shape[0] != graph.Shape[1]) return false;
+        if (graph.Shape[0] == 0) return true;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var eye = Engine.TensorEye<T>(graph.Shape[0]);
         return Engine.TensorCountNonzero(Engine.TensorEquals(graph, eye)) == graph.Length;
     }
@@ -842,7 +844,10 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
         // A has no off-diagonal edges, A + I is identity, and symmetric
         // normalization leaves identity unchanged. Real graph structure should
         // be provided through SetAdjacencyMatrix (Predict and Train) or PredictGraph.
-        var adj = Engine.TensorEye<T>(numNodes);
+        // Build outside any caller's TensorArena and active GradientTape because _autoAdjacencyMatrix is cached across steps.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var adj = AiDotNet.Helpers.ArenaOwnership.Owned(Engine.TensorEye<T>(numNodes));
 
         _autoAdjacencyMatrix = adj;
         return adj;

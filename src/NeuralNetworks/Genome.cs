@@ -307,6 +307,11 @@ public class Genome<T>
         if (input.Length != InputSize)
             throw new ArgumentException($"Input size mismatch. Expected {InputSize}, got {input.Length}.");
 
+        if (typeof(T) == typeof(decimal))
+        {
+            return ActivateDecimal(input);
+        }
+
         var nodeValues = new Dictionary<int, double>();
         var nodesWithActivation = new HashSet<int>();
         var activatedNodes = new HashSet<int>();
@@ -382,6 +387,73 @@ public class Genome<T>
         }
 
         return new Vector<T>(Array.ConvertAll(outputDoubles, NumOps.FromDouble));
+    }
+
+    private Vector<T> ActivateDecimal(Vector<T> input)
+    {
+        var nodeValues = new Dictionary<int, decimal>();
+        var nodesWithActivation = new HashSet<int>();
+        var activatedNodes = new HashSet<int>();
+        var processedNodes = new HashSet<int>();
+        var sigmoid = new AiDotNet.ActivationFunctions.SigmoidActivation<decimal>();
+
+        foreach (var conn in Connections.Where(c => c.IsEnabled && c.ToNode >= InputSize))
+        {
+            nodesWithActivation.Add(conn.ToNode);
+        }
+
+        void ApplyActivation(int node)
+        {
+            if (nodesWithActivation.Contains(node) && activatedNodes.Add(node))
+            {
+                nodeValues[node] = sigmoid.Activate(nodeValues[node]);
+            }
+        }
+
+        var inputDecimals = (decimal[])(object)input.ToArray();
+        for (int i = 0; i < InputSize; i++)
+        {
+            nodeValues[i] = inputDecimals[i];
+            processedNodes.Add(i);
+        }
+
+        for (int i = 0; i < OutputSize; i++)
+        {
+            nodeValues[InputSize + i] = 0m;
+        }
+
+        var sortedConnections = TopologicalSort(Connections);
+        for (int idx = 0; idx < sortedConnections.Count; idx++)
+        {
+            var conn = sortedConnections[idx];
+            if (!conn.IsEnabled) continue;
+
+            if (!nodeValues.ContainsKey(conn.FromNode))
+                nodeValues[conn.FromNode] = 0m;
+
+            if (!nodeValues.ContainsKey(conn.ToNode))
+                nodeValues[conn.ToNode] = 0m;
+
+            ApplyActivation(conn.FromNode);
+
+            decimal weight = conn.Weight is decimal d ? d : Convert.ToDecimal(conn.Weight);
+            nodeValues[conn.ToNode] += nodeValues[conn.FromNode] * weight;
+
+            processedNodes.Add(conn.ToNode);
+        }
+
+        foreach (var node in processedNodes)
+        {
+            ApplyActivation(node);
+        }
+
+        var outputDecimals = new decimal[OutputSize];
+        for (int i = 0; i < OutputSize; i++)
+        {
+            outputDecimals[i] = nodeValues.TryGetValue(InputSize + i, out var value) ? value : 0m;
+        }
+
+        return new Vector<T>((T[])(object)outputDecimals);
     }
 
     /// <summary>

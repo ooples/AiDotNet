@@ -886,12 +886,20 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         unchecked
         {
             long hash = 1469598103934665603L;
+            const int chunkSize = 1024;
+            var chunkBuffer = new double[chunkSize];
             foreach (var tensor in tensors)
             {
                 hash = (hash ^ tensor.Length) * 1099511628211L;
-                var values = Array.ConvertAll(tensor.ToArray(), v => NumOps.ToDouble(v));
-                for (int i = 0; i < values.Length; i++)
-                    hash = (hash ^ System.BitConverter.DoubleToInt64Bits(values[i])) * 1099511628211L;
+                var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
+                var span = contiguous.AsSpan();
+                for (int offset = 0; offset < span.Length; offset += chunkSize)
+                {
+                    int count = Math.Min(chunkSize, span.Length - offset);
+                    ConversionsHelper.ToDoubles<T>(span.Slice(offset, count), chunkBuffer.AsSpan(0, count));
+                    for (int i = 0; i < count; i++)
+                        hash = (hash ^ System.BitConverter.DoubleToInt64Bits(chunkBuffer[i])) * 1099511628211L;
+                }
             }
 
             return hash;
@@ -7455,8 +7463,16 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // would leave those pointing at the pre-restore values.
             if (live.TryGetValue(name, out var target) && target.Length == length)
             {
-                int tIdx = 0;
-                ConversionsHelper.FillFromSamples(target.AsWritableSpan(), () => values[tIdx++]);
+                if (target.IsContiguous)
+                {
+                    ConversionsHelper.FromDoubles<T>(values, target.AsWritableSpan());
+                    target.MarkModified();
+                }
+                else
+                {
+                    target.CopyFromArray(ConversionsHelper.FromDoubles<T>(values));
+                }
+                Engine.InvalidatePersistentTensor(target);
                 continue;
             }
 
@@ -7468,8 +7484,14 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // only thing that knows which member the name belongs to. A layer without that map, or
             // with no member under this name, keeps the old behaviour and skips.
             var restored = new Tensor<T>(shape);
-            int rIdx = 0;
-            ConversionsHelper.FillFromSamples(restored.AsWritableSpan(), () => values[rIdx++]);
+            if (restored.Length != values.Length)
+            {
+                throw new InvalidDataException(
+                    $"Registered buffer '{name}' has shape [{string.Join(", ", shape)}] ({restored.Length} elements), "
+                    + $"but serialized payload contains {values.Length} elements.");
+            }
+            ConversionsHelper.FromDoubles<T>(values, restored.AsWritableSpan());
+            restored.MarkModified();
 
             // The generated map registers under the member's own state role; registering here
             // instead would take RegisterBuffer's default and change what the slot means.

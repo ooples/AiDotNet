@@ -242,6 +242,9 @@ public partial class GaussianMixtureClassifierLayer<T> : LayerBase<T>, IShapeCon
                 varIdx++;
                 return Math.Log(variances[m][j]);
             });
+        _logWeights.MarkModified();
+        _means.MarkModified();
+        _logVariances.MarkModified();
     }
 
     // K-means distance scaled per feature, so a large-valued feature does not decide the clustering alone.

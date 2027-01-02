@@ -88,6 +88,7 @@ public partial class GroupedInvertibleConvFlowLayer<T> : LayerBase<T>, IInvertib
             idx++;
             return q[i, j];
         });
+        w.MarkModified();
         return w;
     }
 
@@ -120,6 +121,7 @@ public partial class GroupedInvertibleConvFlowLayer<T> : LayerBase<T>, IInvertib
                 invIdx++;
                 return inverse[i, j];
             });
+            mixing.MarkModified();
         }
         var mixed = Engine.TensorMatMul(mixing, columns);                                   // [n, B * C/n * T]
 
@@ -144,6 +146,7 @@ public partial class GroupedInvertibleConvFlowLayer<T> : LayerBase<T>, IInvertib
             surrogateValue += w[i, j] * inverseT[j, i];
             return inverseT[j, i];
         });
+        gradient.MarkModified();
         var surrogate = Engine.ReduceSum(Engine.TensorMultiply(_weight, gradient), new[] { 0, 1 }, keepDims: false);
         double logAbsDet = Math.Log(Math.Abs(Determinant(w)));
         var logDet = Engine.TensorMultiplyScalar(
@@ -218,11 +221,13 @@ public partial class GroupedInvertibleConvFlowLayer<T> : LayerBase<T>, IInvertib
     /// <inheritdoc />
     public override void UpdateParameters(T learningRate)
     {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var gradients = GetParameterGradients();
         if (gradients.Length != _weight.Length) return;
         var gradTensor = new Tensor<T>(_weight._shape, gradients);
         var updated = Engine.TensorSubtract(_weight, Engine.TensorMultiplyScalar(gradTensor, learningRate));
         updated.AsSpan().CopyTo(_weight.AsWritableSpan());
+        _weight.MarkModified();
         Engine.InvalidatePersistentTensor(_weight);
     }
 

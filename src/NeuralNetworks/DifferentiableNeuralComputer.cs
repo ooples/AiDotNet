@@ -655,12 +655,14 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
     private void InitializeOutputWeights()
     {
         // Initialize with small random values
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var init = Engine.TensorRandomUniformRange<T>(
             _outputWeights.Shape.ToArray(),
             NumOps.FromDouble(-0.1),
             NumOps.FromDouble(0.1),
             Random.Next());
         init.AsSpan().CopyTo(_outputWeights.AsWritableSpan());
+        _outputWeights.MarkModified();
     }
 
     /// <summary>

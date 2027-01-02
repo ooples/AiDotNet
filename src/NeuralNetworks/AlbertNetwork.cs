@@ -64,6 +64,7 @@ internal sealed class AlbertNetwork<T>
         if (c.PadTokenId >= 0)
         {
             WordEmbeddings.Table.AsWritableSpan().Slice(c.PadTokenId * c.EmbeddingSize, c.EmbeddingSize).Fill(NumOps.Zero);
+            WordEmbeddings.Table.MarkModified();
             _engine.InvalidatePersistentTensor(WordEmbeddings.Table);
         }
         PositionEmbeddings = Add(new TiedEmbeddingLayer<T>(c.MaxPositions, c.EmbeddingSize));

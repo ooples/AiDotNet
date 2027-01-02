@@ -228,6 +228,8 @@ public partial class NoisyDenseLayer<T> : LayerBase<T>, IShapeContract
         double range = 1.0 / Math.Sqrt(_inputSize);
         ConversionsHelper.FillFromSamples(_muWeights.AsWritableSpan(), () => (_rng.NextDouble() * 2.0 - 1.0) * range);
         ConversionsHelper.FillFromSamples(_muBiases.AsWritableSpan(), () => (_rng.NextDouble() * 2.0 - 1.0) * range);
+        _muWeights.MarkModified();
+        _muBiases.MarkModified();
 
         // σ draws nothing from the RNG, so filling it after the μ draws is equivalent.
         T sigma = NumOps.FromDouble(_sigmaInit);
