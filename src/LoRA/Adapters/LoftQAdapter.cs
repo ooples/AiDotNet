@@ -452,21 +452,13 @@ public partial class LoftQAdapter<T> : LoRAAdapterBase<T>
         int weightCount = outputSize * inputSize;
 
         // Flatten weights for quantization
-        T[] flatWeights = new T[weightCount];
-        int idx = 0;
-        for (int i = 0; i < outputSize; i++)
-        {
-            for (int j = 0; j < inputSize; j++)
-            {
-                flatWeights[idx++] = weights[i, j];
-            }
-        }
+        double[] flatWeights = Tensor<T>.FromMatrix(weights).Cast<double>().ToArray();
 
         // Quantize in blocks
         int numBlocks = (weightCount + _quantizationBlockSize - 1) / _quantizationBlockSize;
         _quantizedWeights = new byte[(weightCount + 1) / 2]; // 2 values per byte
-        _quantizationScales = new T[numBlocks];
-        _quantizationZeroPoints = new T[numBlocks];
+        double[] scalesDouble = new double[numBlocks];
+        double[] zeroPointsDouble = new double[numBlocks];
 
         for (int blockIdx = 0; blockIdx < numBlocks; blockIdx++)
         {
@@ -474,42 +466,31 @@ public partial class LoftQAdapter<T> : LoRAAdapterBase<T>
             int blockEnd = Math.Min(blockStart + _quantizationBlockSize, weightCount);
 
             // Find min/max for this block
-            T minVal = flatWeights[blockStart];
-            T maxVal = flatWeights[blockStart];
+            double minVal = flatWeights[blockStart];
+            double maxVal = flatWeights[blockStart];
             for (int i = blockStart + 1; i < blockEnd; i++)
             {
-                if (NumOps.LessThan(flatWeights[i], minVal))
+                if (flatWeights[i] < minVal)
                     minVal = flatWeights[i];
-                if (NumOps.GreaterThan(flatWeights[i], maxVal))
+                if (flatWeights[i] > maxVal)
                     maxVal = flatWeights[i];
             }
 
             // Compute scale and zero point
-            T range = NumOps.Subtract(maxVal, minVal);
+            double range = maxVal - minVal;
 
             // Guard against zero range (constant weights in block)
             // When minVal == maxVal, all values are identical, so we use a sentinel scale
-            T scale;
-            if (NumOps.LessThan(NumOps.Abs(range), NumOps.FromDouble(1e-8)))
-            {
-                // All weights in this block are the same value
-                // Use scale=1 as sentinel to avoid division by zero during dequantization
-                scale = NumOps.One;
-            }
-            else
-            {
-                scale = NumOps.Divide(range, NumOps.FromDouble(15.0));
-            }
+            double scale = Math.Abs(range) < 1e-8 ? 1.0 : range / 15.0;
+            double zeroPoint = minVal;
 
-            T zeroPoint = minVal;
-
-            _quantizationScales[blockIdx] = scale;
-            _quantizationZeroPoints[blockIdx] = zeroPoint;
+            scalesDouble[blockIdx] = scale;
+            zeroPointsDouble[blockIdx] = zeroPoint;
 
             // Quantize values in this block
             for (int i = blockStart; i < blockEnd; i++)
             {
-                byte quantizedValue = QuantizeValue(flatWeights[i], scale, zeroPoint);
+                byte quantizedValue = QuantizeValueDouble(flatWeights[i], scale, zeroPoint);
 
                 // Pack two 4-bit values per byte
                 int byteIdx = i / 2;
@@ -522,6 +503,45 @@ public partial class LoftQAdapter<T> : LoRAAdapterBase<T>
                     _quantizedWeights[byteIdx] |= (byte)((quantizedValue & 0x0F) << 4);
                 }
             }
+        }
+
+        _quantizationScales = new Tensor<double>(scalesDouble, [numBlocks]).Cast<T>().ToArray();
+        _quantizationZeroPoints = new Tensor<double>(zeroPointsDouble, [numBlocks]).Cast<T>().ToArray();
+    }
+
+    private byte QuantizeValueDouble(double value, double scale, double zeroPoint)
+    {
+        if (_quantizationType == QuantizationType.NF4)
+        {
+            double range = scale * 15.0;
+            double normalizedValue = (value - zeroPoint) / range;
+            normalizedValue = Math.Max(-1.0, Math.Min(1.0, normalizedValue));
+
+            int closestIdx = 0;
+            double minDistance = Math.Abs(normalizedValue - _nf4Table[0]);
+            for (int i = 1; i < _nf4Table.Length; i++)
+            {
+                double distance = Math.Abs(normalizedValue - _nf4Table[i]);
+                if (distance < minDistance)
+                {
+                    minDistance = distance;
+                    closestIdx = i;
+                }
+            }
+
+            return (byte)closestIdx;
+        }
+        else
+        {
+            if (Math.Abs(scale) < 1e-8)
+            {
+                return 7;
+            }
+
+            double scaledValue = (value - zeroPoint) / scale;
+            int quantized = (int)Math.Round(scaledValue);
+            quantized = Math.Max(0, Math.Min(15, quantized));
+            return (byte)quantized;
         }
     }
 
@@ -624,15 +644,7 @@ public partial class LoftQAdapter<T> : LoRAAdapterBase<T>
         }
 
         // Convert to matrix [outputSize, inputSize]
-        Matrix<T> weightMatrix = new Matrix<T>(outputSize, inputSize);
-        for (int i = 0; i < weightCount; i++)
-        {
-            int row = i / inputSize;
-            int col = i % inputSize;
-            weightMatrix[row, col] = dequantized[i];
-        }
-
-        return weightMatrix;
+        return new Tensor<T>(dequantized, [outputSize, inputSize]).ToMatrix();
     }
 
     /// <summary>

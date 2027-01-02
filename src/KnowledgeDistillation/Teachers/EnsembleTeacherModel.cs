@@ -187,90 +187,77 @@ public class EnsembleTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T>
     private Vector<T> AggregateLogits(Vector<T>[] teacherLogits)
     {
         int n = teacherLogits[0].Length;
-        var result = new Vector<T>(n);
 
         switch (_aggregationMode)
         {
             case EnsembleAggregationMode.WeightedAverage:
+            {
                 // Weighted average of logits
                 var wavgWeights = _weights ?? throw new InvalidOperationException("_weights has not been initialized.");
-                for (int i = 0; i < n; i++)
-                {
-                    T sum = NumOps.Zero;
-                    for (int t = 0; t < _teachers.Length; t++)
-                    {
-                        var weighted = NumOps.Multiply(
-                            teacherLogits[t][i],
-                            NumOps.FromDouble(wavgWeights[t]));
-                        sum = NumOps.Add(sum, weighted);
-                    }
-                    result[i] = sum;
-                }
-                break;
-
-            case EnsembleAggregationMode.GeometricMean:
-                // Weighted geometric mean in log space (stays in logit space for distillation)
-                // Step 1: Convert each teacher's logits to log-probabilities (log-softmax)
-                var teacherLogProbs = new Vector<T>[_teachers.Length];
+                T[] weightScalars = new Tensor<double>(wavgWeights, [wavgWeights.Length]).Cast<T>().ToArray();
+                Tensor<T> sum = new Tensor<T>([n]);
                 for (int t = 0; t < _teachers.Length; t++)
                 {
-                    teacherLogProbs[t] = LogSoftmax(teacherLogits[t]);
+                    sum = Engine.TensorAdd(sum, Engine.TensorMultiplyScalar(Tensor<T>.FromVector(teacherLogits[t]), weightScalars[t]));
                 }
+                return sum.ToVector();
+            }
 
-                // Step 2: Compute weighted sum of log-probabilities
-                // This is the log of the geometric mean, which serves as the output logit
+            case EnsembleAggregationMode.GeometricMean:
+            {
+                // Weighted geometric mean in log space (stays in logit space for distillation)
                 var gmWeights = _weights ?? throw new InvalidOperationException("_weights has not been initialized.");
-                for (int i = 0; i < n; i++)
+                T[] weightScalars = new Tensor<double>(gmWeights, [gmWeights.Length]).Cast<T>().ToArray();
+                Tensor<T> sum = new Tensor<T>([n]);
+                for (int t = 0; t < _teachers.Length; t++)
                 {
-                    double logSum = 0;
-                    for (int t = 0; t < _teachers.Length; t++)
-                    {
-                        double logProb = Convert.ToDouble(teacherLogProbs[t][i]);
-                        logSum += gmWeights[t] * logProb;
-                    }
-                    // Return log-space value as logit for distillation strategies
-                    result[i] = NumOps.FromDouble(logSum);
+                    var logProbs = LogSoftmax(teacherLogits[t]);
+                    sum = Engine.TensorAdd(sum, Engine.TensorMultiplyScalar(Tensor<T>.FromVector(logProbs), weightScalars[t]));
                 }
-                break;
+                return sum.ToVector();
+            }
 
             case EnsembleAggregationMode.Maximum:
+            {
                 // Element-wise maximum
-                for (int i = 0; i < n; i++)
+                Tensor<T> maxTensor = Tensor<T>.FromVector(teacherLogits[0]);
+                for (int t = 1; t < _teachers.Length; t++)
                 {
-                    T maxVal = teacherLogits[0][i];
-                    for (int t = 1; t < _teachers.Length; t++)
-                    {
-                        if (NumOps.GreaterThan(teacherLogits[t][i], maxVal))
-                            maxVal = teacherLogits[t][i];
-                    }
-                    result[i] = maxVal;
+                    maxTensor = Engine.TensorMax(maxTensor, Tensor<T>.FromVector(teacherLogits[t]));
                 }
-                break;
+                return maxTensor.ToVector();
+            }
 
             case EnsembleAggregationMode.Median:
+            {
                 // Element-wise median
+                double[][] allLogits = new double[_teachers.Length][];
+                for (int t = 0; t < _teachers.Length; t++)
+                {
+                    allLogits[t] = Tensor<T>.FromVector(teacherLogits[t]).Cast<double>().ToArray();
+                }
+
+                double[] medians = new double[n];
+                var values = new double[_teachers.Length];
                 for (int i = 0; i < n; i++)
                 {
-                    var values = new double[_teachers.Length];
                     for (int t = 0; t < _teachers.Length; t++)
                     {
-                        values[t] = Convert.ToDouble(teacherLogits[t][i]);
+                        values[t] = allLogits[t][i];
                     }
                     Array.Sort(values);
-                    double median = _teachers.Length % 2 == 0
+                    medians[i] = _teachers.Length % 2 == 0
                         ? (values[_teachers.Length / 2 - 1] + values[_teachers.Length / 2]) / 2.0
                         : values[_teachers.Length / 2];
-                    result[i] = NumOps.FromDouble(median);
                 }
-                break;
+                return new Tensor<double>(medians, [n]).Cast<T>().ToVector();
+            }
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(_aggregationMode), _aggregationMode,
                     $"Unrecognised aggregation mode '{_aggregationMode}'. Valid modes: "
                     + "WeightedAverage, GeometricMean, Maximum, Median.");
         }
-
-        return result;
     }
 
     /// <summary>

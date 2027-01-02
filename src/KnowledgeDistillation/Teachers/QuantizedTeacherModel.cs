@@ -92,31 +92,14 @@ public class QuantizedTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T
     /// </summary>
     private Vector<T> QuantizeFixedScale(Vector<T> vector)
     {
-        int n = vector.Length;
-        var result = new Vector<T>(n);
+        var engine = AiDotNetEngine.Current;
+        var t = Tensor<T>.FromVector(vector);
+        T qmin = NumOps.FromDouble(_symmetric ? -(1 << (_quantizationBits - 1)) : 0);
+        T qmax = NumOps.FromDouble(_symmetric ? (1 << (_quantizationBits - 1)) - 1 : (1 << _quantizationBits) - 1);
 
-        for (int i = 0; i < n; i++)
-        {
-            // Apply fake quantization: round(x / scale) * scale
-            double value = Convert.ToDouble(vector[i]);
-            double scaleVal = Convert.ToDouble(_scale);
-            double zpVal = Convert.ToDouble(_zeroPoint);
-
-            // Quantize: clamp(round((x - zp) / scale))
-            double scaled = (value - zpVal) / scaleVal;
-            double quantized = Math.Round(scaled);
-
-            // Clamp to quantization range
-            double qmin = _symmetric ? -(1 << (_quantizationBits - 1)) : 0;
-            double qmax = _symmetric ? (1 << (_quantizationBits - 1)) - 1 : (1 << _quantizationBits) - 1;
-            quantized = Math.Max(qmin, Math.Min(qmax, quantized));
-
-            // Dequantize
-            double dequantized = quantized * scaleVal + zpVal;
-            result[i] = NumOps.FromDouble(dequantized);
-        }
-
-        return result;
+        var scaled = engine.TensorDivideScalar(engine.TensorSubtractScalar(t, _zeroPoint), _scale);
+        var quantized = engine.TensorClamp(engine.TensorRound(scaled), qmin, qmax);
+        return engine.TensorAddScalar(engine.TensorMultiplyScalar(quantized, _scale), _zeroPoint).ToVector();
     }
 
     /// <summary>
@@ -125,27 +108,27 @@ public class QuantizedTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T
     private Vector<T> QuantizeDynamic(Vector<T> vector)
     {
         int n = vector.Length;
-        var result = new Vector<T>(n);
         double scale = (1 << _quantizationBits) - 1;
+        double[] vals = Tensor<T>.FromVector(vector).Cast<double>().ToArray();
 
-        T minVal = vector[0], maxVal = vector[0];
+        double minVal = vals[0], maxVal = vals[0];
         for (int i = 1; i < n; i++)
         {
-            if (NumOps.LessThan(vector[i], minVal)) minVal = vector[i];
-            if (NumOps.GreaterThan(vector[i], maxVal)) maxVal = vector[i];
+            if (vals[i] < minVal) minVal = vals[i];
+            if (vals[i] > maxVal) maxVal = vals[i];
         }
 
-        double range = Convert.ToDouble(NumOps.Subtract(maxVal, minVal));
+        double range = maxVal - minVal;
         if (range < 1e-10) return vector;
 
+        double[] dequantized = new double[n];
         for (int i = 0; i < n; i++)
         {
-            double normalized = (Convert.ToDouble(vector[i]) - Convert.ToDouble(minVal)) / range;
+            double normalized = (vals[i] - minVal) / range;
             int quantized = (int)(normalized * scale);
-            double dequantized = Convert.ToDouble(minVal) + (quantized / scale) * range;
-            result[i] = NumOps.FromDouble(dequantized);
+            dequantized[i] = minVal + (quantized / scale) * range;
         }
 
-        return result;
+        return new Tensor<double>(dequantized, [n]).Cast<T>().ToVector();
     }
 }

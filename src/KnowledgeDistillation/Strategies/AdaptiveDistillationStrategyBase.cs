@@ -184,97 +184,85 @@ public abstract class AdaptiveDistillationStrategyBase<T>
             Vector<T> studentOutput = studentBatchOutput.GetRow(r);
             Vector<T> teacherOutput = teacherBatchOutput.GetRow(r);
             Vector<T>? trueLabels = trueLabelsBatch?.GetRow(r);
-
-            int n = studentOutput.Length;
-            var gradient = new Vector<T>(n);
-
-            // Compute adaptive temperature for this sample
-            double adaptiveTemp = ComputeAdaptiveTemperature(studentOutput, teacherOutput);
-
-            // Soft gradient with adaptive temperature (∂L/∂z at constant T)
-            var studentSoft = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp);
-            var teacherSoft = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp);
-
-            for (int i = 0; i < n; i++)
-            {
-                var diff = NumOps.Subtract(studentSoft[i], teacherSoft[i]);
-                gradient[i] = NumOps.Multiply(diff, NumOps.FromDouble(adaptiveTemp));
-            }
-
-            // Chain rule through adaptive temperature: ∂L/∂T × ∂T/∂z_k
-            // Both ∂L/∂T and ∂T/∂z_k are computed numerically so this works
-            // correctly for ALL subclass temperature mappings (accuracy, entropy,
-            // confidence) without assuming any specific formula.
-            // A 1e-5 step is below the useful resolution of the float-valued loss and
-            // produces a noisy temperature-chain derivative. Keep the tighter step for
-            // double while using a representable central difference for float.
-            double eps = typeof(T) == typeof(float) ? 1e-3 : 1e-5;
-
-            // ∂L/∂T: perturb temperature
-            var studentSoftPlus = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp + eps);
-            var teacherSoftPlus = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp + eps);
-            var studentSoftMinus = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp - eps);
-            var teacherSoftMinus = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp - eps);
-
-            T lossPlus = NumOps.Multiply(
-                DistillationHelper<T>.KLDivergence(teacherSoftPlus, studentSoftPlus),
-                NumOps.FromDouble((adaptiveTemp + eps) * (adaptiveTemp + eps)));
-            T lossMinus = NumOps.Multiply(
-                DistillationHelper<T>.KLDivergence(teacherSoftMinus, studentSoftMinus),
-                NumOps.FromDouble((adaptiveTemp - eps) * (adaptiveTemp - eps)));
-            double dLdT = (NumOps.ToDouble(lossPlus) - NumOps.ToDouble(lossMinus)) / (2 * eps);
-
-            // ∂T/∂z_k: perturb each logit and measure temperature change
-            for (int k = 0; k < n; k++)
-            {
-                var perturbedPlus = new Vector<T>(n);
-                var perturbedMinus = new Vector<T>(n);
-                for (int i = 0; i < n; i++)
-                {
-                    perturbedPlus[i] = studentOutput[i];
-                    perturbedMinus[i] = studentOutput[i];
-                }
-                perturbedPlus[k] = NumOps.Add(perturbedPlus[k], NumOps.FromDouble(eps));
-                perturbedMinus[k] = NumOps.Subtract(perturbedMinus[k], NumOps.FromDouble(eps));
-
-                double tPlus = ComputeAdaptiveTemperature(perturbedPlus, teacherOutput);
-                double tMinus = ComputeAdaptiveTemperature(perturbedMinus, teacherOutput);
-                double dTdzk = (tPlus - tMinus) / (2 * eps);
-
-                double tempGrad = dLdT * dTdzk;
-                gradient[k] = NumOps.Add(gradient[k], NumOps.FromDouble(tempGrad));
-            }
-
-            // Add hard gradient if labels provided
-            if (trueLabels != null)
-            {
-                var studentProbs = DistillationHelper<T>.Softmax(studentOutput, 1.0);
-                T alphaT = NumOps.FromDouble(Alpha);
-                T oneMinusAlpha = NumOps.FromDouble(1.0 - Alpha);
-
-                for (int i = 0; i < n; i++)
-                {
-                    T hardGrad = NumOps.Subtract(studentProbs[i], trueLabels[i]);
-                    gradient[i] = NumOps.Add(
-                        NumOps.Multiply(alphaT, hardGrad),
-                        NumOps.Multiply(oneMinusAlpha, gradient[i]));
-                }
-            }
-
-            // Store in batch gradient matrix
-            for (int c = 0; c < outputDim; c++)
-            {
-                batchGradient[r, c] = gradient[c];
-            }
+            batchGradient.SetRow(r, ComputeSampleGradient(studentOutput, teacherOutput, trueLabels));
         }
 
         // Average gradients over the batch
-        T oneOverBatch = NumOps.Divide(NumOps.One, NumOps.FromDouble(batchSize));
-        for (int r2 = 0; r2 < batchSize; r2++)
-            for (int c = 0; c < outputDim; c++)
-                batchGradient[r2, c] = NumOps.Multiply(batchGradient[r2, c], oneOverBatch);
+        return Engine.TensorDivideScalar(Tensor<T>.FromMatrix(batchGradient), NumOps.FromDouble(batchSize)).ToMatrix();
+    }
 
-        return batchGradient;
+    private Vector<T> ComputeSampleGradient(Vector<T> studentOutput, Vector<T> teacherOutput, Vector<T>? trueLabels)
+    {
+        int n = studentOutput.Length;
+
+        // Compute adaptive temperature for this sample
+        double adaptiveTemp = ComputeAdaptiveTemperature(studentOutput, teacherOutput);
+
+        // Soft gradient with adaptive temperature (∂L/∂z at constant T)
+        var studentSoft = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp);
+        var teacherSoft = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp);
+        Vector<T> gradient = Engine.Multiply(Engine.Subtract(studentSoft, teacherSoft), NumOps.FromDouble(adaptiveTemp));
+
+        // Chain rule through adaptive temperature: ∂L/∂T × ∂T/∂z_k
+        // Both ∂L/∂T and ∂T/∂z_k are computed numerically so this works
+        // correctly for ALL subclass temperature mappings (accuracy, entropy,
+        // confidence) without assuming any specific formula.
+        // A 1e-5 step is below the useful resolution of the float-valued loss and
+        // produces a noisy temperature-chain derivative. Keep the tighter step for
+        // double while using a representable central difference for float.
+        double eps = typeof(T) == typeof(float) ? 1e-3 : 1e-5;
+
+        // ∂L/∂T: perturb temperature
+        var studentSoftPlus = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp + eps);
+        var teacherSoftPlus = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp + eps);
+        var studentSoftMinus = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp - eps);
+        var teacherSoftMinus = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp - eps);
+
+        T lossPlus = NumOps.Multiply(
+            DistillationHelper<T>.KLDivergence(teacherSoftPlus, studentSoftPlus),
+            NumOps.FromDouble((adaptiveTemp + eps) * (adaptiveTemp + eps)));
+        T lossMinus = NumOps.Multiply(
+            DistillationHelper<T>.KLDivergence(teacherSoftMinus, studentSoftMinus),
+            NumOps.FromDouble((adaptiveTemp - eps) * (adaptiveTemp - eps)));
+        double dLdT = (NumOps.ToDouble(lossPlus) - NumOps.ToDouble(lossMinus)) / (2 * eps);
+
+        // ∂T/∂z_k: perturb each logit and measure temperature change
+        double[] studentDouble = Tensor<T>.FromVector(studentOutput).Cast<double>().ToArray();
+        double[] perturbedArr = new double[n];
+        Array.Copy(studentDouble, perturbedArr, n);
+        double[] tempGrads = new double[n];
+
+        for (int k = 0; k < n; k++)
+        {
+            double orig = perturbedArr[k];
+            perturbedArr[k] = orig + eps;
+            var perturbedPlus = new Tensor<double>(perturbedArr, [n]).Cast<T>().ToVector();
+            perturbedArr[k] = orig - eps;
+            var perturbedMinus = new Tensor<double>(perturbedArr, [n]).Cast<T>().ToVector();
+            perturbedArr[k] = orig;
+
+            double tPlus = ComputeAdaptiveTemperature(perturbedPlus, teacherOutput);
+            double tMinus = ComputeAdaptiveTemperature(perturbedMinus, teacherOutput);
+            double dTdzk = (tPlus - tMinus) / (2 * eps);
+
+            tempGrads[k] = dLdT * dTdzk;
+        }
+
+        gradient = Engine.Add(gradient, new Tensor<double>(tempGrads, [n]).Cast<T>().ToVector());
+
+        // Add hard gradient if labels provided
+        if (trueLabels != null)
+        {
+            var studentProbs = DistillationHelper<T>.Softmax(studentOutput, 1.0);
+            T alphaT = NumOps.FromDouble(Alpha);
+            T oneMinusAlpha = NumOps.FromDouble(1.0 - Alpha);
+            var hardGrad = Engine.Subtract(studentProbs, trueLabels);
+            gradient = Engine.Add(
+                Engine.Multiply(hardGrad, alphaT),
+                Engine.Multiply(gradient, oneMinusAlpha));
+        }
+
+        return gradient;
     }
 
     /// <summary>

@@ -167,16 +167,16 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
         ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
 
-        T totalLoss = NumOps.Zero;
+        T[] losses = new T[_strategies.Length];
+        double[] weights = new double[_strategies.Length];
 
-        foreach (var (strategy, weight) in _strategies)
+        for (int i = 0; i < _strategies.Length; i++)
         {
-            T strategyLoss = strategy.ComputeLoss(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
-            T weightedLoss = NumOps.Multiply(strategyLoss, NumOps.FromDouble(weight));
-            totalLoss = NumOps.Add(totalLoss, weightedLoss);
+            losses[i] = _strategies[i].Strategy.ComputeLoss(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
+            weights[i] = _strategies[i].Weight;
         }
 
-        return totalLoss;
+        return Engine.DotProduct(new Vector<T>(losses), new Tensor<double>(weights, [weights.Length]).Cast<T>().ToVector());
     }
 
     /// <summary>
@@ -189,32 +189,16 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
 
         int batchSize = studentBatchOutput.Rows;
         int outputDim = studentBatchOutput.Columns;
-        var totalGradient = new Matrix<T>(batchSize, outputDim);
+        var totalGradient = new Tensor<T>([batchSize, outputDim]);
+        T[] weightScalars = new Tensor<double>(Array.ConvertAll(_strategies, s => s.Weight), [_strategies.Length]).Cast<T>().ToArray();
 
-        // Initialize to zero
-        for (int r = 0; r < batchSize; r++)
+        for (int i = 0; i < _strategies.Length; i++)
         {
-            for (int c = 0; c < outputDim; c++)
-            {
-                totalGradient[r, c] = NumOps.Zero;
-            }
+            var strategyGradient = Tensor<T>.FromMatrix(_strategies[i].Strategy.ComputeGradient(studentBatchOutput, teacherBatchOutput, trueLabelsBatch));
+            totalGradient = Engine.TensorAdd(totalGradient, Engine.TensorMultiplyScalar(strategyGradient, weightScalars[i]));
         }
 
-        foreach (var (strategy, weight) in _strategies)
-        {
-            var strategyGradient = strategy.ComputeGradient(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
-
-            for (int r = 0; r < batchSize; r++)
-            {
-                for (int c = 0; c < outputDim; c++)
-                {
-                    T weightedGrad = NumOps.Multiply(strategyGradient[r, c], NumOps.FromDouble(weight));
-                    totalGradient[r, c] = NumOps.Add(totalGradient[r, c], weightedGrad);
-                }
-            }
-        }
-
-        return totalGradient;
+        return totalGradient.ToMatrix();
     }
 
     /// <summary>

@@ -86,28 +86,17 @@ public class MultiModalTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, 
     /// </remarks>
     public override Vector<T> GetLogits(Vector<T> input)
     {
+        var engine = AiDotNetEngine.Current;
         int n = _modalityTeachers[0].OutputDimension;
-        var combined = new Vector<T>(n);
+        T[] weightScalars = new Tensor<double>(_modalityWeights, [_modalityWeights.Length]).Cast<T>().ToArray();
+        Tensor<T> combined = new Tensor<T>([n]);
 
-        // Cache logits from each teacher to avoid repeated calls
-        var teacherLogits = new Vector<T>[_modalityTeachers.Length];
         for (int i = 0; i < _modalityTeachers.Length; i++)
         {
-            teacherLogits[i] = _modalityTeachers[i].GetLogits(input);
+            var logits = _modalityTeachers[i].GetLogits(input);
+            combined = engine.TensorAdd(combined, engine.TensorMultiplyScalar(Tensor<T>.FromVector(logits), weightScalars[i]));
         }
 
-        // Combine weighted logits
-        for (int j = 0; j < n; j++)
-        {
-            T sum = NumOps.Zero;
-            for (int i = 0; i < _modalityTeachers.Length; i++)
-            {
-                var weighted = NumOps.Multiply(teacherLogits[i][j], NumOps.FromDouble(_modalityWeights[i]));
-                sum = NumOps.Add(sum, weighted);
-            }
-            combined[j] = sum;
-        }
-
-        return combined;
+        return combined.ToVector();
     }
 }

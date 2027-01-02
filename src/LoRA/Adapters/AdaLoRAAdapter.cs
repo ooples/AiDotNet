@@ -514,17 +514,23 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
         Matrix<T> matrixA = _loraLayer.GetMatrixA();
         Matrix<T> matrixB = _loraLayer.GetMatrixB();
         T lowImportance = NumOps.FromDouble(0.01);
+        var importanceSpan = _importanceScores.AsWritableSpan();
 
         foreach (int r in inactiveIndices)
         {
             // Reinitialize column r of matrix A [inputSize, rank] with small random values.
-            for (int i = 0; i < matrixA.Rows; i++)
-                matrixA[i, r] = NumOps.FromDouble((_rng.NextDouble() - 0.5) * 0.02);
-            // Reinitialize row r of matrix B [rank, outputSize] with small random values.
-            for (int j = 0; j < matrixB.Columns; j++)
-                matrixB[r, j] = NumOps.FromDouble((_rng.NextDouble() - 0.5) * 0.02);
+            double[] rawA = new double[matrixA.Rows];
+            for (int i = 0; i < rawA.Length; i++)
+                rawA[i] = (_rng.NextDouble() - 0.5) * 0.02;
+            matrixA.SetColumn(r, new Tensor<double>(rawA, [matrixA.Rows]).Cast<T>().ToVector());
 
-            _importanceScores[r] = lowImportance;
+            // Reinitialize row r of matrix B [rank, outputSize] with small random values.
+            double[] rawB = new double[matrixB.Columns];
+            for (int j = 0; j < rawB.Length; j++)
+                rawB[j] = (_rng.NextDouble() - 0.5) * 0.02;
+            matrixB.SetRow(r, new Tensor<double>(rawB, [matrixB.Columns]).Cast<T>().ToVector());
+
+            importanceSpan[r] = lowImportance;
             _activeIndices.Add(r);
         }
 
