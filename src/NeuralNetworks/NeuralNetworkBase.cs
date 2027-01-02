@@ -29324,7 +29324,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private static void CollectLayerRandomSeeds(ILayer<T> layer, List<string> seeds)
     {
         if (layer is not Layers.LayerBase<T> baseLayer) return;
-        seeds.Add(baseLayer.RandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+        if (baseLayer.RandomSeed is int seed)
+        {
+            string text = seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            seeds.Add(baseLayer.RandomSeedCameFromConstructionScope ? "~" + text : text);
+        }
+        else
+        {
+            seeds.Add(string.Empty);
+        }
         foreach (var sub in baseLayer.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
     }
 
@@ -29350,8 +29358,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (layer is not Layers.LayerBase<T> baseLayer || index >= seeds.Length) return;
         string entry = seeds[index++];
-        baseLayer.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out int seed) ? seed : null;
+        bool modelAssigned = entry.Length > 0 && entry[0] == '~';
+        string digits = modelAssigned ? entry.Substring(1) : entry;
+        int? seed = int.TryParse(digits, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int parsed) ? parsed : null;
+        if (modelAssigned && seed.HasValue)
+            baseLayer.AssignModelSeed(seed);
+        else
+            baseLayer.RandomSeed = seed;
         foreach (var sub in baseLayer.GetSubLayers()) ApplyLayerRandomSeeds(sub, seeds, ref index);
     }
 
@@ -29391,7 +29405,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (src is not Layers.LayerBase<T> srcBase || dst is not Layers.LayerBase<T> dstBase)
             return;
 
-        dstBase.RandomSeed = srcBase.RandomSeed;
+        if (srcBase.RandomSeedCameFromConstructionScope && srcBase.RandomSeed.HasValue)
+            dstBase.AssignModelSeed(srcBase.RandomSeed);
+        else
+            dstBase.RandomSeed = srcBase.RandomSeed;
         // A copy of a model that was never used may still size itself on its first input, as the model itself may.
         if (copyUse) dstBase.WeightsInUse = srcBase.WeightsInUse;
 
