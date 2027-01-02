@@ -641,23 +641,7 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
         for (int s = 0; s < numSamples; s++) samples.Add(Forward(input));
         SetTrainingMode(false);
 
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-                if (t < sample.Length) values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-            values.Sort();
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * values.Count), values.Count - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-        return result;
+        return ComputeSortedSampleQuantiles(samples, quantiles, _forecastHorizon);
     }
 
     /// <inheritdoc/>

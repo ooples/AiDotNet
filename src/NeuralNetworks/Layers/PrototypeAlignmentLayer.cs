@@ -86,14 +86,13 @@ public partial class PrototypeAlignmentLayer<T> : LayerBase<T>
         _embedDim = embedDim;
         _numPrototypes = numPrototypes;
 
-        // Initialize prototype bank with small random values.
-        _prototypes = new Tensor<T>(new[] { numPrototypes, embedDim });
-        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
-        double scale = 1.0 / Math.Sqrt(embedDim);
-        for (int i = 0; i < numPrototypes * embedDim; i++)
+        // Initialize prototype bank with small random values outside any active TensorArena.
+        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(embedDim));
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            double u = rng.NextDouble() * 2.0 - 1.0;
-            _prototypes.Data.Span[i] = NumOps.FromDouble(u * scale);
+            _prototypes = AiDotNet.Helpers.ArenaOwnership.Owned(
+                Engine.TensorRandomUniformRange<T>(new[] { numPrototypes, embedDim }, NumOps.Negate(scale), scale, 42));
         }
 
         RegisterTrainableParameter(_prototypes, PersistentTensorRole.Weights);

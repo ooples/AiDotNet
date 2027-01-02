@@ -263,11 +263,12 @@ public partial class SparseLinearLayer<T> : LayerBase<T>, IShapeContract
         var values = new T[nonZeroCount];
 
         int idx = 0;
+        var denseSpan = denseWeights.Data.Span;
         foreach (var (row, col) in indices.OrderBy(x => x.row).ThenBy(x => x.col))
         {
             rowIndices[idx] = row;
             colIndices[idx] = col;
-            values[idx] = denseWeights[row, col];
+            values[idx] = denseSpan[row * InputFeatures + col];
             idx++;
         }
 

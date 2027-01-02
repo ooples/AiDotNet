@@ -151,11 +151,14 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private double[,] ComputeDistanceMatrix(Matrix<T> data, int n, int p)
     {
         var distances = new double[n, n];
+        var flat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
 
         for (int i = 0; i < n; i++)
         {
+            int rowI = i * p;
             for (int j = i + 1; j < n; j++)
             {
+                int rowJ = j * p;
                 double dist = 0;
 
                 switch (_metric)
@@ -163,7 +166,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     case MDSMetric.Euclidean:
                         for (int k = 0; k < p; k++)
                         {
-                            double diff = NumOps.ToDouble(data[i, k]) - NumOps.ToDouble(data[j, k]);
+                            double diff = flat[rowI + k] - flat[rowJ + k];
                             dist += diff * diff;
                         }
                         dist = Math.Sqrt(dist);
@@ -172,7 +175,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     case MDSMetric.SquaredEuclidean:
                         for (int k = 0; k < p; k++)
                         {
-                            double diff = NumOps.ToDouble(data[i, k]) - NumOps.ToDouble(data[j, k]);
+                            double diff = flat[rowI + k] - flat[rowJ + k];
                             dist += diff * diff;
                         }
                         break;
@@ -180,7 +183,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     case MDSMetric.Manhattan:
                         for (int k = 0; k < p; k++)
                         {
-                            dist += Math.Abs(NumOps.ToDouble(data[i, k]) - NumOps.ToDouble(data[j, k]));
+                            dist += Math.Abs(flat[rowI + k] - flat[rowJ + k]);
                         }
                         break;
                 }
@@ -554,17 +557,20 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         int n = _embedding.GetLength(0);
         int d = _embedding.GetLength(1);
-        var result = new T[n, d];
+        var flat = new double[n * d];
 
         for (int i = 0; i < n; i++)
         {
+            int rowOffset = i * d;
             for (int j = 0; j < d; j++)
             {
-                result[i, j] = NumOps.FromDouble(_embedding[i, j]);
+                flat[rowOffset + j] = _embedding[i, j];
             }
         }
 
-        return new Matrix<T>(result);
+        var result = new Matrix<T>(n, d);
+        ConversionsHelper.FromDoubles<T>(flat, result.AsWritableSpan());
+        return result;
     }
 
     /// <summary>

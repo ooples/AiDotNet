@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -98,14 +99,16 @@ public class IterativeStratificationSplitter<T> : DataSplitterBase<T>
         int nLabels = _labelMatrix.Columns;
         int targetTestSize = Math.Max(1, (int)(nSamples * _testSize));
         int targetTrainSize = nSamples - targetTestSize;
+        var labelValues = ConversionsHelper.ToDoubles<T>(_labelMatrix.AsSpan());
 
         // Calculate label frequencies
         var labelCounts = new double[nLabels];
-        for (int j = 0; j < nLabels; j++)
+        for (int i = 0; i < nSamples; i++)
         {
-            for (int i = 0; i < nSamples; i++)
+            int rowOffset = i * nLabels;
+            for (int j = 0; j < nLabels; j++)
             {
-                labelCounts[j] += Convert.ToDouble(_labelMatrix[i, j]);
+                labelCounts[j] += labelValues[rowOffset + j];
             }
         }
 
@@ -132,7 +135,7 @@ public class IterativeStratificationSplitter<T> : DataSplitterBase<T>
             var samplesWithLabel = new List<int>();
             foreach (int i in available)
             {
-                if (Convert.ToDouble(_labelMatrix[i, labelIdx]) > 0)
+                if (labelValues[i * nLabels + labelIdx] > 0)
                 {
                     samplesWithLabel.Add(i);
                 }
@@ -182,17 +185,19 @@ public class IterativeStratificationSplitter<T> : DataSplitterBase<T>
                 if (assignToTest)
                 {
                     testIndices.Add(sampleIdx);
+                    int rowOffset = sampleIdx * nLabels;
                     for (int j = 0; j < nLabels; j++)
                     {
-                        testLabelCounts[j] += Convert.ToDouble(_labelMatrix[sampleIdx, j]);
+                        testLabelCounts[j] += labelValues[rowOffset + j];
                     }
                 }
                 else
                 {
                     trainIndices.Add(sampleIdx);
+                    int rowOffset = sampleIdx * nLabels;
                     for (int j = 0; j < nLabels; j++)
                     {
-                        trainLabelCounts[j] += Convert.ToDouble(_labelMatrix[sampleIdx, j]);
+                        trainLabelCounts[j] += labelValues[rowOffset + j];
                     }
                 }
 

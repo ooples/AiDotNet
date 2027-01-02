@@ -47,7 +47,9 @@ public class PointTransformerV3Options : PointTransformerV3EncoderOptions
     public PointTransformerV3Options(PointTransformerV3Options other)
         : base(other)
     {
-    }
+            EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
+}
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

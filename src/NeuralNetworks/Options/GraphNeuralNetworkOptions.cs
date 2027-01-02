@@ -25,6 +25,8 @@ public class GraphNeuralNetworkOptions : NeuralNetworkOptions
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         NodeFeatureSize = other.NodeFeatureSize;
         NumClasses = other.NumClasses;
         HiddenSize = other.HiddenSize;

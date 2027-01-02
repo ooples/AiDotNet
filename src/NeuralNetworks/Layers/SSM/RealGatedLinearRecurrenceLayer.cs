@@ -255,12 +255,14 @@ public partial class RealGatedLinearRecurrenceLayer<T> : LayerBase<T>, IShapeCon
         // a≈0.06..0.10 and then multiplied it directly by r_t, erasing nearly
         // all recurrent state in one step instead of initializing long memory.
         const double recurrencePower = 8.0;
+        var decayData = new double[_recurrenceDimension];
         for (int i = 0; i < _recurrenceDimension; i++)
         {
             double aToC = 0.9 + Random.NextDouble() * 0.099;
             double a = Math.Pow(aToC, 1.0 / recurrencePower);
-            _decayParam[i] = NumOps.FromDouble(Math.Log((1.0 - a) / a));
+            decayData[i] = Math.Log((1.0 - a) / a);
         }
+        Engine.TensorCopy(new Tensor<double>(decayData, _decayParam._shape).Cast<T>(), _decayParam);
 
         InitializeTensor(_outputProjectionWeights);
         _outputProjectionBias.Fill(NumOps.Zero);

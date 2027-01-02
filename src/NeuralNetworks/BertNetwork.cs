@@ -120,12 +120,13 @@ internal sealed class BertNetwork<T>
     {
         int b = ids.GetLength(0), l = ids.GetLength(1);
         var index = new Tensor<int>(new[] { b * l });
+        var indexSpan = index.AsWritableSpan();
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
             {
                 int id = ids[i, j];
                 if (id < 0 || id >= rows) throw new ArgumentOutOfRangeException(nameof(ids), $"Id {id} is outside [0, {rows}).");
-                index[i * l + j] = id;
+                indexSpan[i * l + j] = id;
             }
         return _engine.Reshape(_engine.TensorIndexSelect(Table(holder, rows), index, 0), new[] { b, l, Configuration.Hidden });
     }
@@ -180,11 +181,20 @@ internal sealed class BertNetwork<T>
         {
             bias = new Tensor<T>(new[] { b * c.Heads, l, prefixLength + l });
             var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);   // torch.finfo(dtype).min
+            var biasSpan = bias.AsWritableSpan();
+            int totalLen = prefixLength + l;
+            int headStride = l * totalLen;
             for (int i = 0; i < b; i++)
                 for (int h = 0; h < c.Heads; h++)
+                {
+                    int baseOffset = ((i * c.Heads) + h) * headStride;
                     for (int q = 0; q < l; q++)
+                    {
+                        int rowOffset = baseOffset + q * totalLen + prefixLength;
                         for (int k = 0; k < l; k++)
-                            if (!attentionMask[i, q, k]) bias[(i * c.Heads) + h, q, prefixLength + k] = blocked;
+                            if (attentionMask[i, q, k] == false) biasSpan[rowOffset + k] = blocked;
+                    }
+                }
         }
         int run = layerCount ?? Layers.Count;
         if (run < 0 || run > Layers.Count) throw new ArgumentOutOfRangeException(nameof(layerCount));

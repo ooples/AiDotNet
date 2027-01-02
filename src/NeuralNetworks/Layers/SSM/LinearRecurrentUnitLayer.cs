@@ -259,18 +259,21 @@ public partial class LinearRecurrentUnitLayer<T> : LayerBase<T>, IShapeContract
         // |lambda| = exp(-exp(nu)), so nu = log(-log(|lambda|)).
         // For |lambda| in [0.9, 0.999]: nu in [log(-log(0.999)), log(-log(0.9))]
         //   = [log(0.001001), log(0.10536)] ~ [-6.907, -2.251]
+        var nuData = new double[_stateDimension];
         for (int n = 0; n < _stateDimension; n++)
         {
             double mag = 0.9 + Random.NextDouble() * 0.099; // [0.9, 0.999]
-            double nuVal = Math.Log(-Math.Log(mag));
-            _nu[n] = NumOps.FromDouble(nuVal);
+            nuData[n] = Math.Log(-Math.Log(mag));
         }
+        Engine.TensorCopy(new Tensor<double>(nuData, _nu._shape).Cast<T>(), _nu);
 
         // Initialize theta uniformly in [0, 2*pi) to cover all phase angles
+        var thetaData = new double[_stateDimension];
         for (int n = 0; n < _stateDimension; n++)
         {
-            _theta[n] = NumOps.FromDouble(Math.Log(Random.NextDouble() * 2.0 * Math.PI + 0.001));
+            thetaData[n] = Math.Log(Random.NextDouble() * 2.0 * Math.PI + 0.001);
         }
+        Engine.TensorCopy(new Tensor<double>(thetaData, _theta._shape).Cast<T>(), _theta);
 
         // B: Xavier initialization
         InitializeTensor2D(_bReal);

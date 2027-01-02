@@ -139,8 +139,8 @@ public class CsvDataLoader<T> : InputOutputDataLoaderBase<T, Matrix<T>, Vector<T
         _featureCount = columnCount - 1;
 
         // Build features matrix and labels vector
-        var features = new Matrix<T>(_sampleCount, _featureCount);
-        var labels = new Vector<T>(_sampleCount);
+        var featuresRaw = new double[_sampleCount * _featureCount];
+        var labelsRaw = new double[_sampleCount];
 
         for (int row = 0; row < _sampleCount; row++)
         {
@@ -151,21 +151,22 @@ public class CsvDataLoader<T> : InputOutputDataLoaderBase<T, Matrix<T>, Vector<T
                     $"Row {row + startLine + 1} has {rowData.Length} columns, expected {columnCount}.");
             }
 
-            labels[row] = NumOps.FromDouble(rowData[labelCol]);
+            labelsRaw[row] = rowData[labelCol];
 
             int featureIdx = 0;
+            int rowOffset = row * _featureCount;
             for (int col = 0; col < columnCount; col++)
             {
                 if (col != labelCol)
                 {
-                    features[row, featureIdx] = NumOps.FromDouble(rowData[col]);
+                    featuresRaw[rowOffset + featureIdx] = rowData[col];
                     featureIdx++;
                 }
             }
         }
 
-        LoadedFeatures = features;
-        LoadedLabels = labels;
+        LoadedFeatures = new Tensor<double>(featuresRaw, new[] { _sampleCount, _featureCount }).Cast<T>().ToMatrix();
+        LoadedLabels = new Tensor<double>(labelsRaw, new[] { _sampleCount }).Cast<T>().ToVector();
         InitializeIndices(_sampleCount);
     }
 

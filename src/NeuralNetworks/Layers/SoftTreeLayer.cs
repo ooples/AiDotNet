@@ -165,10 +165,10 @@ public partial class SoftTreeLayer<T> : LayerBase<T>, IShapeContract
         SeededNoiseTensors.FillStandardNormal(_splitWeights, random, scale);
 
         // Initialize split biases to small values
-        for (int i = 0; i < _splitBiases.Length; i++)
-        {
-            _splitBiases[i] = NumOps.FromDouble((random.NextDouble() - 0.5) * scale * 0.1);
-        }
+        T halfBound = NumOps.FromDouble(0.5 * scale * 0.1);
+        Engine.TensorCopy(
+            Engine.TensorRandomUniformRange<T>(_splitBiases._shape, NumOps.Negate(halfBound), halfBound, random.Next()),
+            _splitBiases);
 
         // Initialize leaf values
         SeededNoiseTensors.FillStandardNormal(_leafValues, random, scale);

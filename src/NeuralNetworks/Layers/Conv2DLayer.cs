@@ -96,21 +96,24 @@ public partial class Conv2DLayer<T> : LayerBase<T>, IShapeContract
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         double bound = 1.0 / Math.Sqrt((double)inChannels * kernelHeight * kernelWidth);
         _kernel = new Tensor<T>(new[] { outChannels, inChannels, kernelHeight, kernelWidth });
-        for (int i = 0; i < _kernel.Length; i++) _kernel[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
+        ConversionsHelper.FillFromSamples(_kernel.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+        _kernel.MarkModified();
         _bias = new Tensor<T>(new[] { outChannels });
         if (useBias)
-            for (int i = 0; i < outChannels; i++) _bias[i] = NumOps.FromDouble((2 * random.NextDouble() - 1) * bound);
-        int per = inChannels * kernelHeight * kernelWidth;
-        _gain = new Tensor<T>(new[] { outChannels });
-        for (int o = 0; o < outChannels; o++)
         {
-            double sum = 0;
-            for (int i = 0; i < per; i++)
-            {
-                double v = NumOps.ToDouble(_kernel[o * per + i]);
-                sum += v * v;
-            }
-            _gain[o] = NumOps.FromDouble(Math.Sqrt(sum));
+            ConversionsHelper.FillFromSamples(_bias.AsWritableSpan(), () => (2 * random.NextDouble() - 1) * bound);
+            _bias.MarkModified();
+        }
+        int per = inChannels * kernelHeight * kernelWidth;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var vDouble = new Tensor<double>(ConversionsHelper.ToDoubles<T>(_kernel.AsSpan()), new[] { outChannels, per });
+            var gainDouble = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(vDouble, vDouble), new[] { 1 }, keepDims: false));
+            _gain = new Tensor<T>(new[] { outChannels });
+            ConversionsHelper.FromDoubles<T>(gainDouble.Contiguous().AsSpan(), _gain.AsWritableSpan());
+            _gain.MarkModified();
         }
         RegisterTrainableParameter(_kernel, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_gain, PersistentTensorRole.Weights);

@@ -38,6 +38,8 @@ public class GraphSAGEOptions : GraphEncoderOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         AggregatorType = other.AggregatorType;
         NumLayers = other.NumLayers;
         Normalize = other.Normalize;
