@@ -389,9 +389,11 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// <inheritdoc />
     public override Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputFeatureDim)
+        bool isValid2D = input.Shape.Length == 2 && input.Shape[1] == _inputFeatureDim;
+        bool isValid3D = input.Shape.Length == 3 && input.Shape[2] == _inputFeatureDim;
+        if (!isValid2D && !isValid3D)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [B, N, {_inputFeatureDim}].", nameof(input));
         }
 
         Tensor<T> x = input;
@@ -497,6 +499,12 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     private Tensor<T> DropCoordinates(Tensor<T> levelOutput)
     {
         int coordinates = SetAbstractionLayer<T>.CoordinateChannels;
+        if (levelOutput.Rank == 3)
+        {
+            return Engine.TensorSlice(levelOutput, [0, 0, coordinates],
+                [levelOutput.Shape[0], levelOutput.Shape[1], levelOutput.Shape[2] - coordinates]);
+        }
+
         return Engine.TensorSlice(levelOutput, [0, coordinates],
             [levelOutput.Shape[0], levelOutput.Shape[1] - coordinates]);
     }
@@ -527,9 +535,11 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// <inheritdoc />
     public Tensor<T> ExtractPointFeatures(Tensor<T> pointCloud)
     {
-        if (pointCloud.Shape.Length != 2 || pointCloud.Shape[1] != _inputFeatureDim)
+        bool isValid2D = pointCloud.Shape.Length == 2 && pointCloud.Shape[1] == _inputFeatureDim;
+        bool isValid3D = pointCloud.Shape.Length == 3 && pointCloud.Shape[2] == _inputFeatureDim;
+        if (!isValid2D && !isValid3D)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [B, N, {_inputFeatureDim}].", nameof(pointCloud));
         }
 
         // Extract hierarchical features from intermediate layers
@@ -1113,9 +1123,11 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
 // `if (input.Shape.Length != 2 || input.Shape[1] != _inputChannels) throw`, naming the shape
 // [N, _inputChannels]. The leading axis is Other because it counts POINTS of an unordered set - the
 // same call PointConvolutionLayer and MeshPoolLayer make for their point and edge axes.
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
-    Note = "Leading axis is the point count; a point cloud is unordered, so it takes no sequence role.")]
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
+    BatchOptional = true,
+    Note = "Point axis is Other because a point cloud is unordered; optional leading Batch axis supports [B, N, C].")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output,
+    BatchOptional = true)]
 [AutoParameters]
 public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
 {
@@ -1143,17 +1155,31 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2 || _outputChannels <= 0) return null;
+        if (_outputChannels <= 0) return null;
 
-        return new[]
+        var pointContract = new OutputAxisContract(
+            TensorAxis.Other,
+            AxisRelation.Unknown(
+                $"Centroid count is min({_numPoints}, numPoints) - farthest-point sampling saturates "
+                + "at the point count, and no relation in the vocabulary saturates."));
+        var channelContract = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels));
+
+        if (inputRank == 2)
         {
-            new OutputAxisContract(
-                TensorAxis.Other,
-                AxisRelation.Unknown(
-                    $"Centroid count is min({_numPoints}, numPoints) - farthest-point sampling saturates "
-                    + "at the point count, and no relation in the vocabulary saturates.")),
-            new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels))
-        };
+            return new[] { pointContract, channelContract };
+        }
+
+        if (inputRank == 3)
+        {
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                pointContract,
+                channelContract,
+            };
+        }
+
+        return null;
     }
 
     private sealed class ScaleBranch
@@ -1389,11 +1415,42 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputChannels)
+        if (input.Shape.Length == 3 && input.Shape[2] == _inputChannels)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputChannels}].", nameof(input));
+            int batchSize = input.Shape[0];
+            int pointsPerCloud = input.Shape[1];
+            if (batchSize == 0 || pointsPerCloud == 0)
+            {
+                _inputCoordinates = null;
+                _centroidCoordinates = null;
+                _centroidIndices = null;
+                _lastCentroidPositions = null;
+                return new Tensor<T>([], [batchSize, 0, _outputChannels]);
+            }
+
+            int numCentroidsPerCloud = Math.Min(_numPoints, pointsPerCloud);
+            var batchOutputs = new Tensor<T>[batchSize];
+            for (int b = 0; b < batchSize; b++)
+            {
+                var cloudSlice = Engine.TensorSlice(input, [b, 0, 0], [1, pointsPerCloud, _inputChannels]);
+                var cloud2D = Engine.Reshape(cloudSlice, [pointsPerCloud, _inputChannels]);
+                var abstracted = ForwardSingleCloud(cloud2D);
+                batchOutputs[b] = Engine.Reshape(abstracted, [1, numCentroidsPerCloud, _outputChannels]);
+            }
+
+            return Engine.Concat(batchOutputs, 0);
         }
 
+        if (input.Shape.Length != 2 || input.Shape[1] != _inputChannels)
+        {
+            throw new ArgumentException($"Input must have shape [N, {_inputChannels}] or [B, N, {_inputChannels}].", nameof(input));
+        }
+
+        return ForwardSingleCloud(input);
+    }
+
+    private Tensor<T> ForwardSingleCloud(Tensor<T> input)
+    {
         int numPoints = input.Shape[0];
         if (numPoints == 0)
         {
