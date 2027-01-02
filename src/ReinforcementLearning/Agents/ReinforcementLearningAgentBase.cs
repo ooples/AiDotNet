@@ -543,9 +543,10 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         writer.Write(GetType().FullName ?? GetType().Name);
         if (SavedLayoutVersion > 1) writer.Write(SavedLayoutVersion);
         writer.Write(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++)
+        double[] paramDoubles = RLTensorOps.ToDoubleArray(parameters);
+        for (int i = 0; i < paramDoubles.Length; i++)
         {
-            writer.Write(Convert.ToDouble(parameters[i]));
+            writer.Write(paramDoubles[i]);
         }
 
         _parameterRegistry.WriteParameterTopologies(writer);
@@ -600,11 +601,12 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
             throw new InvalidDataException($"Agent parameter count cannot be negative ({count}).");
         }
 
-        var parameters = new Vector<T>(count);
+        var paramDoubles = new double[count];
         for (int i = 0; i < count; i++)
         {
-            parameters[i] = NumOps.FromDouble(reader.ReadDouble());
+            paramDoubles[i] = reader.ReadDouble();
         }
+        var parameters = RLTensorOps.FromDoubleArray<T>(paramDoubles);
 
         // Structural compatibility is decided HERE, against the agent's real current shape, and before a
         // single byte of it is mutated. It cannot move later: the V2 topology read below deliberately

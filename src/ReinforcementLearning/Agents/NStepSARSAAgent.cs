@@ -222,12 +222,7 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
 
     private string VectorToStateKey(Vector<T> state)
     {
-        var parts = new string[state.Length];
-        for (int i = 0; i < state.Length; i++)
-        {
-            parts[i] = NumOps.ToDouble(state[i]).ToString("F4");
-        }
-        return string.Join(",", parts);
+        return RLTensorOps.StateToKey(state, "F4");
     }
 
     /// <summary>The one-hot action's index, or -1 when no entry is positive (the action selects nothing).</summary>

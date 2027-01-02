@@ -150,26 +150,24 @@ namespace AiDotNet.ReinforcementLearning.Policies
                         output.Length, 2 * _actionSize));
             }
 
-            var action = new Vector<T>(_actionSize);
+            var engine = AiDotNetEngine.Current;
+            T one = NumOps.One;
+            var alphaVec = engine.TensorAddScalar(engine.Softplus(output.GetSubVector(0, _actionSize).AsTensor()), one).ToVector();
+            var betaVec = engine.TensorAddScalar(engine.Softplus(output.GetSubVector(_actionSize, _actionSize).AsTensor()), one).ToVector();
+            double[] alphaArr = RLTensorOps.ToDoubleArray(alphaVec);
+            double[] betaArr = RLTensorOps.ToDoubleArray(betaVec);
+            double[] samples = new double[_actionSize];
 
             for (int i = 0; i < _actionSize; i++)
             {
-                // Get alpha and beta (ensure positive via softplus: log(1 + exp(x)) + 1)
-                double alphaRaw = NumOps.ToDouble(output[i]);
-                double betaRaw = NumOps.ToDouble(output[_actionSize + i]);
-
-                double alpha = Softplus(alphaRaw) + 1.0;  // Add 1 to ensure alpha > 1 for well-behaved Beta
-                double beta = Softplus(betaRaw) + 1.0;
-
                 // Training samples the Beta distribution; inference takes its mode, (alpha - 1) / (alpha + beta - 2).
                 // A softplus that underflows leaves both parameters at 1, the uniform distribution, whose every point
                 // is a mode: the midpoint is taken rather than 0 / 0.
-                double sample = training ? SampleBeta(alpha, beta) : BetaMode(alpha, beta);
-
-                // Scale from [0, 1] to [actionMin, actionMax]
-                double scaledAction = _actionMin + sample * (_actionMax - _actionMin);
-                action[i] = NumOps.FromDouble(scaledAction);
+                double sample = training ? SampleBeta(alphaArr[i], betaArr[i]) : BetaMode(alphaArr[i], betaArr[i]);
+                samples[i] = _actionMin + sample * (_actionMax - _actionMin);
             }
+
+            var action = RLTensorOps.FromDoubleArray<T>(samples);
 
             if (training)
             {

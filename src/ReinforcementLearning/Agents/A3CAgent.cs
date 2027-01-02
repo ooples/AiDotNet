@@ -605,19 +605,23 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // episode boundaries — the discounted-return chain only holds
         // within a single episode. Matches the standard implementation of
         // n-step returns in policy-gradient code (Sutton & Barto §13.7).
-        var revReturns = new T[_trajectory.Count];
-        var revAdvantages = new T[_trajectory.Count];
-        for (int i = _trajectory.Count - 1; i >= 0; i--)
+        var rewardsArr = new T[stepCount];
+        var donesArr = new bool[stepCount];
+        var valuesArr = new T[stepCount];
+        for (int i = 0; i < stepCount; i++)
         {
-            var step = _trajectory[i];
-            R = step.Done
-                ? step.Reward
-                : NumOps.Add(step.Reward, NumOps.Multiply(discountFactor, R));
-            T advantage = NumOps.Subtract(R, trajectoryForUpdate[i].value);
-            revReturns[i] = R;
-            revAdvantages[i] = advantage;
-            totalLoss = NumOps.Add(totalLoss, NumOps.Multiply(advantage, advantage));
+            var step = trajectoryForUpdate[i];
+            rewardsArr[i] = step.reward;
+            donesArr[i] = step.done;
+            valuesArr[i] = step.value;
         }
+
+        var revReturns = RLTensorOps.DiscountedReturns(rewardsArr, discountFactor, donesArr, R);
+        var returnsVec = new Vector<T>(revReturns);
+        var valuesVec = new Vector<T>(valuesArr);
+        var advantagesVec = Engine.Subtract(returnsVec, valuesVec);
+        var revAdvantages = advantagesVec.ToArray();
+        totalLoss = Engine.DotProduct(advantagesVec, advantagesVec);
         returns.AddRange(revReturns);
         advantages.AddRange(revAdvantages);
 

@@ -126,12 +126,17 @@ public partial class EveryVisitMonteCarloAgent<T> : ReinforcementLearningAgentBa
 
     private void UpdateFromEpisode()
     {
-        T G = NumOps.Zero;
+        var rewards = new T[_episode.Count];
+        for (int t = 0; t < _episode.Count; t++)
+        {
+            rewards[t] = _episode[t].reward;
+        }
+        var returns = RLTensorOps.DiscountedReturns(rewards, DiscountFactor);
 
         for (int t = _episode.Count - 1; t >= 0; t--)
         {
-            var (state, action, reward) = _episode[t];
-            G = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, G));
+            var (state, action, _) = _episode[t];
+            T G = returns[t];
 
             EnsureStateExists(state);
             if (!_returns.ContainsKey(state))
@@ -158,12 +163,7 @@ public partial class EveryVisitMonteCarloAgent<T> : ReinforcementLearningAgentBa
     /// </summary>
     private string VectorToStateKey(Vector<T> state)
     {
-        var parts = new string[state.Length];
-        for (int i = 0; i < state.Length; i++)
-        {
-            parts[i] = NumOps.ToDouble(state[i]).ToString("F8");
-        }
-        return string.Join(",", parts);
+        return RLTensorOps.StateToKey(state, "F8");
     }
 
     /// <summary>

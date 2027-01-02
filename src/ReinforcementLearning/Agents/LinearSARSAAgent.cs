@@ -193,13 +193,8 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
         {
             // Build a key from the actual numeric state so close-but-distinct
             // states still produce distinct keys.
-            var sb = new System.Text.StringBuilder(state.Length * 8);
-            for (int i = 0; i < state.Length; i++)
-            {
-                sb.Append(NumOps.ToDouble(state[i]).ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
-                sb.Append(',');
-            }
-            bestAction = HashStateToAction(sb.ToString(), _options.ActionSize);
+            string stateKey = RLTensorOps.StateToKey(state, "F4", System.Globalization.CultureInfo.InvariantCulture, trailingComma: true);
+            bestAction = HashStateToAction(stateKey, _options.ActionSize);
         }
 
         return bestAction;

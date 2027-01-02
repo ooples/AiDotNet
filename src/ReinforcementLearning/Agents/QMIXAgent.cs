@@ -288,7 +288,7 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     // One agent's network input at a step: observation, last action one-hot (none = zeros), id one-hot.
     private void WriteAgentInput(T[] row, int offset, Vector<T> observation, int lastAction, int agentId)
     {
-        for (int j = 0; j < _options.StateSize; j++) row[offset + j] = observation[j];
+        observation.AsSpan().Slice(0, _options.StateSize).CopyTo(row.AsSpan(offset, _options.StateSize));
         offset += _options.StateSize;
         if (_options.IncludeLastAction)
         {
@@ -600,7 +600,7 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
                     WriteAgentInput(row, (e * n + i) * d, observation, last, i);
                 }
                 if (t <= episode.Length)
-                    for (int j = 0; j < s; j++) state[e * s + j] = episode.States[t][j];
+                    episode.States[t].AsSpan().Slice(0, s).CopyTo(state.AsSpan(e * s, s));
             }
             inputs[t] = new Tensor<T>(new[] { rows, d }, new Vector<T>(row));
             states[t] = new Tensor<T>(new[] { b, s }, new Vector<T>(state));
@@ -635,17 +635,22 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
             Tensor<T> total;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
                 total = _targetMixingNetwork.Predict(new Tensor<T>(new[] { b, n + s }, new Vector<T>(next)));
+            var stepRewards = new T[b];
+            var bootstrapMask = new T[b];
             for (int e = 0; e < b; e++)
             {
                 var episode = batch[e];
                 bool live = t < episode.Length;
                 bool terminated = episode.Terminated && t == episode.Length - 1;
-                double reward = live ? NumOps.ToDouble(episode.Rewards[t]) : 0.0;
-                double bootstrap = terminated ? 0.0 : gamma * NumOps.ToDouble(total.GetFlat(e));
-                y[t * b + e] = NumOps.FromDouble(reward + bootstrap);
+                stepRewards[e] = live ? episode.Rewards[t] : NumOps.Zero;
+                bootstrapMask[e] = terminated ? NumOps.Zero : DiscountFactor;
                 mask[t * b + e] = live ? NumOps.One : NumOps.Zero;
                 if (live) filled++;
             }
+            var stepTargets = Engine.Add(
+                new Vector<T>(stepRewards),
+                Engine.Multiply(total.ToVector(), new Vector<T>(bootstrapMask)));
+            stepTargets.AsSpan().CopyTo(y.AsSpan(t * b, b));
         }
         double scale = _options.MeanLoss ? 1.0 / filled : 1.0;
 
@@ -761,15 +766,9 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     }
 
     // The first index of the largest value, as torch.max reports it.
-    private int ArgMax(IReadOnlyList<T> values)
-    {
-        int best = 0;
-        for (int i = 1; i < values.Count; i++)
-            if (NumOps.GreaterThan(values[i], values[best])) best = i;
-        return best;
-    }
+    private int ArgMax(IReadOnlyList<T> values) => RLTensorOps.ArgMax(Vector<T>.FromEnumerable(values));
 
-    private int ArgMax(Vector<T> values) => ArgMax(values.ToArray());
+    private int ArgMax(Vector<T> values) => RLTensorOps.ArgMax(values);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetMetrics()

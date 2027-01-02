@@ -1998,4 +1998,221 @@ internal static class RLTensorOps
         var vector = Vector<T>.FromEnumerable(values);
         return shape.Length == 0 ? vector.AsTensor() : new Tensor<T>(shape, vector);
     }
+
+    /// <summary>Formats a state vector as a comma-separated string key using span access.</summary>
+    internal static string StateToKey<T>(
+        Vector<T> state,
+        string format = "F4",
+        IFormatProvider? formatProvider = null,
+        bool trailingComma = false)
+    {
+        if (state is null)
+        {
+            throw new ArgumentNullException(nameof(state));
+        }
+
+        int n = state.Length;
+        if (n == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new System.Text.StringBuilder(n * 8);
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(state.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append(',');
+                }
+                sb.Append(Unsafe.Add(ref src, i).ToString(format, formatProvider));
+            }
+        }
+        else if (typeof(T) == typeof(float))
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(state.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append(',');
+                }
+                sb.Append(((double)Unsafe.Add(ref src, i)).ToString(format, formatProvider));
+            }
+        }
+        else
+        {
+            var span = state.AsSpan();
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append(',');
+                }
+                sb.Append(Convert.ToDouble(span[i]).ToString(format, formatProvider));
+            }
+        }
+
+        if (trailingComma)
+        {
+            sb.Append(',');
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Converts a vector to a <see cref="double"/> array via span access.</summary>
+    internal static double[] ToDoubleArray<T>(Vector<T> values)
+    {
+        if (values is null)
+        {
+            throw new ArgumentNullException(nameof(values));
+        }
+
+        int n = values.Length;
+        var result = new double[n];
+        if (n == 0)
+        {
+            return result;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                result[i] = Unsafe.Add(ref src, i);
+            }
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                result[i] = Unsafe.Add(ref src, i);
+            }
+            return result;
+        }
+
+        var span = values.AsSpan();
+        for (int i = 0; i < n; i++)
+        {
+            result[i] = Convert.ToDouble(span[i]);
+        }
+        return result;
+    }
+
+    /// <summary>Creates a <see cref="Vector{T}"/> from a <see cref="double"/> array via span access.</summary>
+    internal static Vector<T> FromDoubleArray<T>(double[] values)
+    {
+        if (values is null)
+        {
+            throw new ArgumentNullException(nameof(values));
+        }
+
+        int n = values.Length;
+        var result = new Vector<T>(n);
+        if (n == 0)
+        {
+            return result;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref dst, i) = values[i];
+            }
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            for (int i = 0; i < n; i++)
+            {
+                Unsafe.Add(ref dst, i) = (float)values[i];
+            }
+            return result;
+        }
+
+        var dstSpan = result.AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            dstSpan[i] = (T)Convert.ChangeType(values[i], typeof(T), System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Computes backwards discounted returns <c>G_t = r_t + gamma * G_{t+1}</c> (resetting at terminal steps when
+    /// <paramref name="dones"/> is provided).
+    /// </summary>
+    internal static T[] DiscountedReturns<T>(
+        IReadOnlyList<T> rewards,
+        T discountFactor,
+        IReadOnlyList<bool>? dones = null,
+        T? bootstrap = default)
+    {
+        if (rewards is null)
+        {
+            throw new ArgumentNullException(nameof(rewards));
+        }
+
+        int n = rewards.Count;
+        if (n == 0)
+        {
+            return Array.Empty<T>();
+        }
+
+        var rewardVec = Vector<T>.FromEnumerable(rewards);
+        double gamma = Convert.ToDouble(discountFactor);
+        double running = bootstrap is null ? 0.0 : Convert.ToDouble(bootstrap);
+
+        if (typeof(T) == typeof(double))
+        {
+            var returns = new double[n];
+            ref double rSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rewardVec.AsSpan()));
+            for (int t = n - 1; t >= 0; t--)
+            {
+                double r = Unsafe.Add(ref rSrc, t);
+                bool done = dones is not null && dones[t];
+                running = done ? r : r + gamma * running;
+                returns[t] = running;
+            }
+            return Unsafe.As<double[], T[]>(ref returns);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var returns = new float[n];
+            float gammaF = (float)gamma;
+            float runningF = (float)running;
+            ref float rSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rewardVec.AsSpan()));
+            for (int t = n - 1; t >= 0; t--)
+            {
+                float r = Unsafe.Add(ref rSrc, t);
+                bool done = dones is not null && dones[t];
+                runningF = done ? r : r + gammaF * runningF;
+                returns[t] = runningF;
+            }
+            return Unsafe.As<float[], T[]>(ref returns);
+        }
+
+        var doubleRewards = ToDoubleArray(rewardVec);
+        var doubleReturns = new double[n];
+        for (int t = n - 1; t >= 0; t--)
+        {
+            double r = doubleRewards[t];
+            bool done = dones is not null && dones[t];
+            running = done ? r : r + gamma * running;
+            doubleReturns[t] = running;
+        }
+        return FromDoubleArray<T>(doubleReturns).ToArray();
+    }
 }

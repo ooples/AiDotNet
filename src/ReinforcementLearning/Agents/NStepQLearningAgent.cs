@@ -167,12 +167,7 @@ public partial class NStepQLearningAgent<T> : ReinforcementLearningAgentBase<T>,
 
     private string VectorToStateKey(Vector<T> state)
     {
-        var parts = new string[state.Length];
-        for (int i = 0; i < state.Length; i++)
-        {
-            parts[i] = NumOps.ToDouble(state[i]).ToString("F4");
-        }
-        return string.Join(",", parts);
+        return RLTensorOps.StateToKey(state, "F4");
     }
 
     private int GetActionIndex(Vector<T> action)

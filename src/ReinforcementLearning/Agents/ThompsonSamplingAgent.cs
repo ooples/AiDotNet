@@ -82,6 +82,8 @@ public partial class ThompsonSamplingAgent<T> : ReinforcementLearningAgentBase<T
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
         int selectedArm = 0;
+        ReadOnlySpan<int> successSpan = _successCounts.AsSpan();
+        ReadOnlySpan<int> failureSpan = _failureCounts.AsSpan();
 
         if (!training)
         {
@@ -93,7 +95,8 @@ public partial class ThompsonSamplingAgent<T> : ReinforcementLearningAgentBase<T
             double bestMean = double.NegativeInfinity;
             for (int a = 0; a < _options.NumArms; a++)
             {
-                double mean = (double)_successCounts[a] / (_successCounts[a] + _failureCounts[a]);
+                int successes = successSpan[a];
+                double mean = (double)successes / (successes + failureSpan[a]);
                 if (mean > bestMean)
                 {
                     bestMean = mean;
@@ -107,7 +110,7 @@ public partial class ThompsonSamplingAgent<T> : ReinforcementLearningAgentBase<T
             double maxSample = double.NegativeInfinity;
             for (int a = 0; a < _options.NumArms; a++)
             {
-                double sample = SampleBeta(_successCounts[a], _failureCounts[a]);
+                double sample = SampleBeta(successSpan[a], failureSpan[a]);
                 if (sample > maxSample)
                 {
                     maxSample = sample;

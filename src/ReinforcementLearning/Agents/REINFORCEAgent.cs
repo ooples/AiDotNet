@@ -317,26 +317,7 @@ public partial class REINFORCEAgent<T> : DeepReinforcementLearningAgentBase<T>, 
 
     private void ComputeReturns()
     {
-        var returns = new List<T>();
-        T runningReturn = NumOps.Zero;
-
-        // Compute discounted returns backwards
-        for (int t = _trajectory.Length - 1; t >= 0; t--)
-        {
-            if (_trajectory.Dones[t])
-            {
-                runningReturn = _trajectory.Rewards[t];
-            }
-            else
-            {
-                runningReturn = NumOps.Add(
-                    _trajectory.Rewards[t],
-                    NumOps.Multiply(DiscountFactor, runningReturn)
-                );
-            }
-
-            returns.Insert(0, runningReturn);
-        }
+        var returns = new List<T>(RLTensorOps.DiscountedReturns(_trajectory.Rewards, DiscountFactor, _trajectory.Dones));
 
         // Baseline subtraction + std normalization is a Sutton & Barto §13.4 variance-reduction
         // heuristic, NOT part of the original Williams 1992 paper objective. Apply it only when

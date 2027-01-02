@@ -223,7 +223,7 @@ public partial class QLambdaAgent<T> : ReinforcementLearningAgentBase<T>
             throw new ArgumentException($"State dimension mismatch. Expected {_options.StateSize} but got {state.Length}.", nameof(state));
         }
 
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+        return RLTensorOps.StateToKey(state, "F4");
     }
     private int GetGreedyAction(string stateKey) { int best = RLTensorOps.ArgMax(RLTensorOps.Row(_qTable[stateKey], _options.ActionSize)); return best; }
     private T GetMaxQValue(string stateKey) { T max = RLTensorOps.Max(RLTensorOps.Row(_qTable[stateKey], _options.ActionSize)); return max; }
