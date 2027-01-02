@@ -3341,7 +3341,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         if (excess.Any(gap => gap is not null))
         {
             // The updates differ by more than the tolerance. Measure what rounding alone does to this network: train it
-            // uncompiled once more from weights moved by one rounding step each. A GAN's own Adam turns the rounding of a
+            // uncompiled once more from weights moved by about one rounding step each. A GAN's own Adam turns the rounding of a
             // near-zero gradient into a visible step, and a click drawn from a mask jumps when one pixel changes sign; no
             // compiled step can agree better than that. The allowance never reaches the update itself, so a compiled step
             // that does not train still fails.
@@ -3350,12 +3350,26 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             for (int i = 0; i < steps; i++)
             {
                 if (excess[i] is not { } gap) continue;
-                double allowed = Math.Min(2 * (rounding[i]?.Worst ?? 0), gap.UpdateScale / 2);
+                double moved = rounding[i]?.Worst ?? 0;
+                // A control that diverged says nothing about rounding, so it allows nothing.
+                double allowed = double.IsNaN(moved) || double.IsInfinity(moved) ? 0 : Math.Min(2 * moved, gap.UpdateScale / 2);
                 Assert.True(gap.Worst <= allowed,
                     $"Step {i + 1}, parameter {gap.Index}: the uncompiled and the compiled run update the weights differently, by "
-                    + $"{gap.Worst:G6} (largest update {gap.UpdateScale:G6}; one rounding step in the starting weights moves an update "
-                    + $"by {rounding[i]?.Worst ?? 0:G6}). Compiled route: {gap.Route}.");
+                    + $"{gap.Worst:G6} (largest update {gap.UpdateScale:G6}; about one rounding step in the starting weights moves an update "
+                    + $"by {moved:G6}). Compiled route: {gap.Route}.");
             }
+        }
+
+        // Moves every weight up or down by its precision's machine epsilon times the weight: one or two representable values.
+        static void MoveWeightsByAboutOneRoundingStep(INeuralNetworkModel<T> network)
+        {
+            double step = typeof(T) == typeof(double) ? 2.220446049250313e-16 : 1.1920928955078125e-7;
+            var random = new Random(7);
+            var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var weights = network.GetParameters().ToArray();
+            for (int i = 0; i < weights.Length; i++)
+                weights[i] = numOps.FromDouble(ConvertToDouble(weights[i]) * (random.Next(2) == 0 ? 1 + step : 1 - step));
+            network.SetParameters(new Vector<T>(weights));
         }
 
         static System.IO.FileStream TemporaryWeights() => new(
@@ -3506,7 +3520,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         MaxGradientNorm = 1.0,
                     }));
             bool byTensor = CopyExceedsMemory(network.ParameterCount);
-            if (perturb) ChangedSettingsGate.MoveWeightsByOneRoundingStep(network);
+            if (perturb) MoveWeightsByAboutOneRoundingStep(network);
             var (count, fingerprint) = ReadStart(network, byTensor);
             if (expected is not null && !perturb)
             {
