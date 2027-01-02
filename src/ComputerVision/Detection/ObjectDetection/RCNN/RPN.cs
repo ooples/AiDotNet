@@ -248,6 +248,21 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
 
         var proposals = new List<(Tensor<T> boxes, Tensor<T> scores)>();
 
+        var anchorRaw = new T[numAnchors * 4];
+        for (int i = 0; i < numAnchors; i++)
+        {
+            var anchor = anchors[i];
+            int o = i * 4;
+            anchorRaw[o] = anchor.X1;
+            anchorRaw[o + 1] = anchor.Y1;
+            anchorRaw[o + 2] = anchor.X2;
+            anchorRaw[o + 3] = anchor.Y2;
+        }
+        var anchorDoubles = numAnchors > 0
+            ? CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { numAnchors, 4 }, new Vector<T>(anchorRaw)))
+            : Array.Empty<double>();
+        var deltaDoubles = CvTensorOps<T>.ToDoubles(bboxDeltas);
+
         for (int b = 0; b < batch; b++)
         {
             var scores = ObjectnessScores(objectness, b, numAnchors);
@@ -278,19 +293,20 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
                 foreach (int i in indices)
                 {
                     // Get anchor - BoundingBox stores (x1, y1, x2, y2) in XYXY format
-                    var anchor = anchors[i];
-                    double ax1 = _numOps.ToDouble(anchor.X1);
-                    double ay1 = _numOps.ToDouble(anchor.Y1);
-                    double ax2 = _numOps.ToDouble(anchor.X2);
-                    double ay2 = _numOps.ToDouble(anchor.Y2);
+                    int ao = i * 4;
+                    double ax1 = anchorDoubles[ao];
+                    double ay1 = anchorDoubles[ao + 1];
+                    double ax2 = anchorDoubles[ao + 2];
+                    double ay2 = anchorDoubles[ao + 3];
                     double aw = ax2 - ax1;
                     double ah = ay2 - ay1;
 
                     // Get deltas
-                    double dx = _numOps.ToDouble(bboxDeltas[b, i, 0]);
-                    double dy = _numOps.ToDouble(bboxDeltas[b, i, 1]);
-                    double dw = _numOps.ToDouble(bboxDeltas[b, i, 2]);
-                    double dh = _numOps.ToDouble(bboxDeltas[b, i, 3]);
+                    int deltaOffset = ((b * numAnchors) + i) * 4;
+                    double dx = deltaDoubles[deltaOffset];
+                    double dy = deltaDoubles[deltaOffset + 1];
+                    double dw = deltaDoubles[deltaOffset + 2];
+                    double dh = deltaDoubles[deltaOffset + 3];
 
                     // Anchor center
                     double cx = ax1 + aw / 2;
@@ -322,17 +338,21 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
 
             // Convert to tensors
             int numProposals = nmsBoxes.Count;
-            var boxTensor = new Tensor<T>(new[] { numProposals, 4 });
-            var scoreTensor = new Tensor<T>(new[] { numProposals });
+            var boxValues = new double[numProposals * 4];
+            var scoreValues = new double[numProposals];
 
             for (int i = 0; i < numProposals; i++)
             {
-                boxTensor[i, 0] = _numOps.FromDouble(nmsBoxes[i].x1);
-                boxTensor[i, 1] = _numOps.FromDouble(nmsBoxes[i].y1);
-                boxTensor[i, 2] = _numOps.FromDouble(nmsBoxes[i].x2);
-                boxTensor[i, 3] = _numOps.FromDouble(nmsBoxes[i].y2);
-                scoreTensor[i] = _numOps.FromDouble(nmsBoxes[i].score);
+                int o = i * 4;
+                boxValues[o] = nmsBoxes[i].x1;
+                boxValues[o + 1] = nmsBoxes[i].y1;
+                boxValues[o + 2] = nmsBoxes[i].x2;
+                boxValues[o + 3] = nmsBoxes[i].y2;
+                scoreValues[i] = nmsBoxes[i].score;
             }
+
+            var boxTensor = CvTensorOps<T>.FromDoubles(boxValues, new[] { numProposals, 4 });
+            var scoreTensor = CvTensorOps<T>.FromDoubles(scoreValues, new[] { numProposals });
 
             proposals.Add((boxTensor, scoreTensor));
         }

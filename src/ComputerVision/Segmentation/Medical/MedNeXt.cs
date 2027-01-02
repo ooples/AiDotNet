@@ -340,14 +340,20 @@ public partial class MedNeXt<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
         int h = labels.Shape[0], w = labels.Shape[1];
         int numC = probs.Shape[0];
         var structures = new List<SegmentedStructure>();
-        for (int c = 0; c < numC; c++)
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            int area = 0; double confSum = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                    if ((int)NumOps.ToDouble(labels[y, x]) == c) { area++; confSum += NumOps.ToDouble(probs[c, y, x]); }
-            if (area > 0)
-                structures.Add(new SegmentedStructure { ClassId = c, Name = $"Class_{c}", VolumeOrArea = area, MeanConfidence = confSum / area });
+            for (int c = 0; c < numC; c++)
+            {
+                var classMask = Engine.TensorEquals(labels, NumOps.FromDouble(c));
+                int area = Engine.TensorCountNonzero(classMask);
+                if (area > 0)
+                {
+                    var probSlice = Engine.Reshape(Engine.TensorSlice(probs, new[] { c, 0, 0 }, new[] { 1, h, w }), new[] { h, w });
+                    var maskedProbs = Engine.TensorWhere(classMask, probSlice, Engine.TensorZerosLike(probSlice));
+                    double confSum = NumOps.ToDouble(Engine.TensorSum(maskedProbs));
+                    structures.Add(new SegmentedStructure { ClassId = c, Name = $"Class_{c}", VolumeOrArea = area, MeanConfidence = confSum / area });
+                }
+            }
         }
         return new MedicalSegmentationResult<T> { Labels = labels, Probabilities = probs, Structures = structures };
     }

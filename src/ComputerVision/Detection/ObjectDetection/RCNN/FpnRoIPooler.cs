@@ -35,14 +35,15 @@ internal static class FpnRoIPooler<T>
     internal static int[] AssignLevels(Tensor<T> boxes, IReadOnlyList<int> strides)
     {
         ValidateStrides(strides);
-        var ops = MathHelper.GetNumericOperations<T>();
         int minLevel = Log2(strides[0]);
         int maxLevel = Log2(strides[strides.Count - 1]);
         var assignment = new int[boxes.Shape[0]];
+        var boxValues = CvTensorOps<T>.ToDoubles(boxes);
         for (int i = 0; i < assignment.Length; i++)
         {
-            double w = ops.ToDouble(boxes[i, 2]) - ops.ToDouble(boxes[i, 0]);
-            double h = ops.ToDouble(boxes[i, 3]) - ops.ToDouble(boxes[i, 1]);
+            int o = i * 4;
+            double w = boxValues[o + 2] - boxValues[o];
+            double h = boxValues[o + 3] - boxValues[o + 1];
             double size = Math.Sqrt(Math.Max(w, 0) * Math.Max(h, 0));
 
             // + 1e-8 as in detectron2, so a degenerate box maps to the finest level rather than -inf.

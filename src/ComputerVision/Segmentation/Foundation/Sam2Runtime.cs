@@ -249,13 +249,14 @@ internal sealed class Sam2Runtime<T>
     public Tensor<T> ScalePoints(IReadOnlyList<(double X, double Y)> points, int height, int width)
     {
         int size = ImageSize;
-        var scaled = new Tensor<T>(new[] { 1, points.Count, 2 });
+        var scaled = new Tensor<double>(new[] { 1, points.Count, 2 });
+        var span = scaled.AsWritableSpan();
         for (int i = 0; i < points.Count; i++)
         {
-            scaled[0, i, 0] = NumOps.FromDouble(points[i].X * size / width);
-            scaled[0, i, 1] = NumOps.FromDouble(points[i].Y * size / height);
+            span[i * 2] = points[i].X * size / width;
+            span[i * 2 + 1] = points[i].Y * size / height;
         }
-        return scaled;
+        return scaled.Cast<T>();
     }
 
     /// <summary>A click prompt: points (x, y in the frame) with labels 1 (object) or 0 (background).</summary>
@@ -264,9 +265,10 @@ internal sealed class Sam2Runtime<T>
         if (points.Count == 0) throw new ArgumentException("A click prompt needs at least one point.", nameof(points));
         if (labels.Count != points.Count) throw new ArgumentException("Each point needs a label.", nameof(labels));
         if (labels.Any(l => l is not (0 or 1))) throw new ArgumentException("Point labels are 1 (object) or 0 (background).", nameof(labels));
-        var l = new Tensor<T>(new[] { 1, labels.Count });
-        for (int i = 0; i < labels.Count; i++) l[0, i] = NumOps.FromDouble(labels[i]);
-        return new Sam2Prompt<T>(ScalePoints(points, height, width), l, null);
+        var l = new Tensor<double>(new[] { 1, labels.Count });
+        var span = l.AsWritableSpan();
+        for (int i = 0; i < labels.Count; i++) span[i] = labels[i];
+        return new Sam2Prompt<T>(ScalePoints(points, height, width), l.Cast<T>(), null);
     }
 
     public Sam2Prompt<T> PointPrompt(float[,] points, int[] labels, int height, int width)
@@ -291,9 +293,8 @@ internal sealed class Sam2Runtime<T>
         int size = ImageSize;
         var m = _engine.Reshape(mask, new[] { 1, 1, height, width });
         if (height != size || width != size) m = SpatialResampling.ResizeAntialias(_engine, m, size, size);
-        var binary = new Tensor<T>(new[] { 1, 1, size, size });
-        var values = m.ToArray();
-        for (int i = 0; i < values.Length; i++) binary[i] = NumOps.ToDouble(values[i]) >= 0.5 ? NumOps.One : NumOps.Zero;
+        var half = NumOps.FromDouble(0.5);
+        var binary = _engine.TensorAdd(_engine.TensorGreaterThan(m, half), _engine.TensorEquals(m, half));
         return new Sam2Prompt<T>(null, null, binary);
     }
 
@@ -496,7 +497,7 @@ internal sealed class Sam2Runtime<T>
             images.Add(Preprocess(frame));
             var mask = _engine.Reshape(_engine.TensorSlice(flat, new[] { t, 0 }, new[] { 1, height * width }), new[] { 1, 1, height, width });
             if (height != size || width != size) mask = SpatialResampling.ResizeAntialias(_engine, mask, size, size);
-            masks.Add(mask.ToArray().Select(v => NumOps.ToDouble(v) > 0.5 ? 1.0 : 0.0).ToArray());
+            masks.Add(_engine.TensorGreaterThan(mask, NumOps.FromDouble(0.5)).Cast<double>().ToArray());
         }
         return (images, masks);
     }

@@ -40,20 +40,27 @@ public sealed class DetectionTrainingBatch<T>
     public static DetectionTrainingBatch<T> FromPaddedCoco(Tensor<T> labels)
     {
         ValidatePaddedShape(labels, exactWidth: true);
-        var ops = MathHelper.GetNumericOperations<T>();
-        var images = new List<DetectionTrainingTarget<T>>[labels.Shape[0]];
+        var contiguous = labels.IsContiguous ? labels : labels.Contiguous();
+        var span = contiguous.AsSpan();
+        var doubles = CvTensorOps<T>.ToDoubles(contiguous);
+        int batch = labels.Shape[0];
+        int objects = labels.Shape[1];
+        int width = labels.Shape[2];
+        var images = new List<DetectionTrainingTarget<T>>[batch];
         for (int image = 0; image < images.Length; image++)
         {
             var targets = new List<DetectionTrainingTarget<T>>();
-            for (int item = 0; item < labels.Shape[1]; item++)
+            int imageOffset = image * objects * width;
+            for (int item = 0; item < objects; item++)
             {
+                int rowOffset = imageOffset + (item * width);
                 bool padding = true;
                 for (int coordinate = 0; coordinate < 5; coordinate++)
-                    padding &= ops.Equals(labels[image, item, coordinate], ops.Zero);
+                    padding &= doubles[rowOffset + coordinate] == 0.0;
                 if (padding) continue;
-                int label = ReadClass(labels[image, item, 0], nameof(labels));
+                int label = ReadClass(span[rowOffset], nameof(labels));
                 targets.Add(DetectionTrainingTarget<T>.FromNormalizedXywh(label,
-                    labels[image, item, 1], labels[image, item, 2], labels[image, item, 3], labels[image, item, 4]));
+                    span[rowOffset + 1], span[rowOffset + 2], span[rowOffset + 3], span[rowOffset + 4]));
             }
             images[image] = targets;
         }
@@ -63,24 +70,31 @@ public sealed class DetectionTrainingBatch<T>
     internal static DetectionTrainingBatch<T> FromPaddedDetr(Tensor<T> labels)
     {
         ValidatePaddedShape(labels, exactWidth: false);
-        var ops = MathHelper.GetNumericOperations<T>();
-        var images = new List<DetectionTrainingTarget<T>>[labels.Shape[0]];
+        var contiguous = labels.IsContiguous ? labels : labels.Contiguous();
+        var span = contiguous.AsSpan();
+        var doubles = CvTensorOps<T>.ToDoubles(contiguous);
+        int batch = labels.Shape[0];
+        int objects = labels.Shape[1];
+        int width = labels.Shape[2];
+        var images = new List<DetectionTrainingTarget<T>>[batch];
         for (int image = 0; image < images.Length; image++)
         {
             var targets = new List<DetectionTrainingTarget<T>>();
             bool sawPadding = false;
-            for (int item = 0; item < labels.Shape[1]; item++)
+            int imageOffset = image * objects * width;
+            for (int item = 0; item < objects; item++)
             {
-                if (ops.Equals(labels[image, item, 0], ops.FromDouble(-1)))
+                int rowOffset = imageOffset + (item * width);
+                if (doubles[rowOffset] == -1.0)
                 {
                     sawPadding = true;
                     continue;
                 }
                 if (sawPadding)
                     throw new ArgumentException("DETR targets cannot follow a -1 padding row.", nameof(labels));
-                int label = ReadClass(labels[image, item, 0], nameof(labels));
+                int label = ReadClass(span[rowOffset], nameof(labels));
                 targets.Add(new DetectionTrainingTarget<T>(label,
-                    labels[image, item, 1], labels[image, item, 2], labels[image, item, 3], labels[image, item, 4]));
+                    span[rowOffset + 1], span[rowOffset + 2], span[rowOffset + 3], span[rowOffset + 4]));
             }
             images[image] = targets;
         }

@@ -169,9 +169,8 @@ public partial class SynthIdImageWatermarker<T> : StegaStampWatermarker<T>
     {
         var logits = DecodeLogits(Resized(AsBatch(images)));
         int b = logits.Shape[0], column = Settings.SecretBits;
-        var scores = new double[b];
-        for (int n = 0; n < b; n++) scores[n] = NumOps.ToDouble(logits[n, column]);
-        return scores;
+        var slice = Engine.TensorSlice(logits, new[] { 0, column }, new[] { b, 1 });
+        return ConversionsHelper.ToDoubles<T>(slice.ToArray());
     }
 
     /// <summary>

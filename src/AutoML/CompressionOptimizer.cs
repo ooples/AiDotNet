@@ -115,6 +115,8 @@ public class CompressionOptimizer<T>
 
         // Generate and evaluate trials
         var trials = GenerateTrials();
+        var engine = AiDotNetEngine.Current;
+        var fitnessComparer = Comparer<T>.Create(NumOps.Compare);
 
         foreach (var trial in trials.Take(_options.MaxTrials))
         {
@@ -137,6 +139,8 @@ public class CompressionOptimizer<T>
 
                 // Calculate compression metrics
                 var compressedSize = compressor.GetCompressedSize(compressedWeights, metadata);
+                var times = engine.TensorCast<double, T>(
+                    new Tensor<double>(new[] { compressionTime, decompressionTime }, new[] { 2 })).AsSpan();
 
                 trial.Metrics = new CompressionMetrics<T>
                 {
@@ -144,8 +148,8 @@ public class CompressionOptimizer<T>
                     CompressedSize = compressedSize,
                     OriginalAccuracy = originalAccuracy,
                     CompressedAccuracy = compressedAccuracy,
-                    CompressionTimeMs = NumOps.FromDouble(compressionTime),
-                    DecompressionTimeMs = NumOps.FromDouble(decompressionTime),
+                    CompressionTimeMs = times[0],
+                    DecompressionTimeMs = times[1],
                     CompressionTechnique = trial.Technique.ToString()
                 };
                 trial.Metrics.CalculateDerivedMetrics();
@@ -160,7 +164,7 @@ public class CompressionOptimizer<T>
 
                 // Check if this is the best trial that meets quality thresholds
                 if (trial.Metrics.MeetsQualityThreshold(_options.MaxAccuracyLoss * 100, _options.MinCompressionRatio)
-                    && (_bestTrial == null || NumOps.GreaterThan(trial.FitnessScore, _bestFitness)))
+                    && (_bestTrial == null || fitnessComparer.Compare(trial.FitnessScore, _bestFitness) > 0))
                 {
                     _bestTrial = trial;
                     _bestFitness = trial.FitnessScore;

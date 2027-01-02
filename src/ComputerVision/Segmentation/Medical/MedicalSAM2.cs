@@ -234,16 +234,17 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
     /// <summary>A binary segmentation result from probabilities <c>[..., H, W]</c>: the labels (above 0.5) and one structure.</summary>
     private MedicalSegmentationResult<T> Result(Tensor<T> probabilities)
     {
-        var labels = new Tensor<T>(probabilities.Shape.ToArray());
-        double area = 0, confidence = 0;
-        var values = probabilities.ToArray();
-        for (int i = 0; i < values.Length; i++)
+        var half = NumOps.FromDouble(0.5);
+        Tensor<T> labels;
+        int area;
+        double confidence;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            double p = NumOps.ToDouble(values[i]);
-            if (p <= 0.5) continue;
-            labels[i] = NumOps.One;
-            area++;
-            confidence += p;
+            labels = Engine.TensorGreaterThan(probabilities, half);
+            area = Engine.TensorCountNonzero(labels);
+            confidence = area > 0
+                ? NumOps.ToDouble(Engine.TensorSum(Engine.TensorWhere(labels, probabilities, Engine.TensorZerosLike(probabilities))))
+                : 0;
         }
         var structures = area > 0
             ? new List<SegmentedStructure> { new() { ClassId = 1, Name = "Prompted structure", VolumeOrArea = area, MeanConfidence = confidence / area } }

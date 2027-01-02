@@ -120,13 +120,23 @@ namespace AiDotNet.AutoML.NAS
             // Initialize architecture parameters (one per layer)
             _architectureParams = new List<Vector<T>>();
             _architectureGradients = new List<Vector<T>>();
+            var engine = AiDotNetEngine.Current;
 
             for (int i = 0; i < _numLayers; i++)
             {
-                var theta = new Vector<T>(_numOperations);
-                for (int j = 0; j < theta.Length; j++)
+                Vector<T> theta;
+                if (_numOperations > 0)
                 {
-                    theta[j] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.2);
+                    var raw = new double[_numOperations];
+                    for (int j = 0; j < raw.Length; j++)
+                    {
+                        raw[j] = (_random.NextDouble() - 0.5) * 0.2;
+                    }
+                    theta = engine.TensorCast<double, T>(new Tensor<double>(raw, new[] { _numOperations })).ToVector();
+                }
+                else
+                {
+                    theta = new Vector<T>(0);
                 }
                 _architectureParams.Add(theta);
                 _architectureGradients.Add(new Vector<T>(_numOperations));

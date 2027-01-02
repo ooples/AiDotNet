@@ -25,13 +25,18 @@ public sealed class InstanceSegmentationTrainingTarget<T>
         if (mask is null) throw new ArgumentNullException(nameof(mask));
         if (mask.Rank != 2 || mask.Shape[0] <= 0 || mask.Shape[1] <= 0)
             throw new ArgumentException("A mask must be [height, width].", nameof(mask));
-        var ops = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        foreach (var value in mask.ToArray())
+        var engine = AiDotNetEngine.Current;
+        var maskDoubles = ConversionsHelper.ToDoubles<T>((mask.IsContiguous ? mask : mask.Contiguous()).AsSpan());
+        int validCount;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
         {
-            double v = ops.ToDouble(value);
-            if (double.IsNaN(v) || v < 0 || v > 1)
-                throw new ArgumentException("Mask values must be in [0, 1].", nameof(mask));
+            var maskDouble = new Tensor<double>(maskDoubles, mask.Shape.ToArray());
+            var geZero = engine.TensorAdd(engine.TensorGreaterThan(maskDouble, 0.0), engine.TensorEquals(maskDouble, 0.0));
+            var leOne = engine.TensorAdd(engine.TensorLessThan(maskDouble, 1.0), engine.TensorEquals(maskDouble, 1.0));
+            validCount = engine.TensorCountNonzero(engine.TensorMultiply(geZero, leOne));
         }
+        if (validCount != mask.Length)
+            throw new ArgumentException("Mask values must be in [0, 1].", nameof(mask));
 
         Mask = mask;
     }

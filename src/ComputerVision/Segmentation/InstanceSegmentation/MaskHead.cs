@@ -250,26 +250,15 @@ public class PrototypeMaskHead<T> : IParameterSource<T>, IParameterChunkSource<T
     {
         int height = prototypes.Shape[2];
         int width = prototypes.Shape[3];
-
-        var mask = new Tensor<T>(new[] { height, width });
-
-        for (int h = 0; h < height; h++)
-        {
-            for (int w = 0; w < width; w++)
-            {
-                double val = 0;
-                for (int p = 0; p < _numPrototypes; p++)
-                {
-                    double proto = _numOps.ToDouble(prototypes[0, p, h, w]);
-                    double coef = _numOps.ToDouble(coefficients[p]);
-                    val += proto * coef;
-                }
-                // Apply sigmoid
-                mask[h, w] = _numOps.FromDouble(1.0 / (1.0 + Math.Exp(-val)));
-            }
-        }
-
-        return mask;
+        var engine = AiDotNetEngine.Current;
+        var batch0 = prototypes.Shape[0] == 1
+            ? prototypes
+            : engine.TensorSlice(prototypes, new[] { 0, 0, 0, 0 }, new[] { 1, _numPrototypes, height, width });
+        var flatProtos = engine.Reshape(batch0.IsContiguous ? batch0 : batch0.Contiguous(), new[] { _numPrototypes, height * width });
+        var coeffRow = engine.Reshape(coefficients.IsContiguous ? coefficients : coefficients.Contiguous(), new[] { 1, _numPrototypes });
+        var linear = engine.TensorMatMul(coeffRow, flatProtos);
+        var activated = engine.Sigmoid(linear);
+        return engine.Reshape(activated, new[] { height, width });
     }
 
     private static Tensor<T> ApplyConvReLU(Conv2D<T> conv, Tensor<T> input)

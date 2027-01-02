@@ -183,9 +183,15 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
             return layout;
 
         // Sort regions by vertical position
-        var sortedRegions = regions
-            .OrderBy(r => NumOps.ToDouble(r.Box.Y1))
-            .ToList();
+        int n = regions.Count;
+        var y1T = new T[n];
+        for (int i = 0; i < n; i++) y1T[i] = regions[i].Box.Y1;
+        var y1s = ConversionsHelper.ToDoubles<T>(y1T);
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(y1s, order, 0, n);
+        var sortedRegions = new List<TextRegion<T>>(n);
+        for (int i = 0; i < n; i++) sortedRegions.Add(regions[order[i]]);
 
         // Group into lines based on Y-overlap
         var lines = GroupIntoLines(sortedRegions);
@@ -210,13 +216,29 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     private List<List<TextRegion<T>>> GroupIntoLines(List<TextRegion<T>> regions)
     {
-        var lines = new List<List<TextRegion<T>>>();
+        int n = regions.Count;
+        if (n == 0)
+            return new List<List<TextRegion<T>>>();
 
-        foreach (var region in regions)
+        var coordsT = new T[n * 3];
+        for (int i = 0; i < n; i++)
+        {
+            var box = regions[i].Box;
+            coordsT[i * 3] = box.X1;
+            coordsT[i * 3 + 1] = box.Y1;
+            coordsT[i * 3 + 2] = box.Y2;
+        }
+        var coords = ConversionsHelper.ToDoubles<T>(coordsT);
+
+        var lineIndices = new List<List<int>>();
+        var lineTops = new List<double>();
+        var lineBottoms = new List<double>();
+
+        for (int i = 0; i < n; i++)
         {
             bool addedToLine = false;
-            double regionTop = NumOps.ToDouble(region.Box.Y1);
-            double regionBottom = NumOps.ToDouble(region.Box.Y2);
+            double regionTop = coords[i * 3 + 1];
+            double regionBottom = coords[i * 3 + 2];
             double regionHeight = regionBottom - regionTop;
 
             // Skip degenerate regions with zero height
@@ -225,10 +247,10 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
                 continue;
             }
 
-            foreach (var line in lines)
+            for (int l = 0; l < lineIndices.Count; l++)
             {
-                double lineTop = line.Min(r => NumOps.ToDouble(r.Box.Y1));
-                double lineBottom = line.Max(r => NumOps.ToDouble(r.Box.Y2));
+                double lineTop = lineTops[l];
+                double lineBottom = lineBottoms[l];
 
                 // Check vertical overlap
                 double overlap = Math.Min(regionBottom, lineBottom) - Math.Max(regionTop, lineTop);
@@ -236,7 +258,9 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
                 if (overlapRatio > 0.5)
                 {
-                    line.Add(region);
+                    lineIndices[l].Add(i);
+                    if (regionTop < lineTops[l]) lineTops[l] = regionTop;
+                    if (regionBottom > lineBottoms[l]) lineBottoms[l] = regionBottom;
                     addedToLine = true;
                     break;
                 }
@@ -244,15 +268,22 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
             if (!addedToLine)
             {
-                lines.Add(new List<TextRegion<T>> { region });
+                lineIndices.Add(new List<int> { i });
+                lineTops.Add(regionTop);
+                lineBottoms.Add(regionBottom);
             }
         }
 
         // Sort each line left-to-right
-        foreach (var line in lines)
+        var lines = new List<List<TextRegion<T>>>(lineIndices.Count);
+        for (int l = 0; l < lineIndices.Count; l++)
         {
-            line.Sort((a, b) =>
-                NumOps.ToDouble(a.Box.X1).CompareTo(NumOps.ToDouble(b.Box.X1)));
+            var idxList = lineIndices[l];
+            idxList.Sort((a, b) => coords[a * 3].CompareTo(coords[b * 3]));
+            var line = new List<TextRegion<T>>(idxList.Count);
+            for (int k = 0; k < idxList.Count; k++)
+                line.Add(regions[idxList[k]]);
+            lines.Add(line);
         }
 
         return lines;
@@ -265,22 +296,34 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         // Simple column detection: check if there's a consistent vertical gap
         var columns = new List<List<List<TextRegion<T>>>>();
 
+        int total = 0;
+        for (int l = 0; l < lines.Count; l++) total += lines[l].Count;
+        var xsT = new T[total * 2];
+        int pos = 0;
+        for (int l = 0; l < lines.Count; l++)
+        {
+            var line = lines[l];
+            for (int i = 0; i < line.Count; i++)
+            {
+                xsT[pos++] = line[i].Box.X1;
+                xsT[pos++] = line[i].Box.X2;
+            }
+        }
+        var xs = ConversionsHelper.ToDoubles<T>(xsT);
+
         double midPoint = imageWidth / 2.0;
         bool hasLeftColumn = false;
         bool hasRightColumn = false;
 
-        foreach (var line in lines)
+        for (int i = 0; i < total; i++)
         {
-            foreach (var region in line)
-            {
-                double x1 = NumOps.ToDouble(region.Box.X1);
-                double x2 = NumOps.ToDouble(region.Box.X2);
+            double x1 = xs[i * 2];
+            double x2 = xs[i * 2 + 1];
 
-                if (x2 < midPoint - imageWidth * 0.1)
-                    hasLeftColumn = true;
-                if (x1 > midPoint + imageWidth * 0.1)
-                    hasRightColumn = true;
-            }
+            if (x2 < midPoint - imageWidth * 0.1)
+                hasLeftColumn = true;
+            if (x1 > midPoint + imageWidth * 0.1)
+                hasRightColumn = true;
         }
 
         if (hasLeftColumn && hasRightColumn)
@@ -289,20 +332,21 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
             var leftLines = new List<List<TextRegion<T>>>();
             var rightLines = new List<List<TextRegion<T>>>();
 
+            int offset = 0;
             foreach (var line in lines)
             {
-                // Use region center to determine column assignment (prevents duplicates)
-                var leftRegions = line.Where(r =>
-                {
-                    double centerX = (NumOps.ToDouble(r.Box.X1) + NumOps.ToDouble(r.Box.X2)) / 2;
-                    return centerX < midPoint;
-                }).ToList();
+                var leftRegions = new List<TextRegion<T>>();
+                var rightRegions = new List<TextRegion<T>>();
 
-                var rightRegions = line.Where(r =>
+                for (int i = 0; i < line.Count; i++)
                 {
-                    double centerX = (NumOps.ToDouble(r.Box.X1) + NumOps.ToDouble(r.Box.X2)) / 2;
-                    return centerX >= midPoint;
-                }).ToList();
+                    double centerX = (xs[offset] + xs[offset + 1]) / 2.0;
+                    offset += 2;
+                    if (centerX < midPoint)
+                        leftRegions.Add(line[i]);
+                    else
+                        rightRegions.Add(line[i]);
+                }
 
                 if (leftRegions.Count > 0)
                     leftLines.Add(leftRegions);

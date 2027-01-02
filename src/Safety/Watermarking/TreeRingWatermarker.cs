@@ -458,20 +458,10 @@ public partial class TreeRingWatermarker<T> : ImageSafetyModuleBase<T>, IKeyedWa
         return (ToDoubles(outRe), ToDoubles(outIm));
     }
 
-    private static double[] ToDoubles(Tensor<T> tensor)
-    {
-        var data = tensor.ToArray();
-        var values = new double[data.Length];
-        for (int i = 0; i < data.Length; i++) values[i] = NumOps.ToDouble(data[i]);
-        return values;
-    }
+    private static double[] ToDoubles(Tensor<T> tensor) => ConversionsHelper.ToDoubles<T>(tensor.ToArray());
 
-    private static Tensor<T> FromDoubles(double[] values, int[] shape)
-    {
-        var data = new T[values.Length];
-        for (int i = 0; i < values.Length; i++) data[i] = NumOps.FromDouble(values[i]);
-        return new Tensor<T>(data, shape);
-    }
+    private static Tensor<T> FromDoubles(double[] values, int[] shape) =>
+        new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), shape);
 
     // ln Pr(X <= x) for X ~ noncentral chi-squared(k, lambda): the Poisson(lambda / 2) mixture of central
     // chi-squared(k + 2j) CDFs, summed in log space outward from the Poisson mode until the terms stop mattering.

@@ -468,21 +468,16 @@ internal class BatchNorm2D<T> : IParameterSource<T>, IParameterChunkSource<T>, I
     public void WriteParameters(BinaryWriter writer)
     {
         BackboneSerialization.WriteLayerParameters(writer, _layer);
-        var ops = MathHelper.GetNumericOperations<T>();
         foreach (var statistic in new[] { _layer.GetRunningMean(), _layer.GetRunningVariance() })
         {
             writer.Write(statistic.Length);
-            for (int i = 0; i < statistic.Length; i++)
-            {
-                writer.Write(ops.ToDouble(statistic[i]));
-            }
+            CvTensorOps<T>.WriteTensorDoubles(writer, statistic);
         }
     }
 
     public void ReadParameters(BinaryReader reader)
     {
         BackboneSerialization.ReadLayerParameters(reader, _layer);
-        var ops = MathHelper.GetNumericOperations<T>();
         foreach (var statistic in new[] { _layer.GetRunningMean(), _layer.GetRunningVariance() })
         {
             int length = reader.ReadInt32();
@@ -492,10 +487,7 @@ internal class BatchNorm2D<T> : IParameterSource<T>, IParameterChunkSource<T>, I
                     $"BatchNorm2D running statistic has {length} values on the wire; the layer has {statistic.Length}.");
             }
 
-            for (int i = 0; i < length; i++)
-            {
-                statistic[i] = ops.FromDouble(reader.ReadDouble());
-            }
+            CvTensorOps<T>.ReadTensorDoubles(reader, statistic);
         }
     }
 }

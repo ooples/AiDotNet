@@ -184,20 +184,24 @@ internal sealed partial class Sam2Network<T>
         if (_sines.TryGetValue((channels, h, w), out var cached)) return cached;
         int f = channels / 2;
         const double eps = 1e-6, scale = 2 * Math.PI;
-        var pe = new Tensor<T>(new[] { 1, channels, h, w });
+        var peDouble = new Tensor<double>(new[] { 1, channels, h, w });
+        var span = peDouble.AsWritableSpan();
+        int hw = h * w;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
                 double ye = (y + 1) / (h + eps) * scale, xe = (x + 1) / (w + eps) * scale;
+                int spatial = y * w + x;
                 for (int k = 0; k < f; k++)
                 {
                     // 2 * floor(k / 2): sine and cosine of a pair share one frequency.
                     double dim = Math.Pow(10000.0, (double)(k - k % 2) / f);
                     double vy = ye / dim, vx = xe / dim;
-                    pe[0, k, y, x] = NumOps.FromDouble(k % 2 == 0 ? Math.Sin(vy) : Math.Cos(vy));
-                    pe[0, f + k, y, x] = NumOps.FromDouble(k % 2 == 0 ? Math.Sin(vx) : Math.Cos(vx));
+                    span[k * hw + spatial] = k % 2 == 0 ? Math.Sin(vy) : Math.Cos(vy);
+                    span[(f + k) * hw + spatial] = k % 2 == 0 ? Math.Sin(vx) : Math.Cos(vx);
                 }
             }
+        var pe = peDouble.Cast<T>();
         _sines[(channels, h, w)] = pe;
         return pe;
     }
@@ -336,7 +340,7 @@ internal sealed partial class Sam2Network<T>
             if (mode == MemoryCrossAttention.PooledKeys)
             {
                 var shift = new Tensor<T>(new[] { 1, pooledTokens + exclude, 1 });
-                for (int i = 0; i < pooledTokens; i++) shift[0, i, 0] = NumOps.FromDouble(2 * Math.Log(2));
+                shift.AsWritableSpan().Slice(0, pooledTokens).Fill(NumOps.FromDouble(2 * Math.Log(2)));
                 kh = _engine.TensorAdd(kh, _engine.TensorBroadcastTo(shift, kh.Shape.ToArray()));
             }
         }
@@ -344,7 +348,7 @@ internal sealed partial class Sam2Network<T>
         if (pooled && mode == MemoryCrossAttention.PooledScores)
         {
             var bias = new Tensor<T>(new[] { 1, 1, pooledTokens + exclude });
-            for (int i = 0; i < pooledTokens; i++) bias[0, 0, i] = NumOps.FromDouble(2 * Math.Log(2));
+            bias.AsWritableSpan().Slice(0, pooledTokens).Fill(NumOps.FromDouble(2 * Math.Log(2)));
             scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(bias, scores.Shape.ToArray()));
         }
         var weights = Dropout(_engine.Softmax(scores, axis: 2));
@@ -361,22 +365,25 @@ internal sealed partial class Sam2Network<T>
         int side = (int)Math.Round(Math.Sqrt(tokens));
         if (side * side != tokens) throw new ArgumentException($"Rotary encodings need a square grid; got {tokens} tokens.");
         double theta = MemoryConfiguration.RopeTheta;
-        var cos = new Tensor<T>(new[] { tokens, hd });
-        var sin = new Tensor<T>(new[] { tokens, hd });
+        var cosDouble = new Tensor<double>(new[] { tokens, hd });
+        var sinDouble = new Tensor<double>(new[] { tokens, hd });
+        var cosSpan = cosDouble.AsWritableSpan();
+        var sinSpan = sinDouble.AsWritableSpan();
         int quarter = hd / 4;
         for (int t = 0; t < tokens; t++)
         {
             int x = t % side, y = t / side;
+            int rowOff = t * hd;
             for (int j = 0; j < hd; j++)
             {
                 int pair = j / 2;
                 double frequency = 1.0 / Math.Pow(theta, 4.0 * (pair % quarter) / hd);
                 double angle = (pair < quarter ? x : y) * frequency;
-                cos[t, j] = NumOps.FromDouble(Math.Cos(angle));
-                sin[t, j] = NumOps.FromDouble(Math.Sin(angle));
+                cosSpan[rowOff + j] = Math.Cos(angle);
+                sinSpan[rowOff + j] = Math.Sin(angle);
             }
         }
-        return (cos, sin);
+        return (cosDouble.Cast<T>(), sinDouble.Cast<T>());
     }
 
     /// <summary>x·cos + rotate(x)·sin, rotate turning each pair (a, b) into (−b, a).</summary>
@@ -406,15 +413,16 @@ internal sealed partial class Sam2Network<T>
         int count = normalizedOffsets.Length;
         if (PointerTemporalProjection is null) return new Tensor<T>(new[] { count, m.MemoryDim });
         int dim = Configuration.Dim, half = dim / 2;
-        var pe = new Tensor<T>(new[] { count, dim });
+        var peDouble = new Tensor<double>(new[] { count, dim });
+        var span = peDouble.AsWritableSpan();
         for (int i = 0; i < count; i++)
             for (int k = 0; k < half; k++)
             {
                 double v = normalizedOffsets[i] / Math.Pow(10000.0, (double)(k - k % 2) / half);
-                pe[i, k] = NumOps.FromDouble(Math.Sin(v));
-                pe[i, half + k] = NumOps.FromDouble(Math.Cos(v));
+                span[i * dim + k] = Math.Sin(v);
+                span[i * dim + half + k] = Math.Cos(v);
             }
-        return PointerTemporalProjection.Forward(pe);
+        return PointerTemporalProjection.Forward(peDouble.Cast<T>());
     }
 
     /// <summary>The decoder's mask input of a mask prompt <c>[1, 1, ImageSize, ImageSize]</c>: the 4×4, stride-4

@@ -309,19 +309,9 @@ public abstract class AudioWatermarkerBase<T> : AudioSafetyModuleBase<T>, IAudio
         return (n, audioSamples.Length / n, start, Math.Max(start, end));
     }
 
-    private double[] ToDoubles(Vector<T> samples)
-    {
-        var values = new double[samples.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(samples[i]);
-        return values;
-    }
+    private double[] ToDoubles(Vector<T> samples) => ConversionsHelper.ToDoubles<T>(samples.ToArray());
 
-    private Vector<T> FromDoubles(double[] values)
-    {
-        var result = new Vector<T>(values.Length);
-        for (int i = 0; i < values.Length; i++) result[i] = NumOps.FromDouble(values[i]);
-        return result;
-    }
+    private Vector<T> FromDoubles(double[] values) => new Vector<T>(ConversionsHelper.FromDoubles<T>(values));
 
     // Orthonormal DCT-II of a power-of-two frame through one complex FFT (Makhoul 1980).
     private static double[] Dct(double[] x)

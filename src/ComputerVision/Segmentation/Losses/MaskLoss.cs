@@ -36,18 +36,28 @@ public class MaskBCELoss<T>
     {
         if (predicted.Length != target.Length)
             throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
 
-        double loss = 0;
+        var engine = AiDotNetEngine.Current;
+        var flatShape = new[] { predicted.Length };
+        var predDoubles = ConversionsHelper.ToDoubles<T>((predicted.IsContiguous ? predicted : predicted.Contiguous()).AsSpan());
+        var targDoubles = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
+        using var noGradT = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var predFlat = new Tensor<double>(predDoubles, flatShape);
+        var targFlat = new Tensor<double>(targDoubles, flatShape);
+        var p = engine.TensorClip(predFlat, _eps, 1.0 - _eps);
+        var one = new Tensor<double>(flatShape);
+        one.Fill(1.0);
+        var oneMinusT = engine.TensorSubtract(one, targFlat);
+        var oneMinusP = engine.TensorSubtract(one, p);
+        var term1 = engine.TensorMultiply(targFlat, engine.TensorLog(p));
+        var term2 = engine.TensorMultiply(oneMinusT, engine.TensorLog(oneMinusP));
+        var negLoss = engine.TensorAdd(term1, term2);
+        double total = engine.TensorSum(negLoss);
 
-        for (int i = 0; i < predicted.Length; i++)
-        {
-            double p = MathHelper.Clamp(_numOps.ToDouble(predicted[i]), _eps, 1 - _eps);
-            double t = _numOps.ToDouble(target[i]);
-
-            loss -= t * Math.Log(p) + (1 - t) * Math.Log(1 - p);
-        }
-
-        return _numOps.FromDouble(loss / predicted.Length);
+        return _numOps.FromDouble(-total / predicted.Length);
     }
 }
 
@@ -82,19 +92,21 @@ public class MaskDiceLoss<T>
     /// <returns>Scalar loss value (1 - Dice coefficient).</returns>
     public T Compute(Tensor<T> predicted, Tensor<T> target)
     {
-        double intersection = 0;
-        double predSum = 0;
-        double targetSum = 0;
-
-        for (int i = 0; i < predicted.Length; i++)
-        {
-            double p = _numOps.ToDouble(predicted[i]);
-            double t = _numOps.ToDouble(target[i]);
-
-            intersection += p * t;
-            predSum += p * p;
-            targetSum += t * t;
-        }
+        var engine = AiDotNetEngine.Current;
+        if (predicted.Length != target.Length)
+            throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
+        var flatShape = new[] { predicted.Length };
+        var predDoubles = ConversionsHelper.ToDoubles<T>((predicted.IsContiguous ? predicted : predicted.Contiguous()).AsSpan());
+        var targDoubles = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
+        using var noGradT = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var predFlat = new Tensor<double>(predDoubles, flatShape);
+        var targFlat = new Tensor<double>(targDoubles, flatShape);
+        double intersection = engine.TensorSum(engine.TensorMultiply(predFlat, targFlat));
+        double predSum = engine.TensorSum(engine.TensorMultiply(predFlat, predFlat));
+        double targetSum = engine.TensorSum(engine.TensorMultiply(targFlat, targFlat));
 
         double dice = (2 * intersection + _smooth) / (predSum + targetSum + _smooth);
 
@@ -136,21 +148,33 @@ public class MaskFocalLoss<T>
     /// </summary>
     public T Compute(Tensor<T> predicted, Tensor<T> target)
     {
-        double loss = 0;
+        var engine = AiDotNetEngine.Current;
+        if (predicted.Length != target.Length)
+            throw new ArgumentException("Predicted and target must have same shape");
+        if (predicted.Length == 0)
+            return _numOps.Zero;
+        var flatShape = new[] { predicted.Length };
+        var predDoubles = ConversionsHelper.ToDoubles<T>((predicted.IsContiguous ? predicted : predicted.Contiguous()).AsSpan());
+        var targDoubles = ConversionsHelper.ToDoubles<T>((target.IsContiguous ? target : target.Contiguous()).AsSpan());
+        using var noGradT = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var predFlat = new Tensor<double>(predDoubles, flatShape);
+        var targFlat = new Tensor<double>(targDoubles, flatShape);
+        var p = engine.TensorClip(predFlat, _eps, 1.0 - _eps);
+        var one = new Tensor<double>(flatShape);
+        one.Fill(1.0);
+        var oneMinusT = engine.TensorSubtract(one, targFlat);
+        var oneMinusP = engine.TensorSubtract(one, p);
+        var pt = engine.TensorAdd(engine.TensorMultiply(targFlat, p), engine.TensorMultiply(oneMinusT, oneMinusP));
+        var alphaT = engine.TensorAdd(
+            engine.TensorMultiplyScalar(targFlat, _alpha),
+            engine.TensorMultiplyScalar(oneMinusT, 1.0 - _alpha));
+        var oneMinusPt = engine.TensorSubtract(one, pt);
+        var focalWeight = engine.TensorPower(oneMinusPt, _gamma);
+        var negLoss = engine.TensorMultiply(engine.TensorMultiply(alphaT, focalWeight), engine.TensorLog(pt));
+        double total = engine.TensorSum(negLoss);
 
-        for (int i = 0; i < predicted.Length; i++)
-        {
-            double p = MathHelper.Clamp(_numOps.ToDouble(predicted[i]), _eps, 1 - _eps);
-            double t = _numOps.ToDouble(target[i]);
-
-            // Focal loss: -alpha * (1-pt)^gamma * log(pt)
-            double pt = t * p + (1 - t) * (1 - p);
-            double alphaT = t * _alpha + (1 - t) * (1 - _alpha);
-
-            loss -= alphaT * Math.Pow(1 - pt, _gamma) * Math.Log(pt);
-        }
-
-        return _numOps.FromDouble(loss / predicted.Length);
+        return _numOps.FromDouble(-total / predicted.Length);
     }
 }
 

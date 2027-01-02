@@ -399,15 +399,17 @@ internal sealed class SamNetwork<T>
             throw new ArgumentException($"SAM encodes images up to {c.ImageSize} pixels a side; resize the longest side to {c.ImageSize} first.");
         if (_pixelMeanCache is null || _pixelScaleCache is null || _pixelNormChannels != ch)
         {
-            var mean = new Tensor<T>(new[] { 1, ch, 1, 1 });
-            var scale = new Tensor<T>(new[] { 1, ch, 1, 1 });
+            var meanDouble = new Tensor<double>(new[] { 1, ch, 1, 1 });
+            var scaleDouble = new Tensor<double>(new[] { 1, ch, 1, 1 });
+            var meanSpan = meanDouble.AsWritableSpan();
+            var scaleSpan = scaleDouble.AsWritableSpan();
             for (int i = 0; i < ch; i++)
             {
-                mean[i] = NumOps.FromDouble(c.PixelMean[i % c.PixelMean.Length]);
-                scale[i] = NumOps.FromDouble(1.0 / c.PixelStd[i % c.PixelStd.Length]);
+                meanSpan[i] = c.PixelMean[i % c.PixelMean.Length];
+                scaleSpan[i] = 1.0 / c.PixelStd[i % c.PixelStd.Length];
             }
-            _pixelMeanCache = mean;
-            _pixelScaleCache = scale;
+            _pixelMeanCache = meanDouble.Cast<T>();
+            _pixelScaleCache = scaleDouble.Cast<T>();
             _pixelNormChannels = ch;
         }
         var shape = image.Shape.ToArray();

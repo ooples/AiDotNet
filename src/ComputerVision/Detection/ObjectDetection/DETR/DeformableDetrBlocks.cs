@@ -30,8 +30,8 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
         Bias = new Tensor<T>(new[] { outFeatures });
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         double bound = 1.0 / Math.Sqrt(inFeatures);
-        for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
-        for (int i = 0; i < Bias.Length; i++) Bias[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        CvTensorOps<T>.FillUniform(Weight, random, bound);
+        CvTensorOps<T>.FillUniform(Bias, random, bound);
     }
 
     public int InFeatures { get; }
@@ -57,7 +57,7 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
     {
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         double bound = Math.Sqrt(6.0 / (InFeatures + OutFeatures));
-        for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        CvTensorOps<T>.FillUniform(Weight, random, bound);
     }
 
     /// <summary>Loads a PyTorch <c>nn.Linear</c>, or with <paramref name="convolution"/> a 1x1 <c>nn.Conv2d</c>.</summary>
@@ -108,13 +108,13 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
     public void Write(BinaryWriter writer)
     {
         foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) writer.Write(_numOps.ToDouble(tensor[i]));
+            CvTensorOps<T>.WriteTensorDoubles(writer, tensor);
     }
 
     public void Read(BinaryReader reader)
     {
         foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) tensor[i] = _numOps.FromDouble(reader.ReadDouble());
+            CvTensorOps<T>.ReadTensorDoubles(reader, tensor);
     }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => Array.Empty<IParameterSource<T>?>();
@@ -185,13 +185,13 @@ internal sealed class DinoGroupNorm<T> : CvParameterModule<T>
     public void Write(BinaryWriter writer)
     {
         foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) writer.Write(_numOps.ToDouble(tensor[i]));
+            CvTensorOps<T>.WriteTensorDoubles(writer, tensor);
     }
 
     public void Read(BinaryReader reader)
     {
         foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) tensor[i] = _numOps.FromDouble(reader.ReadDouble());
+            CvTensorOps<T>.ReadTensorDoubles(reader, tensor);
     }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => Array.Empty<IParameterSource<T>?>();
@@ -512,7 +512,11 @@ internal static class DetrHeads<T>
 
     /// <summary><c>inverse_sigmoid</c> of detached host values, as a constant <c>[batch, count, 4]</c> tensor.</summary>
     public static Tensor<T> InverseSigmoidConstant(double[] sigmoid, int batch, int count)
-        => new Tensor<T>(sigmoid.Select(v => NumOps.FromDouble(DetrEmbeddings.InverseSigmoid(v))).ToArray(), new[] { batch, count, 4 });
+    {
+        var inv = new double[sigmoid.Length];
+        for (int i = 0; i < sigmoid.Length; i++) inv[i] = DetrEmbeddings.InverseSigmoid(sigmoid[i]);
+        return CvTensorOps<T>.FromDoubles(inv, new[] { batch, count, 4 });
+    }
 
     /// <summary>
     /// The reference NMS-free post-processing: every (query, class) pair is scored by its own sigmoid (a query
@@ -524,27 +528,44 @@ internal static class DetrHeads<T>
     {
         static double Sigmoid(double x) => 1.0 / (1.0 + Math.Exp(-x));
         int queries = classLogits.Shape[1], classes = classLogits.Shape[2];
+        var classDoubles = CvTensorOps<T>.ToDoubles(classLogits);
+        var boxDoubles = CvTensorOps<T>.ToDoubles(boxLogits);
         var candidates = new List<(double Score, int Query, int Class)>();
         for (int q = 0; q < queries; q++)
             for (int c = 0; c < classes; c++)
             {
-                double p = Sigmoid(NumOps.ToDouble(classLogits[0, q, c]));
+                double p = Sigmoid(classDoubles[(q * classes) + c]);
                 if (p >= confidenceThreshold) candidates.Add((p, q, c));
             }
 
-        var detections = new List<Detection<T>>();
-        foreach (var (score, q, c) in candidates.OrderByDescending(x => x.Score).ThenBy(x => x.Query).ThenBy(x => x.Class))
+        var ordered = candidates.OrderByDescending(x => x.Score).ThenBy(x => x.Query).ThenBy(x => x.Class).ToList();
+        var detections = new List<Detection<T>>(ordered.Count);
+        if (ordered.Count == 0) return detections;
+
+        var packed = new double[ordered.Count * 5];
+        for (int i = 0; i < ordered.Count; i++)
         {
-            double cx = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 0])) * imageWidth;
-            double cy = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 1])) * imageHeight;
-            double w = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 2])) * imageWidth;
-            double h = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 3])) * imageHeight;
-            var box = new BoundingBox<T>(
-                NumOps.FromDouble((float)Math.Max(0, cx - (w / 2))),
-                NumOps.FromDouble((float)Math.Max(0, cy - (h / 2))),
-                NumOps.FromDouble((float)Math.Min(imageWidth, cx + (w / 2))),
-                NumOps.FromDouble((float)Math.Min(imageHeight, cy + (h / 2))));
-            detections.Add(new Detection<T>(box, c, NumOps.FromDouble((float)score), c < classNames.Count ? classNames[c] : null));
+            var (score, q, _) = ordered[i];
+            int bo = q * 4;
+            double cx = Sigmoid(boxDoubles[bo]) * imageWidth;
+            double cy = Sigmoid(boxDoubles[bo + 1]) * imageHeight;
+            double w = Sigmoid(boxDoubles[bo + 2]) * imageWidth;
+            double h = Sigmoid(boxDoubles[bo + 3]) * imageHeight;
+            int po = i * 5;
+            packed[po] = (float)Math.Max(0, cx - (w / 2));
+            packed[po + 1] = (float)Math.Max(0, cy - (h / 2));
+            packed[po + 2] = (float)Math.Min(imageWidth, cx + (w / 2));
+            packed[po + 3] = (float)Math.Min(imageHeight, cy + (h / 2));
+            packed[po + 4] = (float)score;
+        }
+
+        var converted = CvTensorOps<T>.FromDoubles(packed, new[] { ordered.Count, 5 }).AsSpan();
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            int po = i * 5;
+            int c = ordered[i].Class;
+            var box = new BoundingBox<T>(converted[po], converted[po + 1], converted[po + 2], converted[po + 3]);
+            detections.Add(new Detection<T>(box, c, converted[po + 4], c < classNames.Count ? classNames[c] : null));
         }
         return detections;
     }
@@ -605,15 +626,8 @@ internal class LayerNorm<T> : CvParameterModule<T>
         writer.Write(_hiddenDim);
         writer.Write(_eps);
 
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            writer.Write(_numOps.ToDouble(_gamma[i]));
-        }
-
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            writer.Write(_numOps.ToDouble(_beta[i]));
-        }
+        CvTensorOps<T>.WriteTensorDoubles(writer, _gamma);
+        CvTensorOps<T>.WriteTensorDoubles(writer, _beta);
     }
 
     /// <summary>
@@ -638,15 +652,8 @@ internal class LayerNorm<T> : CvParameterModule<T>
                 $"LayerNorm configuration mismatch: expected eps={_eps}, got {eps}.");
         }
 
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            _gamma[i] = _numOps.FromDouble(reader.ReadDouble());
-        }
-
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            _beta[i] = _numOps.FromDouble(reader.ReadDouble());
-        }
+        CvTensorOps<T>.ReadTensorDoubles(reader, _gamma);
+        CvTensorOps<T>.ReadTensorDoubles(reader, _beta);
     }
 
     /// <inheritdoc />

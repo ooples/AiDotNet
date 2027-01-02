@@ -220,6 +220,18 @@ public class AnchorMatcher<T>
             return result;
         }
 
+        var gtRaw = new T[numGt * 4];
+        for (int j = 0; j < numGt; j++)
+        {
+            var gt = groundTruth[j];
+            int o = j * 4;
+            gtRaw[o] = gt.X1;
+            gtRaw[o + 1] = gt.Y1;
+            gtRaw[o + 2] = gt.X2;
+            gtRaw[o + 3] = gt.Y2;
+        }
+        var gtDoubles = CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { numGt, 4 }, new Vector<T>(gtRaw)));
+
         // For each anchor, check if its center is inside any GT box
         for (int i = 0; i < numAnchors; i++)
         {
@@ -231,11 +243,11 @@ public class AnchorMatcher<T>
 
             for (int j = 0; j < numGt; j++)
             {
-                var gt = groundTruth[j];
-                double x1 = _numOps.ToDouble(gt.X1);
-                double y1 = _numOps.ToDouble(gt.Y1);
-                double x2 = _numOps.ToDouble(gt.X2);
-                double y2 = _numOps.ToDouble(gt.Y2);
+                int o = j * 4;
+                double x1 = gtDoubles[o];
+                double y1 = gtDoubles[o + 1];
+                double x2 = gtDoubles[o + 2];
+                double y2 = gtDoubles[o + 3];
 
                 // Check if center is inside GT box
                 if (cx >= x1 && cx <= x2 && cy >= y1 && cy <= y2)

@@ -477,13 +477,16 @@ namespace AiDotNet.AutoML.NAS
                 return result;
             }
 
-            var gumbelLogits = new Vector<T>(logits.Length);
-            for (int i = 0; i < logits.Length; i++)
+            var engine = AiDotNetEngine.Current;
+            var gumbelNoise = new double[logits.Length];
+            for (int i = 0; i < gumbelNoise.Length; i++)
             {
                 double u = random.NextDouble() * GumbelRangeU + GumbelMinU;
-                T gumbel = ops.FromDouble(-Math.Log(-Math.Log(u)));
-                gumbelLogits[i] = ops.Divide(ops.Add(logits[i], gumbel), temperature);
+                gumbelNoise[i] = -Math.Log(-Math.Log(u));
             }
+
+            var gumbelTensor = engine.TensorCast<double, T>(new Tensor<double>(gumbelNoise, new[] { logits.Length }));
+            var gumbelLogits = engine.TensorDivideScalar(engine.TensorAdd(logits.AsTensor(), gumbelTensor), temperature).ToVector();
 
             var probabilities = Softmax(gumbelLogits, ops);
 
@@ -492,24 +495,10 @@ namespace AiDotNet.AutoML.NAS
                 return probabilities;
             }
 
-            int maxIdx = 0;
-            T maxVal = probabilities[0];
-            for (int i = 1; i < probabilities.Length; i++)
-            {
-                if (ops.GreaterThan(probabilities[i], maxVal))
-                {
-                    maxVal = probabilities[i];
-                    maxIdx = i;
-                }
-            }
-
-            var oneHot = new Vector<T>(probabilities.Length);
-            for (int i = 0; i < oneHot.Length; i++)
-            {
-                oneHot[i] = i == maxIdx ? ops.One : ops.Zero;
-            }
-
-            return oneHot;
+            int maxIdx = ArgMax(probabilities);
+            var oneHotData = new double[probabilities.Length];
+            oneHotData[maxIdx] = 1.0;
+            return engine.TensorCast<double, T>(new Tensor<double>(oneHotData, new[] { probabilities.Length })).ToVector();
         }
 
         internal static Matrix<T> GumbelSoftmaxRows<T>(Matrix<T> logits, T temperature, INumericOperations<T> ops, Random random, bool hard = false)

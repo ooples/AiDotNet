@@ -140,9 +140,24 @@ namespace AiDotNet.AutoML.NAS
 
             // Every controller parameter starts uniform in [-range, range] (0.1 in the paper).
             double initRange = options.ControllerInitRange;
+            var engine = AiDotNetEngine.Current;
             _controllerWeights = ControllerShapes()
-                .Select(shape => new Vector<T>(Enumerable.Range(0, shape[0] * shape[1])
-                    .Select(_ => _ops.FromDouble((_random.NextDouble() * 2.0 - 1.0) * initRange))))
+                .Select(shape =>
+                {
+                    int count = shape[0] * shape[1];
+                    if (count == 0)
+                    {
+                        return new Vector<T>(0);
+                    }
+
+                    var raw = new double[count];
+                    for (int idx = 0; idx < count; idx++)
+                    {
+                        raw[idx] = (_random.NextDouble() * 2.0 - 1.0) * initRange;
+                    }
+
+                    return engine.TensorCast<double, T>(new Tensor<double>(raw, new[] { count })).ToVector();
+                })
                 .ToList();
             _controllerGradients = _controllerWeights.Select(w => new Vector<T>(w.Length)).ToList();
             _controllerMomentum = _controllerWeights.Select(w => new Vector<T>(w.Length)).ToList();
@@ -363,16 +378,23 @@ namespace AiDotNet.AutoML.NAS
         /// </summary>
         private int SampleFromDistribution(List<T> probs)
         {
+            if (probs.Count == 0)
+            {
+                return -1;
+            }
+
+            var probSpan = AiDotNetEngine.Current.TensorCast<T, double>(
+                new Tensor<T>(probs.ToArray(), new[] { probs.Count })).AsSpan();
             double rand = _random.NextDouble(), cumulative = 0.0;
 
-            for (int i = 0; i < probs.Count; i++)
+            for (int i = 0; i < probSpan.Length; i++)
             {
-                cumulative += _ops.ToDouble(probs[i]);
+                cumulative += probSpan[i];
                 if (rand <= cumulative)
                     return i;
             }
 
-            return probs.Count - 1;
+            return probSpan.Length - 1;
         }
 
         /// <summary>
@@ -464,12 +486,13 @@ namespace AiDotNet.AutoML.NAS
             if (!_sharedWeights.ContainsKey(operationKey))
             {
                 // Initialize new shared weights
-                var weights = new Vector<T>(100);  // Fixed size for simplicity
-                for (int i = 0; i < weights.Length; i++)
+                var raw = new double[100];  // Fixed size for simplicity
+                for (int i = 0; i < raw.Length; i++)
                 {
-                    weights[i] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
+                    raw[i] = (_random.NextDouble() - 0.5) * 0.1;
                 }
-                _sharedWeights[operationKey] = weights;
+                _sharedWeights[operationKey] = AiDotNetEngine.Current.TensorCast<double, T>(
+                    new Tensor<double>(raw, new[] { raw.Length })).ToVector();
                 _sharedGradients[operationKey] = new Vector<T>(100);
             }
 
