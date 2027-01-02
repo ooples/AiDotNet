@@ -207,21 +207,8 @@ public class ClipImagePreprocessor<T>
     {
         int height = grayscale.Shape[0];
         int width = grayscale.Shape[1];
-        var result = new Tensor<T>(new[] { 3, height, width });
-
-        // Repeat grayscale values across all 3 channels
-        for (int c = 0; c < 3; c++)
-        {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    result[c, h, w] = grayscale[h, w];
-                }
-            }
-        }
-
-        return result;
+        var expanded = _engine.Reshape(grayscale, new[] { 1, height, width });
+        return _engine.Concat(new[] { expanded, expanded, expanded }, axis: 0);
     }
 
     /// <summary>
@@ -230,7 +217,6 @@ public class ClipImagePreprocessor<T>
     private Tensor<T> NormalizeFormat(Tensor<T> image)
     {
         int dim0 = image.Shape[0];
-        int dim1 = image.Shape[1];
         int dim2 = image.Shape[2];
 
         // Heuristic: if last dimension is 3 or 4, it's probably [H, W, C]
@@ -238,22 +224,8 @@ public class ClipImagePreprocessor<T>
         if (dim2 == 3 || dim2 == 4)
         {
             // [H, W, C] -> [C, H, W]
-            int height = dim0;
-            int width = dim1;
-            int channels = Math.Min(dim2, 3); // Take only RGB
-
-            var result = new Tensor<T>(new[] { channels, height, width });
-            for (int c = 0; c < channels; c++)
-            {
-                for (int h = 0; h < height; h++)
-                {
-                    for (int w = 0; w < width; w++)
-                    {
-                        result[c, h, w] = image[h, w, c];
-                    }
-                }
-            }
-            return result;
+            var chw = _engine.TensorPermute(image, new[] { 2, 0, 1 });
+            return dim2 > 3 ? TakeFirstChannels(chw, 3) : chw;
         }
         else
         {
@@ -272,9 +244,6 @@ public class ClipImagePreprocessor<T>
         }
     }
 
-    /// <summary>
-    /// Extracts the first image from a batch.
-    /// </summary>
     /// <summary>
     /// Extracts the first image from a batch and normalizes to channels-first [C, H, W].
     /// Supports [N, C, H, W] and [N, H, W, C] batch formats.
@@ -296,55 +265,9 @@ public class ClipImagePreprocessor<T>
             throw new ArgumentException("Batch dimension N must be at least 1.", nameof(batch));
         }
 
-        Tensor<T> firstImage3D;
-
-        // Heuristic: if last dimension is 3 or 4, treat as [N, H, W, C], otherwise [N, C, H, W]
-        if (dim3 == 3 || dim3 == 4)
-        {
-            // [N, H, W, C] -> [H, W, C] for first image
-            int height = dim1;
-            int width = dim2;
-            int channels = dim3;
-
-            var hwc = new Tensor<T>(new[] { height, width, channels });
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    for (int c = 0; c < channels; c++)
-                    {
-                        hwc[h, w, c] = batch[0, h, w, c];
-                    }
-                }
-            }
-
-            // Normalize to [C, H, W] via NormalizeFormat
-            firstImage3D = NormalizeFormat(hwc);
-        }
-        else
-        {
-            // [N, C, H, W] -> [C, H, W] for first image
-            int channels = dim1;
-            int height = dim2;
-            int width = dim3;
-
-            var chw = new Tensor<T>(new[] { channels, height, width });
-            for (int c = 0; c < channels; c++)
-            {
-                for (int h = 0; h < height; h++)
-                {
-                    for (int w = 0; w < width; w++)
-                    {
-                        chw[c, h, w] = batch[0, c, h, w];
-                    }
-                }
-            }
-
-            // Already in [C, H, W] format, but run through NormalizeFormat for RGB channel handling
-            firstImage3D = NormalizeFormat(chw);
-        }
-
-        return firstImage3D;
+        var firstSlice = _engine.TensorSlice(batch, new[] { 0, 0, 0, 0 }, new[] { 1, dim1, dim2, dim3 });
+        var first3D = _engine.Reshape(firstSlice, new[] { dim1, dim2, dim3 });
+        return NormalizeFormat(first3D);
     }
 
     /// <summary>
@@ -352,21 +275,7 @@ public class ClipImagePreprocessor<T>
     /// </summary>
     private Tensor<T> ExpandSingleChannel(Tensor<T> image)
     {
-        int height = image.Shape[1];
-        int width = image.Shape[2];
-        var result = new Tensor<T>(new[] { 3, height, width });
-
-        for (int c = 0; c < 3; c++)
-        {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    result[c, h, w] = image[0, h, w];
-                }
-            }
-        }
-        return result;
+        return _engine.Concat(new[] { image, image, image }, axis: 0);
     }
 
     /// <summary>
@@ -374,21 +283,10 @@ public class ClipImagePreprocessor<T>
     /// </summary>
     private Tensor<T> TakeFirstChannels(Tensor<T> image, int numChannels)
     {
-        int height = image.Shape[1];
-        int width = image.Shape[2];
-        var result = new Tensor<T>(new[] { numChannels, height, width });
-
-        for (int c = 0; c < numChannels; c++)
-        {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    result[c, h, w] = image[c, h, w];
-                }
-            }
-        }
-        return result;
+        return _engine.TensorSlice(
+            image,
+            new[] { 0, 0, 0 },
+            new[] { numChannels, image.Shape[1], image.Shape[2] });
     }
 
     /// <summary>
@@ -396,74 +294,82 @@ public class ClipImagePreprocessor<T>
     /// </summary>
     private Tensor<T> Resize(Tensor<T> image, int targetHeight, int targetWidth)
     {
-        int channels = image.Shape[0];
         int srcHeight = image.Shape[1];
         int srcWidth = image.Shape[2];
 
-        var result = new Tensor<T>(new[] { channels, targetHeight, targetWidth });
+        double scaleH = (double)srcHeight / targetHeight;
+        double scaleW = (double)srcWidth / targetWidth;
 
-        T scaleH = _numOps.Divide(_numOps.FromDouble(srcHeight), _numOps.FromDouble(targetHeight));
-        T scaleW = _numOps.Divide(_numOps.FromDouble(srcWidth), _numOps.FromDouble(targetWidth));
-
-        for (int c = 0; c < channels; c++)
+        var y0Indices = new int[targetHeight];
+        var y1Indices = new int[targetHeight];
+        var fracYDoubles = new double[targetHeight];
+        var oneMinusFracYDoubles = new double[targetHeight];
+        for (int h = 0; h < targetHeight; h++)
         {
-            for (int h = 0; h < targetHeight; h++)
-            {
-                for (int w = 0; w < targetWidth; w++)
-                {
-                    // Calculate source coordinates
-                    T srcH = _numOps.Multiply(_numOps.FromDouble(h + 0.5), scaleH);
-                    T srcW = _numOps.Multiply(_numOps.FromDouble(w + 0.5), scaleW);
-                    srcH = _numOps.Subtract(srcH, _numOps.FromDouble(0.5));
-                    srcW = _numOps.Subtract(srcW, _numOps.FromDouble(0.5));
-
-                    // Bilinear interpolation
-                    result[c, h, w] = BilinearInterpolate(image, c, srcH, srcW, srcHeight, srcWidth);
-                }
-            }
+            double y = (h + 0.5) * scaleH - 0.5;
+            int y0 = Math.Max(0, Math.Min((int)Math.Floor(y), srcHeight - 1));
+            int y1 = Math.Max(0, Math.Min(y0 + 1, srcHeight - 1));
+            double fy = y - y0;
+            y0Indices[h] = y0;
+            y1Indices[h] = y1;
+            fracYDoubles[h] = fy;
+            oneMinusFracYDoubles[h] = 1.0 - fy;
         }
 
-        return result;
-    }
+        var x0Indices = new int[targetWidth];
+        var x1Indices = new int[targetWidth];
+        var fracXDoubles = new double[targetWidth];
+        var oneMinusFracXDoubles = new double[targetWidth];
+        for (int w = 0; w < targetWidth; w++)
+        {
+            double x = (w + 0.5) * scaleW - 0.5;
+            int x0 = Math.Max(0, Math.Min((int)Math.Floor(x), srcWidth - 1));
+            int x1 = Math.Max(0, Math.Min(x0 + 1, srcWidth - 1));
+            double fx = x - x0;
+            x0Indices[w] = x0;
+            x1Indices[w] = x1;
+            fracXDoubles[w] = fx;
+            oneMinusFracXDoubles[w] = 1.0 - fx;
+        }
 
-    /// <summary>
-    /// Performs bilinear interpolation at a fractional position.
-    /// </summary>
-    private T BilinearInterpolate(Tensor<T> image, int channel, T y, T x, int maxH, int maxW)
-    {
-        // Use explicit floor semantics on the double representation of y/x
-        double yDouble = _numOps.ToDouble(y);
-        double xDouble = _numOps.ToDouble(x);
+        var y0Tensor = new Tensor<int>(y0Indices, new[] { targetHeight });
+        var y1Tensor = new Tensor<int>(y1Indices, new[] { targetHeight });
+        var x0Tensor = new Tensor<int>(x0Indices, new[] { targetWidth });
+        var x1Tensor = new Tensor<int>(x1Indices, new[] { targetWidth });
 
-        // Cast to int performs truncation (floor for positive values)
-        int y0 = Math.Max(0, Math.Min((int)Math.Floor(yDouble), maxH - 1));
-        int y1 = Math.Max(0, Math.Min(y0 + 1, maxH - 1));
-        int x0 = Math.Max(0, Math.Min((int)Math.Floor(xDouble), maxW - 1));
-        int x1 = Math.Max(0, Math.Min(x0 + 1, maxW - 1));
+        var rowY0 = _engine.TensorGather(image, y0Tensor, axis: 1);
+        var rowY1 = _engine.TensorGather(image, y1Tensor, axis: 1);
 
-        // y0/x0 are floor(y)/floor(x), so subtracting them yields the fractional parts
-        T fracY = _numOps.Subtract(y, _numOps.FromDouble(y0));
-        T fracX = _numOps.Subtract(x, _numOps.FromDouble(x0));
+        var v00 = _engine.TensorGather(rowY0, x0Tensor, axis: 2);
+        var v01 = _engine.TensorGather(rowY0, x1Tensor, axis: 2);
+        var v10 = _engine.TensorGather(rowY1, x0Tensor, axis: 2);
+        var v11 = _engine.TensorGather(rowY1, x1Tensor, axis: 2);
 
-        T v00 = image[channel, y0, x0];
-        T v01 = image[channel, y0, x1];
-        T v10 = image[channel, y1, x0];
-        T v11 = image[channel, y1, x1];
+        var fracXArr = new T[targetWidth];
+        var oneMinusFracXArr = new T[targetWidth];
+        ConversionsHelper.FromDoubles<T>(fracXDoubles, fracXArr);
+        ConversionsHelper.FromDoubles<T>(oneMinusFracXDoubles, oneMinusFracXArr);
 
-        // Interpolate along x for both y values
-        T oneMinusFracX = _numOps.Subtract(_numOps.One, fracX);
-        T top = _numOps.Add(
-            _numOps.Multiply(v00, oneMinusFracX),
-            _numOps.Multiply(v01, fracX));
-        T bottom = _numOps.Add(
-            _numOps.Multiply(v10, oneMinusFracX),
-            _numOps.Multiply(v11, fracX));
+        var fracYArr = new T[targetHeight];
+        var oneMinusFracYArr = new T[targetHeight];
+        ConversionsHelper.FromDoubles<T>(fracYDoubles, fracYArr);
+        ConversionsHelper.FromDoubles<T>(oneMinusFracYDoubles, oneMinusFracYArr);
 
-        // Interpolate along y
-        T oneMinusFracY = _numOps.Subtract(_numOps.One, fracY);
-        return _numOps.Add(
-            _numOps.Multiply(top, oneMinusFracY),
-            _numOps.Multiply(bottom, fracY));
+        var fxWeight = _engine.TensorBroadcastTo(new Tensor<T>(fracXArr, new[] { 1, 1, targetWidth }), v00._shape);
+        var oneMinusFxWeight = _engine.TensorBroadcastTo(new Tensor<T>(oneMinusFracXArr, new[] { 1, 1, targetWidth }), v00._shape);
+        var fyWeight = _engine.TensorBroadcastTo(new Tensor<T>(fracYArr, new[] { 1, targetHeight, 1 }), v00._shape);
+        var oneMinusFyWeight = _engine.TensorBroadcastTo(new Tensor<T>(oneMinusFracYArr, new[] { 1, targetHeight, 1 }), v00._shape);
+
+        var top = _engine.TensorAdd(
+            _engine.TensorMultiply(v00, oneMinusFxWeight),
+            _engine.TensorMultiply(v01, fxWeight));
+        var bottom = _engine.TensorAdd(
+            _engine.TensorMultiply(v10, oneMinusFxWeight),
+            _engine.TensorMultiply(v11, fxWeight));
+
+        return _engine.TensorAdd(
+            _engine.TensorMultiply(top, oneMinusFyWeight),
+            _engine.TensorMultiply(bottom, fyWeight));
     }
 
     /// <summary>
@@ -472,43 +378,18 @@ public class ClipImagePreprocessor<T>
     private Tensor<T> NormalizePixels(Tensor<T> image)
     {
         int channels = image.Shape[0];
-        int height = image.Shape[1];
-        int width = image.Shape[2];
-
-        var result = new Tensor<T>(new[] { channels, height, width });
 
         // Detect if values are 0-255 or 0-1
         T maxVal = FindMax(image);
         bool needsScaling = _numOps.ToDouble(maxVal) > 1.0;
 
-        T scale = needsScaling ? _numOps.FromDouble(255.0) : _numOps.One;
+        Tensor<T> scaled = needsScaling
+            ? _engine.TensorDivideScalar(image, _numOps.FromDouble(255.0))
+            : image;
 
-        for (int c = 0; c < channels; c++)
-        {
-            T mean = _mean[c];
-            T std = _std[c];
-
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    T pixel = image[c, h, w];
-
-                    // Scale to 0-1 if needed
-                    if (needsScaling)
-                    {
-                        pixel = _numOps.Divide(pixel, scale);
-                    }
-
-                    // Normalize: (pixel - mean) / std
-                    result[c, h, w] = _numOps.Divide(
-                        _numOps.Subtract(pixel, mean),
-                        std);
-                }
-            }
-        }
-
-        return result;
+        var meanTensor = _engine.TensorBroadcastTo(new Tensor<T>(_mean, new[] { channels, 1, 1 }), scaled._shape);
+        var stdTensor = _engine.TensorBroadcastTo(new Tensor<T>(_std, new[] { channels, 1, 1 }), scaled._shape);
+        return _engine.TensorDivide(_engine.TensorSubtract(scaled, meanTensor), stdTensor);
     }
 
     /// <summary>
@@ -516,14 +397,6 @@ public class ClipImagePreprocessor<T>
     /// </summary>
     private T FindMax(Tensor<T> tensor)
     {
-        T max = tensor.Data.Span[0];
-        for (int i = 1; i < tensor.Data.Length; i++)
-        {
-            if (_numOps.ToDouble(tensor.Data.Span[i]) > _numOps.ToDouble(max))
-            {
-                max = tensor.Data.Span[i];
-            }
-        }
-        return max;
+        return _engine.TensorMaxValue(tensor);
     }
 }
