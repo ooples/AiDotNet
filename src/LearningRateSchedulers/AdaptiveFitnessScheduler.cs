@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AiDotNet.LearningRateSchedulers;
 
 /// <summary>
@@ -184,7 +186,7 @@ public class AdaptiveFitnessScheduler : LearningRateSchedulerBase
         base.LoadState(state);
         if (state.TryGetValue("best_metric", out var bestMetric))
         {
-            _bestMetric = Convert.ToDouble(bestMetric);
+            _bestMetric = Convert.ToDouble(bestMetric, CultureInfo.InvariantCulture);
         }
     }
 

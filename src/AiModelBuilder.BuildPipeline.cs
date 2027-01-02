@@ -7352,13 +7352,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     finalOptimizer.SetModel(model);
                 }
             }
-            catch (Exception ex) when (processes is null)
+            catch (Exception ex)
             {
-                // Hyperparameter optimization is optional - log warning and continue
                 if (_trainingMonitor is not null && monitorSessionId is not null)
                 {
-                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Warning, $"HPO failed: {ex.Message}");
+                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Error, $"HPO failed: {ex.Message}");
                 }
+
+                throw;
             }
         }
 

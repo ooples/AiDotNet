@@ -26,7 +26,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         FailureSharingBackend<T>? processes,
         Func<Dictionary<string, object>, T> trial)
     {
-        if (processes is null) return search.Optimize(trial, space, _hyperparameterTrials);
+        if (processes is null)
+        {
+            Exception? lastSingleFailure = null;
+            try
+            {
+                return search.Optimize(
+                    values =>
+                    {
+                        try
+                        {
+                            return trial(values);
+                        }
+                        catch (Exception ex)
+                        {
+                            lastSingleFailure = ex;
+                            throw;
+                        }
+                    },
+                    space,
+                    _hyperparameterTrials);
+            }
+            catch (Exception ex) when (lastSingleFailure is not null && ex is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"The hyperparameter search failed: {ex.Message} The last failed trial: {lastSingleFailure.Message}",
+                    lastSingleFailure);
+            }
+        }
 
         var started = DateTime.UtcNow;
         var trials = new List<HyperparameterTrial<T>>();
