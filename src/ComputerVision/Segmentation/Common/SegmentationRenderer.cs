@@ -283,40 +283,39 @@ public static class SegmentationRenderer
         if (paletteSize == 0)
             throw new ArgumentException("Colour palette is empty.", nameof(colors));
 
-        var half = numOps.FromDouble(0.5);
         var anchors = new MaskAnchor[numMasks];
+        int plane = height * width;
+        double[] rgbData = ConversionsHelper.ToDoubles<T>(rgb.AsSpan());
+        double[] maskData = ConversionsHelper.ToDoubles<T>(maskStack.AsSpan());
+        double keep = 1.0 - alpha;
 
         for (int m = 0; m < numMasks; m++)
         {
             double cr = palette[m % paletteSize, 0] * scale / 255.0;
             double cg = palette[m % paletteSize, 1] * scale / 255.0;
             double cb = palette[m % paletteSize, 2] * scale / 255.0;
+            int maskBase = m * plane;
 
             for (int y = 0; y < height; y++)
             {
+                int rowBase = y * width;
                 for (int x = 0; x < width; x++)
                 {
-                    if (numOps.LessThanOrEquals(maskStack[m, y, x], half)) continue;
+                    int px = rowBase + x;
+                    if (maskData[maskBase + px] <= 0.5) continue;
                     if (!anchors[m].HasValue) anchors[m] = new MaskAnchor(y, x);
-                    Blend(rgb, numOps, y, x, cr, cg, cb, alpha);
+                    rgbData[px] = rgbData[px] * keep + cr * alpha;
+                    rgbData[plane + px] = rgbData[plane + px] * keep + cg * alpha;
+                    rgbData[2 * plane + px] = rgbData[2 * plane + px] * keep + cb * alpha;
                 }
             }
 
             if (drawContours && contourThickness > 0)
-                DrawContour(rgb, maskStack, numOps, m, height, width, contourThickness, cr, cg, cb);
+                DrawContour(rgbData, maskData, m, height, width, contourThickness, cr, cg, cb);
         }
 
+        ConversionsHelper.FromDoubles<T>(rgbData, rgb.AsWritableSpan());
         return new DrawResult<T>(rgb, scale, anchors);
-    }
-
-    private static void Blend<T>(
-        Tensor<T> rgb, INumericOperations<T> numOps, int y, int x,
-        double cr, double cg, double cb, double alpha)
-    {
-        double keep = 1.0 - alpha;
-        rgb[0, y, x] = numOps.FromDouble(numOps.ToDouble(rgb[0, y, x]) * keep + cr * alpha);
-        rgb[1, y, x] = numOps.FromDouble(numOps.ToDouble(rgb[1, y, x]) * keep + cg * alpha);
-        rgb[2, y, x] = numOps.FromDouble(numOps.ToDouble(rgb[2, y, x]) * keep + cb * alpha);
     }
 
     /// <summary>
@@ -324,15 +323,16 @@ public static class SegmentationRenderer
     /// mask and at least one 4-neighbour is outside it (or off the edge of the image), then dilated
     /// to the requested thickness.
     /// </summary>
-    private static void DrawContour<T>(
-        Tensor<T> rgb, Tensor<T> maskStack, INumericOperations<T> numOps,
+    private static void DrawContour(
+        double[] rgbData, double[] maskData,
         int maskIndex, int height, int width, int thickness,
         double cr, double cg, double cb)
     {
-        var half = numOps.FromDouble(0.5);
+        int plane = height * width;
+        int maskBase = maskIndex * plane;
         bool Inside(int y, int x) =>
             y >= 0 && y < height && x >= 0 && x < width
-            && numOps.GreaterThan(maskStack[maskIndex, y, x], half);
+            && maskData[maskBase + y * width + x] > 0.5;
 
         var boundary = new List<(int Y, int X)>();
         for (int y = 0; y < height; y++)
@@ -354,9 +354,10 @@ public static class SegmentationRenderer
                 {
                     int y = by + dy, x = bx + dx;
                     if (y < 0 || y >= height || x < 0 || x >= width) continue;
-                    rgb[0, y, x] = numOps.FromDouble(cr);
-                    rgb[1, y, x] = numOps.FromDouble(cg);
-                    rgb[2, y, x] = numOps.FromDouble(cb);
+                    int px = y * width + x;
+                    rgbData[px] = cr;
+                    rgbData[plane + px] = cg;
+                    rgbData[2 * plane + px] = cb;
                 }
             }
         }
@@ -380,10 +381,24 @@ public static class SegmentationRenderer
 
         int height = rgb.Shape[1];
         int width = rgb.Shape[2];
+        int plane = height * width;
         int count = boxes.Shape[0];
+        int cols = boxes.Shape[1];
         int paletteSize = palette.GetLength(0);
+        double[] boxData = ConversionsHelper.ToDoubles<T>(boxes.AsSpan());
+        var rgbSpan = rgb.AsWritableSpan();
 
-        for (int drawn = 0; drawn < keptInstances.Count; drawn++)
+        int drawnCount = keptInstances.Count;
+        var colorDoubles = new double[drawnCount * 3];
+        for (int drawn = 0; drawn < drawnCount; drawn++)
+        {
+            colorDoubles[drawn * 3] = palette[drawn % paletteSize, 0] * scale / 255.0;
+            colorDoubles[drawn * 3 + 1] = palette[drawn % paletteSize, 1] * scale / 255.0;
+            colorDoubles[drawn * 3 + 2] = palette[drawn % paletteSize, 2] * scale / 255.0;
+        }
+        var colorT = ConversionsHelper.FromDoubles<T>(colorDoubles);
+
+        for (int drawn = 0; drawn < drawnCount; drawn++)
         {
             int original = keptInstances[drawn];
             if (original < 0 || original >= count)
@@ -393,25 +408,52 @@ public static class SegmentationRenderer
                     nameof(boxes));
             }
 
-            int x1 = (int)Math.Round(numOps.ToDouble(boxes[original, 0]));
-            int y1 = (int)Math.Round(numOps.ToDouble(boxes[original, 1]));
-            int x2 = (int)Math.Round(numOps.ToDouble(boxes[original, 2]));
-            int y2 = (int)Math.Round(numOps.ToDouble(boxes[original, 3]));
+            int rowBase = original * cols;
+            int x1 = (int)Math.Round(boxData[rowBase]);
+            int y1 = (int)Math.Round(boxData[rowBase + 1]);
+            int x2 = (int)Math.Round(boxData[rowBase + 2]);
+            int y2 = (int)Math.Round(boxData[rowBase + 3]);
 
-            double cr = palette[drawn % paletteSize, 0] * scale / 255.0;
-            double cg = palette[drawn % paletteSize, 1] * scale / 255.0;
-            double cb = palette[drawn % paletteSize, 2] * scale / 255.0;
+            T cr = colorT[drawn * 3];
+            T cg = colorT[drawn * 3 + 1];
+            T cb = colorT[drawn * 3 + 2];
 
-            void Plot(int y, int x)
+            for (int x = Math.Min(x1, x2); x <= Math.Max(x1, x2); x++)
             {
-                if (y < 0 || y >= height || x < 0 || x >= width) return;
-                rgb[0, y, x] = numOps.FromDouble(cr);
-                rgb[1, y, x] = numOps.FromDouble(cg);
-                rgb[2, y, x] = numOps.FromDouble(cb);
+                if (x < 0 || x >= width) continue;
+                if (y1 >= 0 && y1 < height)
+                {
+                    int px = y1 * width + x;
+                    rgbSpan[px] = cr;
+                    rgbSpan[plane + px] = cg;
+                    rgbSpan[2 * plane + px] = cb;
+                }
+                if (y2 >= 0 && y2 < height)
+                {
+                    int px = y2 * width + x;
+                    rgbSpan[px] = cr;
+                    rgbSpan[plane + px] = cg;
+                    rgbSpan[2 * plane + px] = cb;
+                }
             }
-
-            for (int x = Math.Min(x1, x2); x <= Math.Max(x1, x2); x++) { Plot(y1, x); Plot(y2, x); }
-            for (int y = Math.Min(y1, y2); y <= Math.Max(y1, y2); y++) { Plot(y, x1); Plot(y, x2); }
+            for (int y = Math.Min(y1, y2); y <= Math.Max(y1, y2); y++)
+            {
+                if (y < 0 || y >= height) continue;
+                if (x1 >= 0 && x1 < width)
+                {
+                    int px = y * width + x1;
+                    rgbSpan[px] = cr;
+                    rgbSpan[plane + px] = cg;
+                    rgbSpan[2 * plane + px] = cb;
+                }
+                if (x2 >= 0 && x2 < width)
+                {
+                    int px = y * width + x2;
+                    rgbSpan[px] = cr;
+                    rgbSpan[plane + px] = cg;
+                    rgbSpan[2 * plane + px] = cb;
+                }
+            }
         }
     }
 
@@ -444,9 +486,9 @@ public static class SegmentationRenderer
     /// </summary>
     private static double DetectImageScale<T>(Tensor<T> image, INumericOperations<T> numOps)
     {
-        var one = numOps.One;
-        for (int index = 0; index < image.Length; index++)
-            if (numOps.GreaterThan(image[index], one)) return 255.0;
+        double[] data = ConversionsHelper.ToDoubles<T>(image.AsSpan());
+        for (int index = 0; index < data.Length; index++)
+            if (data[index] > 1.0) return 255.0;
         return 1.0;
     }
 
@@ -483,12 +525,13 @@ public static class SegmentationRenderer
         SegmentationOutput<T> output, SegmentationVisualizationConfig config, INumericOperations<T> numOps)
     {
         var scores = output.InstanceScores;
+        double[]? scoreData = scores is null ? null : ConversionsHelper.ToDoubles<T>(scores.AsSpan());
         int count = (output.InstanceMasks ?? throw new InvalidOperationException("output.InstanceMasks is null where it is required.")).Shape[0];
         var keep = new List<int>(count);
         for (int i = 0; i < count; i++)
         {
-            if (scores is null || i >= scores.Length
-                || numOps.ToDouble(scores[i]) >= config.MinDisplayConfidence)
+            if (scoreData is null || i >= scoreData.Length
+                || scoreData[i] >= config.MinDisplayConfidence)
             {
                 keep.Add(i);
             }
@@ -630,15 +673,20 @@ public static class SegmentationRenderer
         // class N is rendered with palette entry N rather than being shifted to N-1.
         int channels = Math.Max(1, numClasses);
         var masks = new Tensor<T>([channels, height, width]);
+        var maskSpan = masks.AsWritableSpan();
+        double[] mapData = ConversionsHelper.ToDoubles<T>(unbatched.AsSpan());
+        int plane = height * width;
         var one = numOps.One;
 
         for (int y = 0; y < height; y++)
         {
+            int rowBase = y * width;
             for (int x = 0; x < width; x++)
             {
-                int cls = (int)Math.Round(numOps.ToDouble(unbatched[y, x]));
+                int px = rowBase + x;
+                int cls = (int)Math.Round(mapData[px]);
                 if (cls <= 0 || cls >= numClasses) continue;
-                masks[cls, y, x] = one;
+                maskSpan[cls * plane + px] = one;
             }
         }
         return masks;

@@ -267,6 +267,9 @@ public partial class DBNet<T> : TextDetectorBase<T>
 
         int mapH = binaryMap.Shape[2];
         int mapW = binaryMap.Shape[3];
+        int mapSize = mapH * mapW;
+        double[] binaryData = ConversionsHelper.ToDoubles<T>(binaryMap.AsSpan().Slice(0, mapSize));
+        double[] probData = ConversionsHelper.ToDoubles<T>(probMap.AsSpan().Slice(0, mapSize));
 
         double scaleX = (double)imageWidth / mapW;
         double scaleY = (double)imageHeight / mapH;
@@ -277,9 +280,10 @@ public partial class DBNet<T> : TextDetectorBase<T>
 
         for (int h = 0; h < mapH; h++)
         {
+            int rowBase = h * mapW;
             for (int w = 0; w < mapW; w++)
             {
-                textMask[h, w] = NumOps.ToDouble(binaryMap[0, 0, h, w]) > binThreshold;
+                textMask[h, w] = binaryData[rowBase + w] > binThreshold;
             }
         }
 
@@ -287,7 +291,7 @@ public partial class DBNet<T> : TextDetectorBase<T>
         var components = FindConnectedComponents(textMask, mapH, mapW);
 
         // Convert components to text regions
-        var regions = new List<TextRegion<T>>();
+        var pending = new List<(List<(double X, double Y)> Polygon, double AvgProb)>();
 
         foreach (var component in components)
         {
@@ -304,7 +308,7 @@ public partial class DBNet<T> : TextDetectorBase<T>
             double avgProb = 0;
             foreach (var (h, w) in component)
             {
-                avgProb += NumOps.ToDouble(probMap[0, 0, h, w]);
+                avgProb += probData[h * mapW + w];
             }
             avgProb /= component.Count;
 
@@ -321,25 +325,52 @@ public partial class DBNet<T> : TextDetectorBase<T>
 
             if (polygon.Count >= 4)
             {
-                var region = TextRegion<T>.FromPolygon(
-                    polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                    NumOps.FromDouble(avgProb));
+                pending.Add((polygon, avgProb));
+            }
+        }
 
+        var regions = new List<TextRegion<T>>(pending.Count);
+        if (pending.Count > 0)
+        {
+            int totalValues = 0;
+            for (int i = 0; i < pending.Count; i++)
+                totalValues += pending[i].Polygon.Count * 2 + 1;
+            var values = new double[totalValues];
+            int offset = 0;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var poly = pending[i].Polygon;
+                for (int j = 0; j < poly.Count; j++)
+                {
+                    values[offset++] = poly[j].X;
+                    values[offset++] = poly[j].Y;
+                }
+                values[offset++] = pending[i].AvgProb;
+            }
+            var converted = ConversionsHelper.FromDoubles<T>(values);
+            offset = 0;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                int pCount = pending[i].Polygon.Count;
+                var polyT = new List<(T X, T Y)>(pCount);
+                for (int j = 0; j < pCount; j++)
+                {
+                    polyT.Add((converted[offset], converted[offset + 1]));
+                    offset += 2;
+                }
+                var region = TextRegion<T>.FromPolygon(polyT, converted[offset++]);
                 region.RegionType = TextRegionType.Word;
                 regions.Add(region);
             }
         }
 
-        // Apply polygon NMS
+        // Apply polygon NMS (returns regions sorted by confidence descending)
         regions = ApplyPolygonNMS(regions, 0.3);
 
         // Limit to max detections
         if (regions.Count > Options.MaxDetections)
         {
-            regions = regions
-                .OrderByDescending(r => NumOps.ToDouble(r.Confidence))
-                .Take(Options.MaxDetections)
-                .ToList();
+            regions = regions.Take(Options.MaxDetections).ToList();
         }
 
         return regions;
@@ -557,7 +588,19 @@ public partial class DBNet<T> : TextDetectorBase<T>
         if (regions.Count == 0)
             return regions;
 
-        var sorted = regions.OrderByDescending(r => NumOps.ToDouble(r.Confidence)).ToList();
+        int n = regions.Count;
+        var confT = new T[n];
+        for (int i = 0; i < n; i++) confT[i] = regions[i].Confidence;
+        var negConfs = ConversionsHelper.ToDoubles<T>(confT);
+        var order = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            negConfs[i] = -negConfs[i];
+            order[i] = i;
+        }
+        Array.Sort(negConfs, order, 0, n);
+        var sorted = new List<TextRegion<T>>(n);
+        for (int i = 0; i < n; i++) sorted.Add(regions[order[i]]);
         var selected = new List<TextRegion<T>>();
         var used = new bool[sorted.Count];
 

@@ -212,41 +212,37 @@ public partial class EAST<T> : TextDetectorBase<T>
 
         int scoreH = score.Shape[2];
         int scoreW = score.Shape[3];
+        int mapSize = scoreH * scoreW;
+        int geomChannels = geometry.Shape[1];
+        double[] scoreData = ConversionsHelper.ToDoubles<T>(score.AsSpan().Slice(0, mapSize));
+        double[] geomData = ConversionsHelper.ToDoubles<T>(geometry.AsSpan().Slice(0, geomChannels * mapSize));
 
         double scaleX = (double)imageWidth / scoreW;
         double scaleY = (double)imageHeight / scoreH;
 
-        var regions = new List<TextRegion<T>>();
+        var candidates = new List<(List<(double X, double Y)> Polygon, double Score, double Angle)>();
 
         // Find text pixels and decode boxes
         for (int h = 0; h < scoreH; h++)
         {
+            int rowBase = h * scoreW;
             for (int w = 0; w < scoreW; w++)
             {
-                double scoreVal = NumOps.ToDouble(score[0, 0, h, w]);
+                int cell = rowBase + w;
+                double scoreVal = scoreData[cell];
 
                 if (scoreVal < confidenceThreshold)
                     continue;
 
                 // Decode geometry
-                var polygon = DecodeGeometry(geometry, h, w, scaleX, scaleY);
+                var polygon = DecodeGeometry(geomData, mapSize, cell, h, w, scaleX, scaleY);
 
                 if (polygon.Count >= 4)
                 {
-                    var region = TextRegion<T>.FromPolygon(
-                        polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                        NumOps.FromDouble(scoreVal));
-
-                    region.RegionType = TextRegionType.Word;
-
-                    if (_useRotatedBoxes)
-                    {
-                        // Extract rotation angle
-                        double angle = NumOps.ToDouble(geometry[0, 4, h, w]);
-                        region.RotationAngle = angle * 180.0 / Math.PI;
-                    }
-
-                    regions.Add(region);
+                    double rotAngle = _useRotatedBoxes
+                        ? geomData[4 * mapSize + cell] * 180.0 / Math.PI
+                        : 0.0;
+                    candidates.Add((polygon, scoreVal, rotAngle));
                 }
             }
         }
@@ -255,24 +251,67 @@ public partial class EAST<T> : TextDetectorBase<T>
         // per-pixel geometries arrive in row-major order, neighbours in a row that overlap are merged by
         // score-weighted averaging of their vertices, and only then does standard NMS run. Plain NMS over
         // thousands of per-pixel boxes, as before, keeps one pixel's box instead of the row's consensus.
-        regions = ApplyTextNMS(LocalityAwareMerge(regions, 0.2), 0.2);
+        var merged = ApplyTextNMS(LocalityAwareMerge(candidates, 0.2), 0.2);
 
         // The merged score is a SUM (it orders the NMS above); report the box's mean score-map value, as the
         // reference does after LANMS, so confidences stay in [0, 1]. The reference filters that mean with its own,
         // lower threshold (box_thresh 0.1 against score_map_thresh 0.8 for pixels): the mean covers the whole box while
         // only its shrunk core is text in the score map, so a well-trained detector's box means sit near the core's
         // share of the box. Filtering them with the pixel threshold removed every box once training succeeded.
-        foreach (var region in regions)
-            region.Confidence = NumOps.FromDouble(MeanScoreInside(region, score, scaleX, scaleY));
-        regions = regions.Where(r => NumOps.ToDouble(r.Confidence) > BoxScoreThreshold).ToList();
+        var filtered = new List<(List<(double X, double Y)> Polygon, double Score, double Angle)>();
+        for (int i = 0; i < merged.Count; i++)
+        {
+            double meanScore = MeanScoreInside(merged[i].Polygon, scoreData, scoreH, scoreW, scaleX, scaleY);
+            if (meanScore > BoxScoreThreshold)
+            {
+                filtered.Add((merged[i].Polygon, meanScore, merged[i].Angle));
+            }
+        }
 
         // Limit to max detections
-        if (regions.Count > Options.MaxDetections)
+        if (filtered.Count > Options.MaxDetections)
         {
-            regions = regions
-                .OrderByDescending(r => NumOps.ToDouble(r.Confidence))
+            filtered = filtered
+                .OrderByDescending(r => r.Score)
                 .Take(Options.MaxDetections)
                 .ToList();
+        }
+
+        var regions = new List<TextRegion<T>>(filtered.Count);
+        if (filtered.Count > 0)
+        {
+            int totalValues = 0;
+            for (int i = 0; i < filtered.Count; i++)
+                totalValues += filtered[i].Polygon.Count * 2 + 1;
+            var values = new double[totalValues];
+            int offset = 0;
+            for (int i = 0; i < filtered.Count; i++)
+            {
+                var poly = filtered[i].Polygon;
+                for (int j = 0; j < poly.Count; j++)
+                {
+                    values[offset++] = poly[j].X;
+                    values[offset++] = poly[j].Y;
+                }
+                values[offset++] = filtered[i].Score;
+            }
+            var converted = ConversionsHelper.FromDoubles<T>(values);
+            offset = 0;
+            for (int i = 0; i < filtered.Count; i++)
+            {
+                int pCount = filtered[i].Polygon.Count;
+                var polyT = new List<(T X, T Y)>(pCount);
+                for (int j = 0; j < pCount; j++)
+                {
+                    polyT.Add((converted[offset], converted[offset + 1]));
+                    offset += 2;
+                }
+                var region = TextRegion<T>.FromPolygon(polyT, converted[offset++]);
+                region.RegionType = TextRegionType.Word;
+                if (_useRotatedBoxes)
+                    region.RotationAngle = filtered[i].Angle;
+                regions.Add(region);
+            }
         }
 
         return regions;
@@ -330,8 +369,7 @@ public partial class EAST<T> : TextDetectorBase<T>
         var g = MapTensor(geometries);
 
         // Class-balanced cross-entropy: beta = 1 - |Y*| / |Y|.
-        double positives = 0;
-        for (int i = 0; i < y.Length; i++) positives += NumOps.ToDouble(y[i]);
+        double positives = NumOps.ToDouble(Engine.ReduceSum(y, null)[0]);
         double beta = 1.0 - (positives / y.Length);
         var p = Engine.TensorClamp(score, NumOps.FromDouble(1e-6), NumOps.FromDouble(1 - 1e-6));
         var ones = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(y, NumOps.Zero), NumOps.One);
@@ -487,7 +525,9 @@ public partial class EAST<T> : TextDetectorBase<T>
         }
     }
     private List<(double X, double Y)> DecodeGeometry(
-        Tensor<T> geometry,
+        double[] geomData,
+        int mapSize,
+        int cell,
         int h,
         int w,
         double scaleX,
@@ -499,11 +539,11 @@ public partial class EAST<T> : TextDetectorBase<T>
         if (_useRotatedBoxes)
         {
             // RBOX format: 4 distances from pixel to box edges + angle
-            double d0 = NumOps.ToDouble(geometry[0, 0, h, w]) * scaleY; // top
-            double d1 = NumOps.ToDouble(geometry[0, 1, h, w]) * scaleX; // right
-            double d2 = NumOps.ToDouble(geometry[0, 2, h, w]) * scaleY; // bottom
-            double d3 = NumOps.ToDouble(geometry[0, 3, h, w]) * scaleX; // left
-            double angle = NumOps.ToDouble(geometry[0, 4, h, w]);
+            double d0 = geomData[0 * mapSize + cell] * scaleY; // top
+            double d1 = geomData[1 * mapSize + cell] * scaleX; // right
+            double d2 = geomData[2 * mapSize + cell] * scaleY; // bottom
+            double d3 = geomData[3 * mapSize + cell] * scaleX; // left
+            double angle = geomData[4 * mapSize + cell];
 
             // Compute rotated rectangle corners
             double boxHeight = d0 + d2;
@@ -534,11 +574,11 @@ public partial class EAST<T> : TextDetectorBase<T>
         else
         {
             // QUAD format: 8 offsets to 4 corners
-            var points = new List<(double X, double Y)>();
+            var points = new List<(double X, double Y)>(4);
             for (int i = 0; i < 4; i++)
             {
-                double offsetX = NumOps.ToDouble(geometry[0, i * 2, h, w]) * scaleX;
-                double offsetY = NumOps.ToDouble(geometry[0, i * 2 + 1, h, w]) * scaleY;
+                double offsetX = geomData[(i * 2) * mapSize + cell] * scaleX;
+                double offsetY = geomData[(i * 2 + 1) * mapSize + cell] * scaleY;
                 points.Add((centerX + offsetX, centerY + offsetY));
             }
             return points;
@@ -628,9 +668,11 @@ public partial class EAST<T> : TextDetectorBase<T>
 
     // Merges consecutive (row-major) regions whose boxes overlap by more than the threshold: vertices are
     // averaged by score, and the merged score is the sum of the parts.
-    private List<TextRegion<T>> LocalityAwareMerge(List<TextRegion<T>> regions, double iouThreshold)
+    private List<(List<(double X, double Y)> Polygon, double Score, double Angle)> LocalityAwareMerge(
+        List<(List<(double X, double Y)> Polygon, double Score, double Angle)> regions,
+        double iouThreshold)
     {
-        var merged = new List<TextRegion<T>>();
+        var merged = new List<(List<(double X, double Y)> Polygon, double Score, double Angle)>();
         List<(double X, double Y)>? polygon = null;
         double polygonScore = 0, angleSum = 0;
         // Unweighted fallbacks for a merge whose scores sum to zero (only reachable with a 0.0 confidence
@@ -641,20 +683,17 @@ public partial class EAST<T> : TextDetectorBase<T>
         void Flush()
         {
             if (polygon is null) return;
-            var region = TextRegion<T>.FromPolygon(
-                polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                NumOps.FromDouble(polygonScore));
-            region.RegionType = TextRegionType.Word;
-            if (_useRotatedBoxes)
-                region.RotationAngle = polygonScore > 0 ? angleSum / polygonScore : angleUnweightedSum / parts;
-            merged.Add(region);
+            double mergedAngle = _useRotatedBoxes
+                ? (polygonScore > 0 ? angleSum / polygonScore : angleUnweightedSum / parts)
+                : 0.0;
+            merged.Add((polygon, polygonScore, mergedAngle));
         }
 
         foreach (var next in regions)
         {
-            double s = NumOps.ToDouble(next.Confidence);
-            var points = next.Polygon?.Select(v => (X: NumOps.ToDouble(v.X), Y: NumOps.ToDouble(v.Y))).ToList();
-            if (points is null || points.Count == 0) continue;
+            double s = next.Score;
+            var points = next.Polygon;
+            if (points.Count == 0) continue;
 
             // Overlap of the quadrilaterals themselves, as LANMS does: their axis-aligned boxes overlap for rotated
             // neighbouring words whose quadrilaterals are disjoint, which merged them.
@@ -676,36 +715,23 @@ public partial class EAST<T> : TextDetectorBase<T>
                                       (polygon[k].Y * parts + points[k].Y) / (parts + 1));
                 }
                 polygonScore = total;
-                angleSum += s * next.RotationAngle;
-                angleUnweightedSum += next.RotationAngle;
+                angleSum += s * next.Angle;
+                angleUnweightedSum += next.Angle;
                 parts++;
                 continue;
             }
 
             Flush();
-            polygon = points;
+            polygon = new List<(double X, double Y)>(points);
             polygonScore = s;
-            angleSum = s * next.RotationAngle;
-            angleUnweightedSum = next.RotationAngle;
+            angleSum = s * next.Angle;
+            angleUnweightedSum = next.Angle;
             parts = 1;
         }
 
         Flush();
         return merged;
     }
-
-    // The decoded quadrilateral in doubles, or null when a region carries no polygon.
-    private List<(double X, double Y)>? PolygonOf(TextRegion<T> region)
-    {
-        var polygon = region.Polygon?.Select(v => (X: NumOps.ToDouble(v.X), Y: NumOps.ToDouble(v.Y))).ToList();
-        return polygon is { Count: >= 3 } ? polygon : null;
-    }
-
-    // Polygon IoU when both regions carry their quadrilateral (always, for EAST's own output); box IoU otherwise.
-    private double RegionIoU(TextRegion<T> a, TextRegion<T> b)
-        => PolygonOf(a) is { } pa && PolygonOf(b) is { } pb
-            ? Metrics.TextDetectionMetrics<double>.PolygonIoU(pa, pb)
-            : ComputeBoxIoU(a.Box, b.Box);
 
     // Even-odd ray casting: whether a point lies inside a simple polygon.
     private static bool Contains(List<(double X, double Y)> polygon, double x, double y)
@@ -723,38 +749,57 @@ public partial class EAST<T> : TextDetectorBase<T>
 
     // Mean score-map value over the cells whose centres fall inside the region's quadrilateral (its box when it has
     // none): averaging the whole axis-aligned box of a rotated word diluted the score with background corners.
-    private double MeanScoreInside(TextRegion<T> region, Tensor<T> score, double scaleX, double scaleY)
+    private static double MeanScoreInside(
+        List<(double X, double Y)> quadrilateral,
+        double[] scoreData,
+        int scoreH,
+        int scoreW,
+        double scaleX,
+        double scaleY)
     {
-        var quadrilateral = PolygonOf(region);
-        var (left, top, right, bottom) = region.Box.ToXYXY();
+        double left = double.MaxValue, top = double.MaxValue;
+        double right = double.MinValue, bottom = double.MinValue;
+        for (int i = 0; i < quadrilateral.Count; i++)
+        {
+            var (px, py) = quadrilateral[i];
+            if (px < left) left = px;
+            if (py < top) top = py;
+            if (px > right) right = px;
+            if (py > bottom) bottom = py;
+        }
         double sum = 0;
         int count = 0;
         // Only cells whose centre (i + 0.5) * scale can lie in [low, high] are visited, instead of the whole map
         // for every region (up to 1000 regions x 6,400 cells at the default size). The inclusive centre test
         // below stays the source of truth; the bounds are widened by one cell so rounding cannot drop a cell.
         int hMin = Math.Max(0, (int)Math.Floor(top / scaleY - 0.5) - 1);
-        int hMax = Math.Min(score.Shape[2] - 1, (int)Math.Ceiling(bottom / scaleY - 0.5) + 1);
+        int hMax = Math.Min(scoreH - 1, (int)Math.Ceiling(bottom / scaleY - 0.5) + 1);
         int wMin = Math.Max(0, (int)Math.Floor(left / scaleX - 0.5) - 1);
-        int wMax = Math.Min(score.Shape[3] - 1, (int)Math.Ceiling(right / scaleX - 0.5) + 1);
+        int wMax = Math.Min(scoreW - 1, (int)Math.Ceiling(right / scaleX - 0.5) + 1);
         for (int h = hMin; h <= hMax; h++)
+        {
+            int rowBase = h * scoreW;
             for (int w = wMin; w <= wMax; w++)
             {
                 double cx = (w + 0.5) * scaleX, cy = (h + 0.5) * scaleY;
                 if (cx < left || cx > right || cy < top || cy > bottom) continue;
-                if (quadrilateral is not null && !Contains(quadrilateral, cx, cy)) continue;
-                sum += NumOps.ToDouble(score[0, 0, h, w]);
+                if (!Contains(quadrilateral, cx, cy)) continue;
+                sum += scoreData[rowBase + w];
                 count++;
             }
+        }
         return count > 0 ? sum / count : 0.0;
     }
 
-    private List<TextRegion<T>> ApplyTextNMS(List<TextRegion<T>> regions, double iouThreshold)
+    private static List<(List<(double X, double Y)> Polygon, double Score, double Angle)> ApplyTextNMS(
+        List<(List<(double X, double Y)> Polygon, double Score, double Angle)> regions,
+        double iouThreshold)
     {
         if (regions.Count == 0)
             return regions;
 
-        var sorted = regions.OrderByDescending(r => NumOps.ToDouble(r.Confidence)).ToList();
-        var selected = new List<TextRegion<T>>();
+        var sorted = regions.OrderByDescending(r => r.Score).ToList();
+        var selected = new List<(List<(double X, double Y)> Polygon, double Score, double Angle)>();
         var used = new bool[sorted.Count];
 
         for (int i = 0; i < sorted.Count; i++)
@@ -768,7 +813,7 @@ public partial class EAST<T> : TextDetectorBase<T>
             {
                 if (used[j]) continue;
 
-                double iou = RegionIoU(sorted[i], sorted[j]);
+                double iou = Metrics.TextDetectionMetrics<double>.PolygonIoU(sorted[i].Polygon, sorted[j].Polygon);
                 if (iou > iouThreshold)
                 {
                     used[j] = true;

@@ -456,33 +456,43 @@ public partial class CRNN<T> : OCRBase<T>
         int destCols = dest.Shape[1];
         int rows = Math.Min(numRows, destRows);
         int cols = Math.Min(numCols, destCols);
+        var srcSpan = source.AsSpan();
+        var dstSpan = dest.AsWritableSpan();
+        int srcCols = source.Shape[1];
+        var rowBuf = new double[cols];
 
         for (int r = 0; r < rows; r++)
         {
-            for (int c = 0; c < cols; c++)
+            int srcRowBase = (startRow + r) * srcCols;
+            int validCols = Math.Min(cols, Math.Max(0, srcSpan.Length - srcRowBase));
+            if (validCols <= 0) break;
+            for (int c = 0; c < validCols; c++)
             {
-                int srcIdx = (startRow + r) * source.Shape[1] + c;
-                if (srcIdx < source.Length)
-                {
-                    dest[r, c] = NumOps.FromDouble(source[srcIdx]);
-                }
+                rowBuf[c] = srcSpan[srcRowBase + c];
             }
+            ConversionsHelper.FromDoubles<T>(
+                new ReadOnlySpan<double>(rowBuf, 0, validCols),
+                dstSpan.Slice(r * destCols, validCols));
         }
     }
 
     private void CopyBiasSlice(Tensor<float> biasIh, Tensor<float> biasHh, Tensor<T> dest, int start, int length)
     {
         int count = Math.Min(length, dest.Length);
+        var ihSpan = biasIh.AsSpan();
+        var hhSpan = biasHh.AsSpan();
+        var values = new double[count];
         for (int i = 0; i < count; i++)
         {
             // Combine ih and hh biases (standard LSTM convention)
             double val = 0;
-            if (start + i < biasIh.Length)
-                val += biasIh[start + i];
-            if (start + i < biasHh.Length)
-                val += biasHh[start + i];
-            dest[i] = NumOps.FromDouble(val);
+            if (start + i < ihSpan.Length)
+                val += ihSpan[start + i];
+            if (start + i < hhSpan.Length)
+                val += hhSpan[start + i];
+            values[i] = val;
         }
+        ConversionsHelper.FromDoubles<T>(values, dest.AsWritableSpan().Slice(0, count));
     }
 
     private void MapDenseWeights(Dictionary<string, Tensor<float>> weights, string prefix, Dense<T> dense)
@@ -500,10 +510,13 @@ public partial class CRNN<T> : OCRBase<T>
     private void CopyWeights(Tensor<float> source, Tensor<T> dest)
     {
         int count = Math.Min(source.Length, dest.Length);
+        var srcSpan = source.AsSpan();
+        var values = new double[count];
         for (int i = 0; i < count; i++)
         {
-            dest[i] = NumOps.FromDouble(source[i]);
+            values[i] = srcSpan[i];
         }
+        ConversionsHelper.FromDoubles<T>(values, dest.AsWritableSpan().Slice(0, count));
     }
 
     /// <inheritdoc/>
@@ -683,11 +696,13 @@ public partial class CRNN<T> : OCRBase<T>
         }
 
         var perSequence = ctc.ComputePerSequenceTapeLoss(Engine.TensorLogSoftmax(logits, axis: -1), encodedTargets);  // [batch]
-        var weights = new Tensor<T>(new[] { labels.Length });
+        var weightValues = new double[labels.Length];
         for (int b = 0; b < labels.Length; b++)
         {
-            weights[b] = NumOps.FromDouble(1.0 / ((double)Math.Max(1, labels[b].Length) * labels.Length));
+            weightValues[b] = 1.0 / ((double)Math.Max(1, labels[b].Length) * labels.Length);
         }
+        var weights = new Tensor<T>(new[] { labels.Length });
+        ConversionsHelper.FromDoubles<T>(weightValues, weights.AsWritableSpan());
 
         return Engine.ReduceSum(Engine.TensorMultiply(perSequence, weights), null);
     }
@@ -700,6 +715,7 @@ public partial class CRNN<T> : OCRBase<T>
         if (target.Rank == 3 && target.Shape[2] == VocabularySize)
         {
             int batch = target.Shape[0], columns = target.Shape[1];
+            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
@@ -709,9 +725,10 @@ public partial class CRNN<T> : OCRBase<T>
                 {
                     int best = 0;
                     double bestValue = double.NegativeInfinity;
+                    int rowBase = ((b * columns) + t) * VocabularySize;
                     for (int v = 0; v < VocabularySize; v++)
                     {
-                        double value = NumOps.ToDouble(target[(((b * columns) + t) * VocabularySize) + v]);
+                        double value = data[rowBase + v];
                         if (value > bestValue)
                         {
                             bestValue = value;
@@ -736,13 +753,15 @@ public partial class CRNN<T> : OCRBase<T>
         if (target.Rank == 2)
         {
             int batch = target.Shape[0], length = target.Shape[1];
+            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
                 var sequence = new List<int>();
+                int rowBase = b * length;
                 for (int t = 0; t < length; t++)
                 {
-                    double id = Math.Round(NumOps.ToDouble(target[(b * length) + t]));
+                    double id = Math.Round(data[rowBase + t]);
                     if (id < 0 || id >= VocabularySize)
                     {
                         throw new ArgumentException(
@@ -772,13 +791,16 @@ public partial class CRNN<T> : OCRBase<T>
     /// </summary>
     private Tensor<T> EncodeCtcTargets(int[][] labels)
     {
-        var values = new List<T> { NumOps.FromDouble(labels.Length) };
+        var values = new List<double> { labels.Length };
         foreach (var sequence in labels)
         {
-            values.Add(NumOps.FromDouble(sequence.Length));
-            values.AddRange(sequence.Select(label => NumOps.FromDouble(label)));
+            values.Add(sequence.Length);
+            for (int i = 0; i < sequence.Length; i++)
+            {
+                values.Add(sequence[i]);
+            }
         }
 
-        return new Tensor<T>(new[] { values.Count }, new Vector<T>(values.ToArray()));
+        return new Tensor<T>(new[] { values.Count }, new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray())));
     }
 }

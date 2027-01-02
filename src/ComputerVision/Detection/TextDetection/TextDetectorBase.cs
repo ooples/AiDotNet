@@ -85,13 +85,22 @@ public class TextRegion<T>
             throw new ArgumentException("Polygon must have at least 4 points", nameof(polygon));
 
         // Compute bounding box from polygon
+        int count = polygon.Count;
+        var coordsT = new T[count * 2];
+        for (int i = 0; i < count; i++)
+        {
+            coordsT[i * 2] = polygon[i].X;
+            coordsT[i * 2 + 1] = polygon[i].Y;
+        }
+        var coords = ConversionsHelper.ToDoubles<T>(coordsT);
+
         double minX = double.MaxValue, minY = double.MaxValue;
         double maxX = double.MinValue, maxY = double.MinValue;
 
-        foreach (var (x, y) in polygon)
+        for (int i = 0; i < count; i++)
         {
-            double px = NumOps.ToDouble(x);
-            double py = NumOps.ToDouble(y);
+            double px = coords[i * 2];
+            double py = coords[i * 2 + 1];
             minX = Math.Min(minX, px);
             minY = Math.Min(minY, py);
             maxX = Math.Max(maxX, px);
@@ -553,12 +562,15 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     {
         int batch = perImageChannels.Count, channels = perImageChannels[0].Length;
         int height = perImageChannels[0][0].GetLength(0), width = perImageChannels[0][0].GetLength(1);
-        var tensor = new Tensor<T>(new[] { batch, channels, height, width });
+        var flat = new double[batch * channels * height * width];
+        int idx = 0;
         for (int b = 0; b < batch; b++)
             for (int ch = 0; ch < channels; ch++)
                 for (int y = 0; y < height; y++)
                     for (int x = 0; x < width; x++)
-                        tensor[b, ch, y, x] = NumOps.FromDouble(perImageChannels[b][ch][y, x]);
+                        flat[idx++] = perImageChannels[b][ch][y, x];
+        var tensor = new Tensor<T>(new[] { batch, channels, height, width });
+        ConversionsHelper.FromDoubles<T>(flat, tensor.AsWritableSpan());
         return tensor;
     }
 

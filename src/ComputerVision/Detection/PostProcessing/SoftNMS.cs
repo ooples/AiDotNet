@@ -92,6 +92,7 @@ public class SoftNMS<T>
         // Pre-extract box coordinates, areas, scores, and original indices into pooled arrays
         int[] indices = ArrayPool<int>.Shared.Rent(n);
         double[] scores = ArrayPool<double>.Shared.Rent(n);
+        T[] confT = ArrayPool<T>.Shared.Rent(n);
         double[] x1 = ArrayPool<double>.Shared.Rent(n);
         double[] y1 = ArrayPool<double>.Shared.Rent(n);
         double[] x2 = ArrayPool<double>.Shared.Rent(n);
@@ -102,9 +103,14 @@ public class SoftNMS<T>
         {
             for (int i = 0; i < n; i++)
             {
+                confT[i] = detections[i].Confidence;
+            }
+            ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(confT, 0, n), new Span<double>(scores, 0, n));
+
+            for (int i = 0; i < n; i++)
+            {
                 var det = detections[i];
                 indices[i] = i;
-                scores[i] = _numOps.ToDouble(det.Confidence);
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
                 x1[i] = bx1;
                 y1[i] = by1;
@@ -115,7 +121,8 @@ public class SoftNMS<T>
                 areas[i] = (bw > 0 && bh > 0) ? bw * bh : 0.0;
             }
 
-            var kept = new List<Detection<T>>();
+            var keptIdx = new List<int>();
+            var keptScores = new List<double>();
             int remaining = n;
             double negInvSigma = -1.0 / sigma;
             bool isLinear = method == DecayMethod.Linear;
@@ -156,18 +163,8 @@ public class SoftNMS<T>
 
                 if (maxScore >= scoreThreshold)
                 {
-                    var maxDet = detections[maxIdx];
-                    var keptDet = new Detection<T>(
-                        maxDet.Box,
-                        maxDet.ClassId,
-                        _numOps.FromDouble(maxScore),
-                        maxDet.ClassName)
-                    {
-                        Mask = maxDet.Mask,
-                        Keypoints = maxDet.Keypoints,
-                        TrackId = maxDet.TrackId
-                    };
-                    kept.Add(keptDet);
+                    keptIdx.Add(maxIdx);
+                    keptScores.Add(maxScore);
                 }
 
                 // Decay remaining scores and compact out any below scoreThreshold in a single pass
@@ -219,12 +216,34 @@ public class SoftNMS<T>
                 remaining = write;
             }
 
+            int keptCount = keptIdx.Count;
+            var kept = new List<Detection<T>>(keptCount);
+            if (keptCount > 0)
+            {
+                var keptScoresT = ConversionsHelper.FromDoubles<T>(keptScores.ToArray());
+                for (int i = 0; i < keptCount; i++)
+                {
+                    var maxDet = detections[keptIdx[i]];
+                    kept.Add(new Detection<T>(
+                        maxDet.Box,
+                        maxDet.ClassId,
+                        keptScoresT[i],
+                        maxDet.ClassName)
+                    {
+                        Mask = maxDet.Mask,
+                        Keypoints = maxDet.Keypoints,
+                        TrackId = maxDet.TrackId
+                    });
+                }
+            }
+
             return kept;
         }
         finally
         {
             ArrayPool<int>.Shared.Return(indices);
             ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<T>.Shared.Return(confT);
             ArrayPool<double>.Shared.Return(x1);
             ArrayPool<double>.Shared.Return(y1);
             ArrayPool<double>.Shared.Return(x2);
@@ -264,6 +283,20 @@ public class SoftNMS<T>
         }
 
         // Sort final result by confidence
-        return result.OrderByDescending(d => _numOps.ToDouble(d.Confidence)).ToList();
+        int m = result.Count;
+        if (m <= 1) return result;
+        var confsT = new T[m];
+        for (int i = 0; i < m; i++) confsT[i] = result[i].Confidence;
+        var confs = ConversionsHelper.ToDoubles<T>(confsT);
+        var order = new int[m];
+        for (int i = 0; i < m; i++)
+        {
+            confs[i] = -confs[i];
+            order[i] = i;
+        }
+        Array.Sort(confs, order, 0, m);
+        var sorted = new List<Detection<T>>(m);
+        for (int i = 0; i < m; i++) sorted.Add(result[order[i]]);
+        return sorted;
     }
 }

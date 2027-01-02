@@ -554,6 +554,7 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
         int h = detection.Shape[detection.Rank - 2];
         int w = detection.Shape[detection.Rank - 1];
         int plane = h * w;
+        double[] data = ConversionsHelper.ToDoubles<T>(detection.AsSpan());
 
         var found = new List<TextInstance>();
         double stride = _options.FeatureStride;
@@ -562,15 +563,15 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
         {
             for (int x = 0; x < w; x++)
             {
-                double score = Convert.ToDouble(detection[(y * w) + x]);
+                double score = data[(y * w) + x];
                 if (score < _options.ConfidenceThreshold) continue;
 
                 var control = new (double X, double Y)[BezierAlign.ControlPointCount];
                 for (int k = 0; k < BezierAlign.ControlPointCount; k++)
                 {
                     // Channel 0 is the score, so coordinate channels start at 1.
-                    double dx = Convert.ToDouble(detection[((1 + (2 * k)) * plane) + (y * w) + x]);
-                    double dy = Convert.ToDouble(detection[((1 + (2 * k) + 1) * plane) + (y * w) + x]);
+                    double dx = data[((1 + (2 * k)) * plane) + (y * w) + x];
+                    double dy = data[((1 + (2 * k) + 1) * plane) + (y * w) + x];
                     control[k] = ((x + dx) * stride, (y + dy) * stride);
                 }
 
@@ -664,12 +665,14 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
 
         // Offsets are relative to the sampling position, so add it back. A constant addend, so it
         // contributes no gradient of its own while leaving the offsets fully differentiable.
-        var origin = new Tensor<T>(new[] { BezierAlign.ControlPointCount, 2 });
+        var originValues = new double[BezierAlign.ControlPointCount * 2];
         for (int k = 0; k < BezierAlign.ControlPointCount; k++)
         {
-            origin[(k * 2) + 0] = NumOps.FromDouble(px);
-            origin[(k * 2) + 1] = NumOps.FromDouble(py);
+            originValues[(k * 2) + 0] = px;
+            originValues[(k * 2) + 1] = py;
         }
+        var origin = new Tensor<T>(new[] { BezierAlign.ControlPointCount, 2 });
+        ConversionsHelper.FromDoubles<T>(originValues, origin.AsWritableSpan());
 
         return Engine.TensorAdd(offsets, origin);
     }
@@ -720,13 +723,14 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
 
     private static Tensor<T> ControlPointTensor(IReadOnlyList<(double X, double Y)> points)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var t = new Tensor<T>(new[] { BezierAlign.ControlPointCount, 2 });
+        var values = new double[BezierAlign.ControlPointCount * 2];
         for (int k = 0; k < BezierAlign.ControlPointCount; k++)
         {
-            t[(k * 2) + 0] = numOps.FromDouble(points[k].X);
-            t[(k * 2) + 1] = numOps.FromDouble(points[k].Y);
+            values[(k * 2) + 0] = points[k].X;
+            values[(k * 2) + 1] = points[k].Y;
         }
+        var t = new Tensor<T>(new[] { BezierAlign.ControlPointCount, 2 });
+        ConversionsHelper.FromDoubles<T>(values, t.AsWritableSpan());
         return t;
     }
 
@@ -787,6 +791,7 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
         const int blank = 0;
         int columns = logits.Shape[0];
         int classes = logits.Shape[1];
+        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
 
         var decoded = new List<int>(columns);
         int previous = -1;
@@ -795,9 +800,10 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
         {
             int best = 0;
             double bestValue = double.NegativeInfinity;
+            int rowBase = c * classes;
             for (int k = 0; k < classes; k++)
             {
-                double v = Convert.ToDouble(logits[(c * classes) + k]);
+                double v = data[rowBase + k];
                 if (v > bestValue) { bestValue = v; best = k; }
             }
 

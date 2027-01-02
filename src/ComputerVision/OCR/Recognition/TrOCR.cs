@@ -256,6 +256,7 @@ public partial class TrOCR<T> : OCRBase<T>
 
             var logits = _outputProjection.ForwardTokens(x);                      // [batch, 1, vocab]
             steps.Add(logits);
+            double[] logitsData = ConversionsHelper.ToDoubles<T>(logits.AsSpan());
 
             bool allFinished = true;
             for (int b = 0; b < batch; b++)
@@ -267,24 +268,23 @@ public partial class TrOCR<T> : OCRBase<T>
                 }
 
                 // Softmax over this step's logits; the first most likely token wins ties.
+                int rowBase = b * vocab;
                 double max = double.NegativeInfinity;
+                int best = 0;
                 for (int v = 0; v < vocab; v++)
                 {
-                    max = Math.Max(max, NumOps.ToDouble(logits[(b * vocab) + v]));
+                    double value = logitsData[rowBase + v];
+                    if (value > max)
+                    {
+                        max = value;
+                        best = v;
+                    }
                 }
 
                 double sum = 0;
-                int best = 0;
-                double bestValue = double.NegativeInfinity;
                 for (int v = 0; v < vocab; v++)
                 {
-                    double value = NumOps.ToDouble(logits[(b * vocab) + v]);
-                    sum += Math.Exp(value - max);
-                    if (value > bestValue)
-                    {
-                        bestValue = value;
-                        best = v;
-                    }
+                    sum += Math.Exp(logitsData[rowBase + v] - max);
                 }
 
                 if (best == _endTokenId)
@@ -295,7 +295,7 @@ public partial class TrOCR<T> : OCRBase<T>
                 }
 
                 tokens[b].Add(best);
-                confidences[b].Add(Math.Exp(bestValue - max) / sum);
+                confidences[b].Add(1.0 / sum);
                 current[b] = best;
                 allFinished = false;
             }
@@ -322,12 +322,14 @@ public partial class TrOCR<T> : OCRBase<T>
 
         // One-hot token ids through the learned embedding projection, then positional encoding.
         var oneHot = new Tensor<T>(new[] { batch, seqLen, vocabSize });
+        var oneHotSpan = oneHot.AsWritableSpan();
+        T one = NumOps.One;
         for (int b = 0; b < batch; b++)
         {
             for (int t = 0; t < seqLen; t++)
             {
                 int tokenId = MathHelper.Clamp(tokens[b][t], 0, vocabSize - 1);
-                oneHot[(((b * seqLen) + t) * vocabSize) + tokenId] = NumOps.FromDouble(1.0);
+                oneHotSpan[(((b * seqLen) + t) * vocabSize) + tokenId] = one;
             }
         }
 
@@ -341,7 +343,7 @@ public partial class TrOCR<T> : OCRBase<T>
         int hiddenDim = x.Shape[2];
 
         // The sinusoidal table is a constant; only the ADD must stay on the tape.
-        var table = new Tensor<T>(new[] { 1, seqLen, hiddenDim });
+        var values = new double[seqLen * hiddenDim];
         for (int pos = 0; pos < seqLen; pos++)
         {
             for (int i = 0; i < hiddenDim; i++)
@@ -349,9 +351,11 @@ public partial class TrOCR<T> : OCRBase<T>
                 int pairIndex = i / 2;
                 double exponent = (2.0 * pairIndex) / hiddenDim;
                 double angle = (pos + startPosition) / Math.Pow(10000.0, exponent);
-                table[(pos * hiddenDim) + i] = NumOps.FromDouble((i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle));
+                values[(pos * hiddenDim) + i] = (i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle);
             }
         }
+        var table = new Tensor<T>(new[] { 1, seqLen, hiddenDim });
+        ConversionsHelper.FromDoubles<T>(values, table.AsWritableSpan());
 
         return Engine.TensorAdd(x, Engine.TensorBroadcastTo(table, new[] { batch, seqLen, hiddenDim }));
     }
@@ -521,10 +525,13 @@ public partial class TrOCR<T> : OCRBase<T>
                 $"Destination shape: [{string.Join(", ", dest._shape)}]");
         }
 
-        for (int i = 0; i < source.Length; i++)
+        var srcSpan = source.AsSpan();
+        var values = new double[srcSpan.Length];
+        for (int i = 0; i < srcSpan.Length; i++)
         {
-            dest[i] = NumOps.FromDouble(source[i]);
+            values[i] = srcSpan[i];
         }
+        ConversionsHelper.FromDoubles<T>(values, dest.AsWritableSpan());
     }
 
     /// <inheritdoc/>
@@ -730,6 +737,7 @@ public partial class TrOCR<T> : OCRBase<T>
         if (target.Rank == 3 && target.Shape[2] == vocab)
         {
             int batch = target.Shape[0], length = target.Shape[1];
+            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
@@ -738,9 +746,10 @@ public partial class TrOCR<T> : OCRBase<T>
                 {
                     int best = 0;
                     double bestValue = double.NegativeInfinity;
+                    int rowBase = ((b * length) + t) * vocab;
                     for (int v = 0; v < vocab; v++)
                     {
-                        double value = NumOps.ToDouble(target[(((b * length) + t) * vocab) + v]);
+                        double value = data[rowBase + v];
                         if (value > bestValue)
                         {
                             bestValue = value;
@@ -758,13 +767,15 @@ public partial class TrOCR<T> : OCRBase<T>
         if (target.Rank == 2)
         {
             int batch = target.Shape[0], length = target.Shape[1];
+            double[] data = ConversionsHelper.ToDoubles<T>(target.AsSpan());
             var labels = new int[batch][];
             for (int b = 0; b < batch; b++)
             {
                 labels[b] = new int[length];
+                int rowBase = b * length;
                 for (int t = 0; t < length; t++)
                 {
-                    double id = Math.Round(NumOps.ToDouble(target[(b * length) + t]));
+                    double id = Math.Round(data[rowBase + t]);
                     if (id < 0 || id >= vocab)
                     {
                         throw new ArgumentException(
@@ -792,11 +803,13 @@ public partial class TrOCR<T> : OCRBase<T>
         int vocab = VocabularySize + 2;
         int batch = labels.Length, length = labels[0].Length;
         var targets = new Tensor<T>(new[] { batch, length, vocab });
+        var targetSpan = targets.AsWritableSpan();
+        T one = NumOps.One;
         for (int b = 0; b < batch; b++)
         {
             for (int t = 0; t < length; t++)
             {
-                targets[(((b * length) + t) * vocab) + labels[b][t]] = NumOps.One;
+                targetSpan[(((b * length) + t) * vocab) + labels[b][t]] = one;
                 if (labels[b][t] == _endTokenId)
                 {
                     break;
@@ -815,11 +828,7 @@ public partial class TrOCR<T> : OCRBase<T>
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
 
-        double labelled = 0;
-        for (int i = 0; i < oneHotTargets.Length; i++)
-        {
-            labelled += ops.ToDouble(oneHotTargets[i]);
-        }
+        double labelled = ops.ToDouble(engine.ReduceSum(oneHotTargets, null)[0]);
 
         var logProbabilities = engine.TensorLogSoftmax(logits, axis: -1);
         var picked = engine.ReduceSum(engine.TensorMultiply(logProbabilities, oneHotTargets), null);
@@ -1319,13 +1328,15 @@ internal class TrOCRLayerNorm<T> : CvParameterModule<T>
     public void WriteParameters(BinaryWriter writer)
     {
         writer.Write(_hiddenDim);
+        var gammaData = ConversionsHelper.ToDoubles<T>(_gamma.AsSpan().Slice(0, _hiddenDim));
         for (int i = 0; i < _hiddenDim; i++)
         {
-            writer.Write(_numOps.ToDouble(_gamma[i]));
+            writer.Write(gammaData[i]);
         }
+        var betaData = ConversionsHelper.ToDoubles<T>(_beta.AsSpan().Slice(0, _hiddenDim));
         for (int i = 0; i < _hiddenDim; i++)
         {
-            writer.Write(_numOps.ToDouble(_beta[i]));
+            writer.Write(betaData[i]);
         }
     }
 
@@ -1336,14 +1347,17 @@ internal class TrOCRLayerNorm<T> : CvParameterModule<T>
         {
             throw new InvalidOperationException($"TrOCRLayerNorm configuration mismatch. Expected hiddenDim={_hiddenDim}, got {hiddenDim}");
         }
+        var buf = new double[_hiddenDim];
         for (int i = 0; i < _hiddenDim; i++)
         {
-            _gamma[i] = _numOps.FromDouble(reader.ReadDouble());
+            buf[i] = reader.ReadDouble();
         }
+        ConversionsHelper.FromDoubles<T>(buf, _gamma.AsWritableSpan().Slice(0, _hiddenDim));
         for (int i = 0; i < _hiddenDim; i++)
         {
-            _beta[i] = _numOps.FromDouble(reader.ReadDouble());
+            buf[i] = reader.ReadDouble();
         }
+        ConversionsHelper.FromDoubles<T>(buf, _beta.AsWritableSpan().Slice(0, _hiddenDim));
     }
 
     /// <inheritdoc />
