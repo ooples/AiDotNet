@@ -175,7 +175,7 @@ public class SequentialLRScheduler : LearningRateSchedulerBase
     {
         base.LoadState(state);
         if (state.TryGetValue("current_scheduler_index", out var idx))
-            _currentSchedulerIndex = Convert.ToInt32(idx);
+            _currentSchedulerIndex = StateInt32(idx);
         if (state.TryGetValue("scheduler_states", out var states))
         {
             var schedulerStates = states switch

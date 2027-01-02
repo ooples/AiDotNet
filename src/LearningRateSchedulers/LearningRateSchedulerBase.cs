@@ -128,16 +128,24 @@ public abstract class LearningRateSchedulerBase : ILearningRateScheduler
     /// <summary>The copy <see cref="IndependentCopy"/> makes. A schedule that holds other schedules copies them too.</summary>
     private protected virtual LearningRateSchedulerBase CopyAtPosition() => (LearningRateSchedulerBase)MemberwiseClone();
 
+    // Checkpoint JSON can contain invariant text for non-finite values as well as numeric tokens.
+    // The current culture may use a different infinity symbol or decimal separator.
+    internal static double StateDouble(object value) =>
+        Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+
+    internal static int StateInt32(object value) =>
+        Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+
     /// <inheritdoc/>
     public virtual void LoadState(Dictionary<string, object> state)
     {
         if (state.TryGetValue("base_lr", out var baseLr))
-            _baseLearningRate = Convert.ToDouble(baseLr);
+            _baseLearningRate = StateDouble(baseLr);
         if (state.TryGetValue("current_lr", out var currentLr))
-            _currentLearningRate = Convert.ToDouble(currentLr);
+            _currentLearningRate = StateDouble(currentLr);
         if (state.TryGetValue("current_step", out var step))
-            _currentStep = Convert.ToInt32(step);
+            _currentStep = StateInt32(step);
         if (state.TryGetValue("min_lr", out var minLr))
-            _minLearningRate = Convert.ToDouble(minLr);
+            _minLearningRate = StateDouble(minLr);
     }
 }

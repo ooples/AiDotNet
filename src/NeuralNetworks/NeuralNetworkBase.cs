@@ -292,6 +292,28 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
         var optimizer = ActiveStepOptimizer ?? ResolveTrainingOptimizer();
         ApplySchedulerToOptimizer(optimizer, typeName, stateDict, onUndo);
+        var awaitingBefore = _restoredScheduleAwaitingStep;
+        onUndo(() => _restoredScheduleAwaitingStep = awaitingBefore);
+        _restoredScheduleAwaitingStep = (optimizer, serialized);
+    }
+
+    // The schedule a load or a copy restored and the optimizer it went to, until the next training step. A model that
+    // rebuilds its default optimizer from restored options (CapsuleNetwork drops it in OnMutableConstructorConfigurationRestored)
+    // trained with a new one at step 0 while the restored position sat on the one it had dropped, so a loaded model
+    // trained differently from a copy.
+    private (object Target, string Payload)? _restoredScheduleAwaitingStep;
+
+    // Gives the optimizer about to take the first step after a restore the restored schedule, when the restore gave it to
+    // another optimizer and this one is the optimizer training resolves to.
+    private void HandRestoredScheduleTo(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> stepping)
+    {
+        if (_restoredScheduleAwaitingStep is not { } awaiting)
+            return;
+        _restoredScheduleAwaitingStep = null;
+        if (ReferenceEquals(awaiting.Target, stepping) || !ReferenceEquals(ActiveStepOptimizer, stepping))
+            return;
+        ApplyTrainingSchedulerState(awaiting.Payload, ignoreAwaitingMaskedOptimizers: true);
+        _restoredScheduleAwaitingStep = null;
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -19131,6 +19153,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> NoteSteppingNetwork(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
+        HandRestoredScheduleTo(optimizer);
         if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
             gradientOptimizer.NoteSteppingNetwork(this);
         return optimizer;
@@ -27766,7 +27789,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // per-step TensorArena. Under an active arena every parameter install also scanned the arena for the
         // tensor it was given, which made cloning a large convolutional model inside a training scope take minutes.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        var copy = DeepCopyRestoredInInferenceMode();
+        // The copy is constructed under the seed this model's construction scope was armed with. A network the constructor
+        // builds and keeps outside the layer list (NaturalSpeech 2's codec, with its noise layers and its own random stream)
+        // otherwise took a seed of its own in the copy: weights are copied afterwards, those streams are not, so a copy
+        // trained differently from its source and from a loaded model.
+        IFullModel<T, Tensor<T>, Tensor<T>> copy;
+        using (_componentSeedBase is int armedWith
+            ? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.EnterAmbientFallbackSeedScope(armedWith)
+            : null)
+        {
+            copy = DeepCopyRestoredInInferenceMode();
+        }
         if (copy is NeuralNetworkBase<T> network && network.IsTrainingMode != IsTrainingMode)
         {
             network.SetTrainingMode(IsTrainingMode);

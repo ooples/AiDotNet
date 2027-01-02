@@ -353,6 +353,98 @@ public static partial class CloneEngine
         return false;
     }
 
+    /// <summary>
+    /// Builds the copy leaving every optional loss argument to the constructor, and keeps it when the constructor chose the
+    /// source's loss itself; null when there is no such argument or the source's loss is not the constructor's default.
+    /// </summary>
+    /// <remarks>
+    /// A constructor's default loss is read back off the source like a caller's loss and was replayed as one. A model that
+    /// tells the two apart (PIDNet trains the paper's three-head objective only when no loss was given) then built a copy
+    /// that trained another objective than the source and a loaded model. An optimizer records whether its constructor was
+    /// given the model (<see cref="AiDotNet.Optimizers.IRecordsConstructionModel"/>); a loss is made before the model and
+    /// cannot, so the constructor is asked: a loss it builds by default that has the source's type and settings is its
+    /// own. A caller's loss of another type or settings is replayed as before.
+    /// </remarks>
+    private static object? TryConstructWithDefaultLosses(
+        Type type, IReadOnlyList<string> candidate, object source, ConstructorInfo constructor, object?[] arguments)
+    {
+        var parameters = constructor.GetParameters();
+        List<int>? losses = null;
+        for (int i = 0; i < parameters.Length && i < arguments.Length; i++)
+        {
+            if (parameters[i].IsOptional && arguments[i] is { } given && !ReferenceEquals(given, Type.Missing)
+                && IsLossFunction(parameters[i].ParameterType) && IsLossFunction(given.GetType()))
+                (losses ??= new List<int>()).Add(i);
+        }
+
+        if (losses is null) return null;
+        var withDefaults = (object?[])arguments.Clone();
+        foreach (int i in losses) withDefaults[i] = Type.Missing;
+        object built;
+        try
+        {
+            built = constructor.Invoke(BindingFlags.OptionalParamBinding, binder: null, withDefaults, culture: null);
+        }
+        catch (TargetInvocationException)
+        {
+            return null;
+        }
+
+        foreach (int i in losses)
+        {
+            if (!TryReadMember(type, candidate[i], source, out object? theirs)
+                || !TryReadMember(type, candidate[i], built, out object? own)
+                || !SameLossSettings(theirs, own, 0))
+            {
+                (built as IDisposable)?.Dispose();
+                return null;
+            }
+        }
+
+        return built;
+    }
+
+    private static bool IsLossFunction(Type type)
+        => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AiDotNet.Interfaces.ILossFunction<>)
+            || type.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(AiDotNet.Interfaces.ILossFunction<>));
+
+    /// <summary>
+    /// Whether two losses have one type and the same settings: every number, switch, name and array of them, and the
+    /// losses they wrap. Other objects they hold (a reduction layout, a cache) are what training left, not settings.
+    /// </summary>
+    private static bool SameLossSettings(object? a, object? b, int depth)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        var type = a.GetType();
+        if (type != b.GetType() || depth > 4) return false;
+        for (var current = type; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            foreach (var field in current.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                object? x = field.GetValue(a), y = field.GetValue(b);
+                var fieldType = field.FieldType;
+                if (fieldType.IsPrimitive || fieldType.IsEnum || fieldType == typeof(string) || fieldType == typeof(decimal)
+                    || Nullable.GetUnderlyingType(fieldType) is not null)
+                {
+                    if (!Equals(x, y)) return false;
+                }
+                else if (x is Array xs && y is Array ys && xs.GetType().GetElementType() is { } element
+                    && (element.IsPrimitive || element == typeof(string)))
+                {
+                    if (xs.Length != ys.Length) return false;
+                    for (int i = 0; i < xs.Length; i++)
+                        if (!Equals(xs.GetValue(i), ys.GetValue(i))) return false;
+                }
+                else if ((x is not null && IsLossFunction(x.GetType())) || (y is not null && IsLossFunction(y.GetType())))
+                {
+                    if (!SameLossSettings(x, y, depth + 1)) return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     private static bool IsOptimizer(Type type) =>
         type.GetInterfaces().Any(i => i.IsGenericType && i.Name.StartsWith("IOptimizer", StringComparison.Ordinal));
 
@@ -752,6 +844,8 @@ public static partial class CloneEngine
             // parameter -- which is 307 of them.
             try
             {
+                if (TryConstructWithDefaultLosses(type, candidate, source, withArgs, arguments) is { } withOwnLoss)
+                    return withOwnLoss;
                 return withArgs.Invoke(
                     BindingFlags.OptionalParamBinding, binder: null, arguments, culture: null);
             }

@@ -154,10 +154,10 @@ public class CosineAnnealingWarmRestartsScheduler : LearningRateSchedulerBase
     {
         base.LoadState(state);
         if (state.TryGetValue("current_cycle", out var cycle))
-            _currentCycle = Convert.ToInt32(cycle);
+            _currentCycle = StateInt32(cycle);
         if (state.TryGetValue("cycle_step", out var cycleStep))
-            _cycleStep = Convert.ToInt32(cycleStep);
+            _cycleStep = StateInt32(cycleStep);
         if (state.TryGetValue("current_t", out var currentT))
-            _currentT = Convert.ToInt32(currentT);
+            _currentT = StateInt32(currentT);
     }
 }

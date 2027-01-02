@@ -184,7 +184,7 @@ public class AdaptiveFitnessScheduler : LearningRateSchedulerBase
         base.LoadState(state);
         if (state.TryGetValue("best_metric", out var bestMetric))
         {
-            _bestMetric = Convert.ToDouble(bestMetric);
+            _bestMetric = StateDouble(bestMetric);
         }
     }
 
