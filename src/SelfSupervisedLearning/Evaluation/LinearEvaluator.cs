@@ -93,14 +93,14 @@ public class LinearEvaluator<T>
         var rng = RandomHelper.Shared;
         var scale = Math.Sqrt(2.0 / inputDim);
 
-        var initialWeights = new T[inputDim * numClasses];
+        var initialWeights = new double[inputDim * numClasses];
 
         for (int i = 0; i < initialWeights.Length; i++)
         {
-            initialWeights[i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * scale);
+            initialWeights[i] = (rng.NextDouble() * 2 - 1) * scale;
         }
 
-        _weights = new Tensor<T>(initialWeights, new[] { inputDim, numClasses });
+        _weights = new Tensor<double>(initialWeights, new[] { inputDim, numClasses }).Cast<T>();
         _bias = new Tensor<T>(new[] { numClasses });
     }
 
@@ -314,14 +314,16 @@ public class LinearEvaluator<T>
     private int ComputeTopKCorrect(Tensor<T> logits, int[] labels, int k)
     {
         var batchSize = logits.Shape[0];
+        var logitsArray = logits.Cast<double>().ToArray();
         int correct = 0;
 
         for (int b = 0; b < batchSize; b++)
         {
+            int rowOffset = b * _numClasses;
             // Get indices of top-k predictions
             var indexed = Enumerable.Range(0, _numClasses)
-                .Select(c => (classIdx: c, logit: logits[b, c]))
-                .OrderByDescending(x => NumOps.ToDouble(x.logit))
+                .Select(c => (classIdx: c, logit: logitsArray[rowOffset + c]))
+                .OrderByDescending(x => x.logit)
                 .Take(k)
                 .Select(x => x.classIdx)
                 .ToHashSet();

@@ -172,25 +172,28 @@ public partial class KNNEvaluator<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         for (int i = 0; i < numTest; i++)
         {
             // Compute distances to all training samples
-            var distances = ComputeDistanceRow(testFeatures, i, _trainFeatures, dim)
-                .Select((distance, index) => (index, distance))
+            var distVec = ComputeDistanceRow(testFeatures, i, _trainFeatures, dim);
+            var distArr = distVec.ToArray();
+            var distDoubles = distVec.AsTensor().Cast<double>().ToArray();
+            var distances = Enumerable.Range(0, distDoubles.Length)
+                .Select(index => (index, distance: distArr[index], key: distDoubles[index]))
                 .ToArray();
 
             // Sort by distance (ascending for L2, descending for cosine similarity)
             if (_useCosine)
             {
-                distances = [.. distances.OrderByDescending(d => NumOps.ToDouble(d.distance))];
+                distances = [.. distances.OrderByDescending(d => d.key)];
             }
             else
             {
-                distances = [.. distances.OrderBy(d => NumOps.ToDouble(d.distance))];
+                distances = [.. distances.OrderBy(d => d.key)];
             }
 
             // Evaluate for each k value
             for (int ki = 0; ki < kValues.Length; ki++)
             {
                 var k = kValues[ki];
-                var neighbors = distances.Take(k).ToArray();
+                var neighbors = distances.Take(k).Select(d => (d.index, d.distance)).ToArray();
                 var predicted = VotePrediction(neighbors);
 
                 if (predicted == testLabels[i])
@@ -239,24 +242,27 @@ public partial class KNNEvaluator<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         var dim = testFeatures.Shape[1];
 
         // Compute distances to all training samples
-        var distances = ComputeDistanceRow(testFeatures, testIdx, trainFeatures, dim)
-            .Select((distance, index) => (index, distance))
+        var distVec = ComputeDistanceRow(testFeatures, testIdx, trainFeatures, dim);
+        var distArr = distVec.ToArray();
+        var distDoubles = distVec.AsTensor().Cast<double>().ToArray();
+        var distances = Enumerable.Range(0, distDoubles.Length)
+            .Select(index => (index, distance: distArr[index], key: distDoubles[index]))
             .ToArray();
 
         // Sort by distance
         if (_useCosine)
         {
             // For cosine similarity, larger is better
-            distances = [.. distances.OrderByDescending(d => NumOps.ToDouble(d.distance))];
+            distances = [.. distances.OrderByDescending(d => d.key)];
         }
         else
         {
             // For L2 distance, smaller is better
-            distances = [.. distances.OrderBy(d => NumOps.ToDouble(d.distance))];
+            distances = [.. distances.OrderBy(d => d.key)];
         }
 
         // Get k nearest neighbors
-        var neighbors = distances.Take(_k).ToArray();
+        var neighbors = distances.Take(_k).Select(d => (d.index, d.distance)).ToArray();
 
         return VotePrediction(neighbors);
     }

@@ -332,7 +332,7 @@ public class GEMTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 validationLoss = valResult.Loss;
 
                 // Early stopping check
-                if (NumOps.Compare(valResult.Loss, bestValidationLoss) < 0)
+                if (IsImproved(valResult.Loss, bestValidationLoss))
                 {
                     bestValidationLoss = valResult.Loss;
                     epochsWithoutImprovement = 0;
@@ -385,6 +385,11 @@ public class GEMTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
     }
 
     #region Helper Methods
+
+    private bool IsImproved(T currentLoss, T bestLoss)
+    {
+        return NumOps.Compare(currentLoss, bestLoss) < 0;
+    }
 
     private Vector<T> CloneVector(Vector<T> source)
     {

@@ -107,14 +107,20 @@ public class TransferBenchmark<T>
         var multiK = evaluator.EvaluateMultipleK(
             testData, testLabels, [1, 5, 10, 20, 50, 100]);
 
+        var keys = multiK.Keys.ToArray();
+        var values = new Tensor<double>(multiK.Values.ToArray(), new[] { keys.Length }).Cast<T>().ToArray();
+        var additionalMetrics = new Dictionary<string, T>(keys.Length);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            additionalMetrics[$"k={keys[i]}"] = values[i];
+        }
+
         return new BenchmarkResult<T>
         {
             Protocol = BenchmarkProtocol.LinearProbing, // Using k-NN
             Top1Accuracy = accuracy,
             Top5Accuracy = 0, // Not applicable for k-NN
-            AdditionalMetrics = multiK.ToDictionary(
-                kv => $"k={kv.Key}",
-                kv => NumOps.FromDouble(kv.Value))
+            AdditionalMetrics = additionalMetrics
         };
     }
 

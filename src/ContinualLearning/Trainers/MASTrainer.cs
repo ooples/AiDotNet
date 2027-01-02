@@ -314,13 +314,16 @@ public class MASTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
             }
 
             // Average epoch losses
+            T totalEpochLoss = NumOps.Zero;
             if (batchCount > 0)
             {
-                epochTaskLoss = Engine.Mean(new Vector<T>(batchTaskLosses));
-                epochRegLoss = Engine.Mean(Engine.Multiply(new Vector<T>(batchRegLosses), regWeightT));
+                var taskVec = new Vector<T>(batchTaskLosses);
+                var scaledRegVec = Engine.Multiply(new Vector<T>(batchRegLosses), regWeightT);
+                epochTaskLoss = Engine.Mean(taskVec);
+                epochRegLoss = Engine.Mean(scaledRegVec);
+                totalEpochLoss = Engine.Mean(Engine.Add(taskVec, scaledRegVec));
             }
 
-            var totalEpochLoss = NumOps.Add(epochTaskLoss, epochRegLoss);
             lossHistory.Add(totalEpochLoss);
             regLossHistory.Add(epochRegLoss);
 
@@ -332,7 +335,7 @@ public class MASTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 validationLoss = valResult.Loss;
 
                 // Early stopping check
-                if (NumOps.Compare(valResult.Loss, bestValidationLoss) < 0)
+                if (IsImproved(valResult.Loss, bestValidationLoss))
                 {
                     bestValidationLoss = valResult.Loss;
                     epochsWithoutImprovement = 0;
@@ -417,6 +420,11 @@ public class MASTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
     }
 
     #region Helper Methods
+
+    private bool IsImproved(T currentLoss, T bestLoss)
+    {
+        return NumOps.Compare(currentLoss, bestLoss) < 0;
+    }
 
     private Vector<T> CloneVector(Vector<T> source)
     {

@@ -75,16 +75,22 @@ public static class MeshOperations<T>
         int? seed = null,
         bool includeNormals = true)
     {
+        var engine = AiDotNetEngine.Current;
         int numFaces = mesh.NumFaces;
         var random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+
+        var crossProducts = GeometryEngineOps<T>.FaceCrossProducts(mesh.Vertices, mesh.Faces);
+        var doubleAreasTensor = engine.TensorSqrt(GeometryEngineOps<T>.RowSquaredNorms(crossProducts)).Cast<double>();
+        var doubleAreasSpan = (doubleAreasTensor.IsContiguous ? doubleAreasTensor : doubleAreasTensor.Contiguous()).AsSpan();
 
         var areas = new double[numFaces];
         double totalArea = 0;
 
         for (int f = 0; f < numFaces; f++)
         {
-            areas[f] = ComputeFaceArea(mesh, f);
-            totalArea += areas[f];
+            double area = 0.5 * doubleAreasSpan[f];
+            areas[f] = area;
+            totalArea += area;
         }
 
         var cdf = new double[numFaces];
@@ -96,9 +102,13 @@ public static class MeshOperations<T>
         }
 
         Tensor<T>? faceNormals = includeNormals ? ComputeFaceNormals(mesh) : null;
+        var verticesDouble = mesh.Vertices.Cast<double>();
+        var verticesSpan = (verticesDouble.IsContiguous ? verticesDouble : verticesDouble.Contiguous()).AsSpan();
+        var facesSpan = (mesh.Faces.IsContiguous ? mesh.Faces : mesh.Faces.Contiguous()).AsSpan();
 
         int numFeatures = includeNormals ? 6 : 3;
-        var pointData = new T[numSamples * numFeatures];
+        var sampledPositionsDouble = new double[numSamples * 3];
+        var sampledFaceIndices = new int[numSamples];
 
         for (int i = 0; i < numSamples; i++)
         {
@@ -109,6 +119,7 @@ public static class MeshOperations<T>
                 faceIdx = ~faceIdx;
             }
             faceIdx = Math.Min(faceIdx, numFaces - 1);
+            sampledFaceIndices[i] = faceIdx;
 
             double u = random.NextDouble();
             double v = random.NextDouble();
@@ -119,35 +130,42 @@ public static class MeshOperations<T>
             }
             double w = 1 - u - v;
 
-            int v0 = mesh.Faces[faceIdx, 0];
-            int v1 = mesh.Faces[faceIdx, 1];
-            int v2 = mesh.Faces[faceIdx, 2];
+            int faceOffset = faceIdx * 3;
+            int v0 = facesSpan[faceOffset] * 3;
+            int v1 = facesSpan[faceOffset + 1] * 3;
+            int v2 = facesSpan[faceOffset + 2] * 3;
 
-            double px = w * NumOps.ToDouble(mesh.Vertices[v0, 0]) +
-                       u * NumOps.ToDouble(mesh.Vertices[v1, 0]) +
-                       v * NumOps.ToDouble(mesh.Vertices[v2, 0]);
-            double py = w * NumOps.ToDouble(mesh.Vertices[v0, 1]) +
-                       u * NumOps.ToDouble(mesh.Vertices[v1, 1]) +
-                       v * NumOps.ToDouble(mesh.Vertices[v2, 1]);
-            double pz = w * NumOps.ToDouble(mesh.Vertices[v0, 2]) +
-                       u * NumOps.ToDouble(mesh.Vertices[v1, 2]) +
-                       v * NumOps.ToDouble(mesh.Vertices[v2, 2]);
-
-            int baseIdx = i * numFeatures;
-            pointData[baseIdx] = NumOps.FromDouble(px);
-            pointData[baseIdx + 1] = NumOps.FromDouble(py);
-            pointData[baseIdx + 2] = NumOps.FromDouble(pz);
-
-            if (includeNormals && faceNormals != null)
-            {
-                pointData[baseIdx + 3] = faceNormals[faceIdx, 0];
-                pointData[baseIdx + 4] = faceNormals[faceIdx, 1];
-                pointData[baseIdx + 5] = faceNormals[faceIdx, 2];
-            }
+            int posIdx = i * 3;
+            sampledPositionsDouble[posIdx] = w * verticesSpan[v0] + u * verticesSpan[v1] + v * verticesSpan[v2];
+            sampledPositionsDouble[posIdx + 1] = w * verticesSpan[v0 + 1] + u * verticesSpan[v1 + 1] + v * verticesSpan[v2 + 1];
+            sampledPositionsDouble[posIdx + 2] = w * verticesSpan[v0 + 2] + u * verticesSpan[v1 + 2] + v * verticesSpan[v2 + 2];
         }
 
-        var tensor = new Tensor<T>(pointData, [numSamples, numFeatures]);
-        return new PointCloudData<T>(tensor);
+        var positionsTensor = new Tensor<double>(sampledPositionsDouble, [numSamples, 3]).Cast<T>();
+
+        if (includeNormals && faceNormals != null)
+        {
+            var posSpan = (positionsTensor.IsContiguous ? positionsTensor : positionsTensor.Contiguous()).AsSpan();
+            var normSpan = (faceNormals.IsContiguous ? faceNormals : faceNormals.Contiguous()).AsSpan();
+            var pointData = new T[numSamples * numFeatures];
+            for (int i = 0; i < numSamples; i++)
+            {
+                int baseIdx = i * numFeatures;
+                int posIdx = i * 3;
+                pointData[baseIdx] = posSpan[posIdx];
+                pointData[baseIdx + 1] = posSpan[posIdx + 1];
+                pointData[baseIdx + 2] = posSpan[posIdx + 2];
+
+                int normIdx = sampledFaceIndices[i] * 3;
+                pointData[baseIdx + 3] = normSpan[normIdx];
+                pointData[baseIdx + 4] = normSpan[normIdx + 1];
+                pointData[baseIdx + 5] = normSpan[normIdx + 2];
+            }
+
+            return new PointCloudData<T>(new Tensor<T>(pointData, [numSamples, numFeatures]));
+        }
+
+        return new PointCloudData<T>(positionsTensor);
     }
 
     /// <summary>

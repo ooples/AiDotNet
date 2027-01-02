@@ -440,20 +440,26 @@ public class SelfSupervisedLearningSession<T>
         var numTrain = _cachedTrainingFeatures.Shape[0];
         var dim = validationFeatures.Shape[1];
 
+        var valDouble = validationFeatures.Cast<double>();
+        var trainDouble = _cachedTrainingFeatures.Cast<double>();
+        var valSpan = (valDouble.IsContiguous ? valDouble : valDouble.Contiguous()).AsSpan();
+        var trainSpan = (trainDouble.IsContiguous ? trainDouble : trainDouble.Contiguous()).AsSpan();
+
         int correctCount = 0;
 
         for (int v = 0; v < numVal; v++)
         {
             // Compute distances to all training samples
             var distances = new (double distance, int label)[numTrain];
+            int vOffset = v * dim;
 
             for (int t = 0; t < numTrain; t++)
             {
                 double dist = 0;
+                int tOffset = t * dim;
                 for (int d = 0; d < dim; d++)
                 {
-                    var diff = NumOps.ToDouble(validationFeatures[v, d]) -
-                               NumOps.ToDouble(_cachedTrainingFeatures[t, d]);
+                    var diff = valSpan[vOffset + d] - trainSpan[tOffset + d];
                     dist += diff * diff;
                 }
                 distances[t] = (dist, _cachedTrainingLabels[t]);
@@ -518,11 +524,7 @@ public class SelfSupervisedLearningSession<T>
 
     private static void SaveParameters(string path, Vector<T> parameters)
     {
-        var doubleParams = new double[parameters.Length];
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            doubleParams[i] = NumOps.ToDouble(parameters[i]);
-        }
+        var doubleParams = parameters.AsTensor().Cast<double>().ToArray();
         File.WriteAllBytes(path, DoubleArrayToBytes(doubleParams));
     }
 
@@ -572,11 +574,7 @@ public class SelfSupervisedLearningSession<T>
 
         var paramBytes = File.ReadAllBytes(paramsPath);
         var doubleParams = BytesToDoubleArray(paramBytes);
-        var parameters = new T[doubleParams.Length];
-        for (int i = 0; i < doubleParams.Length; i++)
-        {
-            parameters[i] = NumOps.FromDouble(doubleParams[i]);
-        }
+        var parameters = new Tensor<double>(doubleParams, new[] { doubleParams.Length }).Cast<T>().ToArray();
         encoder.UpdateParameters(new Vector<T>(parameters));
 
         // Deserialize config

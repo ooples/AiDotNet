@@ -29,17 +29,16 @@ public static class ObjMeshIO
             throw new FileNotFoundException("OBJ file not found.", path);
         }
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var positions = new List<T>();
-        var uvs = new List<T>();
-        var normals = new List<T>();
-        var vertexColors = new List<T>();
+        var positions = new List<double>();
+        var uvs = new List<double>();
+        var normals = new List<double>();
+        var vertexColors = new List<double>();
         int colorChannels = 0;
 
-        var finalVertices = new List<T>();
-        var finalUvs = new List<T>();
-        var finalNormals = new List<T>();
-        var finalColors = new List<T>();
+        var finalVertices = new List<double>();
+        var finalUvs = new List<double>();
+        var finalNormals = new List<double>();
+        var finalColors = new List<double>();
         bool hasFaceUvs = false;
         bool hasFaceNormals = false;
         bool hasVertexColors = false;
@@ -67,9 +66,9 @@ public static class ObjMeshIO
                 var x = ParseDouble(parts[1], "vertex X");
                 var y = ParseDouble(parts[2], "vertex Y");
                 var z = ParseDouble(parts[3], "vertex Z");
-                positions.Add(numOps.FromDouble(x));
-                positions.Add(numOps.FromDouble(y));
-                positions.Add(numOps.FromDouble(z));
+                positions.Add(x);
+                positions.Add(y);
+                positions.Add(z);
 
                 int detectedColorChannels = DetectColorChannels(parts.Length);
                 if (detectedColorChannels > 0)
@@ -77,7 +76,7 @@ public static class ObjMeshIO
                     if (colorChannels == 0)
                     {
                         colorChannels = detectedColorChannels;
-                        EnsureColorStorage(vertexColors, vertexIndex, colorChannels, numOps);
+                        EnsureColorStorage(vertexColors, vertexIndex, colorChannels);
                     }
 
                     if (detectedColorChannels != colorChannels)
@@ -86,12 +85,12 @@ public static class ObjMeshIO
                     }
 
                     hasVertexColors = true;
-                    AppendVertexColors(vertexColors, parts, colorChannels, numOps);
+                    AppendVertexColors(vertexColors, parts, colorChannels);
                 }
                 else if (colorChannels > 0)
                 {
-                    EnsureColorStorage(vertexColors, vertexIndex, colorChannels, numOps);
-                    AppendDefaultColors(vertexColors, colorChannels, numOps);
+                    EnsureColorStorage(vertexColors, vertexIndex, colorChannels);
+                    AppendDefaultColors(vertexColors, colorChannels);
                 }
 
                 continue;
@@ -105,9 +104,9 @@ public static class ObjMeshIO
                     throw new FormatException("OBJ normal line must have 3 components.");
                 }
 
-                normals.Add(numOps.FromDouble(ParseDouble(parts[1], "normal X")));
-                normals.Add(numOps.FromDouble(ParseDouble(parts[2], "normal Y")));
-                normals.Add(numOps.FromDouble(ParseDouble(parts[3], "normal Z")));
+                normals.Add(ParseDouble(parts[1], "normal X"));
+                normals.Add(ParseDouble(parts[2], "normal Y"));
+                normals.Add(ParseDouble(parts[3], "normal Z"));
                 continue;
             }
 
@@ -119,8 +118,8 @@ public static class ObjMeshIO
                     throw new FormatException("OBJ texture coordinate line must have at least 2 components.");
                 }
 
-                uvs.Add(numOps.FromDouble(ParseDouble(parts[1], "texture U")));
-                uvs.Add(numOps.FromDouble(ParseDouble(parts[2], "texture V")));
+                uvs.Add(ParseDouble(parts[1], "texture U"));
+                uvs.Add(ParseDouble(parts[2], "texture V"));
                 continue;
             }
 
@@ -139,12 +138,12 @@ public static class ObjMeshIO
                     if (faceVertex.TextureIndex >= 0 && !hasFaceUvs)
                     {
                         hasFaceUvs = true;
-                        EnsureUvStorage(finalUvs, finalVertices.Count / 3, numOps);
+                        EnsureUvStorage(finalUvs, finalVertices.Count / 3);
                     }
                     if (faceVertex.NormalIndex >= 0 && !hasFaceNormals)
                     {
                         hasFaceNormals = true;
-                        EnsureNormalStorage(finalNormals, finalVertices.Count / 3, numOps);
+                        EnsureNormalStorage(finalNormals, finalVertices.Count / 3);
                     }
 
                     int finalIndex;
@@ -163,7 +162,7 @@ public static class ObjMeshIO
                             }
                             else
                             {
-                                AppendDefaultUv(finalUvs, numOps);
+                                AppendDefaultUv(finalUvs);
                             }
                         }
 
@@ -175,7 +174,7 @@ public static class ObjMeshIO
                             }
                             else
                             {
-                                AppendDefaultNormal(finalNormals, numOps);
+                                AppendDefaultNormal(finalNormals);
                             }
                         }
 
@@ -192,7 +191,7 @@ public static class ObjMeshIO
             }
         }
 
-        var verticesTensor = new Tensor<T>(finalVertices.ToArray(), new[] { finalVertices.Count / 3, 3 });
+        var verticesTensor = new Tensor<double>(finalVertices.ToArray(), new[] { finalVertices.Count / 3, 3 }).Cast<T>();
         var facesTensor = new Tensor<int>(faceIndices.ToArray(), new[] { faceIndices.Count / 3, 3 });
 
         Tensor<T>? vertexNormals = null;
@@ -201,15 +200,15 @@ public static class ObjMeshIO
 
         if (hasFaceNormals)
         {
-            vertexNormals = new Tensor<T>(finalNormals.ToArray(), new[] { finalNormals.Count / 3, 3 });
+            vertexNormals = new Tensor<double>(finalNormals.ToArray(), new[] { finalNormals.Count / 3, 3 }).Cast<T>();
         }
         if (hasFaceUvs)
         {
-            vertexUvs = new Tensor<T>(finalUvs.ToArray(), new[] { finalUvs.Count / 2, 2 });
+            vertexUvs = new Tensor<double>(finalUvs.ToArray(), new[] { finalUvs.Count / 2, 2 }).Cast<T>();
         }
         if (hasVertexColors && colorChannels > 0)
         {
-            vertexColorsTensor = new Tensor<T>(finalColors.ToArray(), new[] { finalColors.Count / colorChannels, colorChannels });
+            vertexColorsTensor = new Tensor<double>(finalColors.ToArray(), new[] { finalColors.Count / colorChannels, colorChannels }).Cast<T>();
         }
 
         var mesh = new TriangleMeshData<T>(verticesTensor, facesTensor, vertexNormals, vertexColorsTensor, vertexUvs);
@@ -235,9 +234,8 @@ public static class ObjMeshIO
             throw new FileNotFoundException("OBJ file not found.", path);
         }
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var points = new List<T>();
-        var colors = new List<T>();
+        var points = new List<double>();
+        var colors = new List<double>();
         int colorChannels = 0;
 
         foreach (var rawLine in File.ReadLines(path))
@@ -254,9 +252,9 @@ public static class ObjMeshIO
                 continue;
             }
 
-            points.Add(numOps.FromDouble(ParseDouble(parts[1], "vertex X")));
-            points.Add(numOps.FromDouble(ParseDouble(parts[2], "vertex Y")));
-            points.Add(numOps.FromDouble(ParseDouble(parts[3], "vertex Z")));
+            points.Add(ParseDouble(parts[1], "vertex X"));
+            points.Add(ParseDouble(parts[2], "vertex Y"));
+            points.Add(ParseDouble(parts[3], "vertex Z"));
 
             int detectedColorChannels = DetectColorChannels(parts.Length);
             if (detectedColorChannels > 0)
@@ -270,17 +268,17 @@ public static class ObjMeshIO
                     throw new FormatException("OBJ vertex color channel count is inconsistent.");
                 }
 
-                AppendVertexColors(colors, parts, colorChannels, numOps);
+                AppendVertexColors(colors, parts, colorChannels);
             }
             else if (colorChannels > 0)
             {
-                AppendDefaultColors(colors, colorChannels, numOps);
+                AppendDefaultColors(colors, colorChannels);
             }
         }
 
         int pointCount = points.Count / 3;
         int featureDim = 3 + colorChannels;
-        var data = new T[pointCount * featureDim];
+        var data = new double[pointCount * featureDim];
 
         for (int i = 0; i < pointCount; i++)
         {
@@ -300,7 +298,7 @@ public static class ObjMeshIO
             }
         }
 
-        var tensor = new Tensor<T>(data, new[] { pointCount, featureDim });
+        var tensor = new Tensor<double>(data, new[] { pointCount, featureDim }).Cast<T>();
         return new PointCloudData<T>(tensor);
     }
 
@@ -323,14 +321,15 @@ public static class ObjMeshIO
             throw new ArgumentException("Path cannot be null or empty.", nameof(path));
         }
 
-        var numOps = MathHelper.GetNumericOperations<T>();
         using var writer = new StreamWriter(path);
 
-        var vertices = mesh.Vertices.Data.Span;
+        var verticesTensor = mesh.Vertices.Cast<double>();
+        var vertices = (verticesTensor.IsContiguous ? verticesTensor : verticesTensor.Contiguous()).AsSpan();
         var vertexCount = mesh.NumVertices;
 
-        Tensor<T>? colors = includeColors ? mesh.VertexColors : null;
-        int colorChannels = colors == null ? 0 : colors.Shape[1];
+        Tensor<double>? colorsTensor = includeColors && mesh.VertexColors != null ? mesh.VertexColors.Cast<double>() : null;
+        var colorsSpan = colorsTensor != null ? (colorsTensor.IsContiguous ? colorsTensor : colorsTensor.Contiguous()).AsSpan() : default;
+        int colorChannels = colorsTensor == null ? 0 : colorsTensor.Shape[1];
 
         for (int i = 0; i < vertexCount; i++)
         {
@@ -338,11 +337,11 @@ public static class ObjMeshIO
             string line = string.Format(
                 CultureInfo.InvariantCulture,
                 "v {0} {1} {2}",
-                numOps.ToDouble(vertices[offset]),
-                numOps.ToDouble(vertices[offset + 1]),
-                numOps.ToDouble(vertices[offset + 2]));
+                vertices[offset],
+                vertices[offset + 1],
+                vertices[offset + 2]);
 
-            if (colors != null && colorChannels > 0)
+            if (colorsTensor != null && colorChannels > 0)
             {
                 int colorOffset = i * colorChannels;
                 for (int c = 0; c < colorChannels; c++)
@@ -350,46 +349,48 @@ public static class ObjMeshIO
                     line += string.Format(
                         CultureInfo.InvariantCulture,
                         " {0}",
-                        numOps.ToDouble(colors.Data.Span[colorOffset + c]));
+                        colorsSpan[colorOffset + c]);
                 }
             }
 
             writer.WriteLine(line);
         }
 
-        Tensor<T>? normals = includeNormals ? mesh.VertexNormals : null;
-        if (normals != null)
+        Tensor<double>? normalsTensor = includeNormals && mesh.VertexNormals != null ? mesh.VertexNormals.Cast<double>() : null;
+        if (normalsTensor != null)
         {
+            var normalsSpan = (normalsTensor.IsContiguous ? normalsTensor : normalsTensor.Contiguous()).AsSpan();
             for (int i = 0; i < vertexCount; i++)
             {
                 int offset = i * 3;
                 writer.WriteLine(string.Format(
                     CultureInfo.InvariantCulture,
                     "vn {0} {1} {2}",
-                    numOps.ToDouble(normals.Data.Span[offset]),
-                    numOps.ToDouble(normals.Data.Span[offset + 1]),
-                    numOps.ToDouble(normals.Data.Span[offset + 2])));
+                    normalsSpan[offset],
+                    normalsSpan[offset + 1],
+                    normalsSpan[offset + 2]));
             }
         }
 
-        Tensor<T>? uvs = includeUvs ? mesh.VertexUVs : null;
-        if (uvs != null)
+        Tensor<double>? uvsTensor = includeUvs && mesh.VertexUVs != null ? mesh.VertexUVs.Cast<double>() : null;
+        if (uvsTensor != null)
         {
+            var uvsSpan = (uvsTensor.IsContiguous ? uvsTensor : uvsTensor.Contiguous()).AsSpan();
             for (int i = 0; i < vertexCount; i++)
             {
                 int offset = i * 2;
                 writer.WriteLine(string.Format(
                     CultureInfo.InvariantCulture,
                     "vt {0} {1}",
-                    numOps.ToDouble(uvs.Data.Span[offset]),
-                    numOps.ToDouble(uvs.Data.Span[offset + 1])));
+                    uvsSpan[offset],
+                    uvsSpan[offset + 1]));
             }
         }
 
-        var faces = mesh.Faces.Data.Span;
+        var faces = (mesh.Faces.IsContiguous ? mesh.Faces : mesh.Faces.Contiguous()).AsSpan();
         var faceCount = mesh.NumFaces;
-        bool hasNormals = normals != null;
-        bool hasUvs = uvs != null;
+        bool hasNormals = normalsTensor != null;
+        bool hasUvs = uvsTensor != null;
 
         for (int f = 0; f < faceCount; f++)
         {
@@ -431,7 +432,6 @@ public static class ObjMeshIO
             throw new ArgumentException("Path cannot be null or empty.", nameof(path));
         }
 
-        var numOps = MathHelper.GetNumericOperations<T>();
         int featureDim = pointCloud.NumFeatures;
         if (featureDim < 3)
         {
@@ -439,6 +439,8 @@ public static class ObjMeshIO
         }
 
         int colorOffset = includeColors && featureDim >= 6 ? 3 : -1;
+        var pointsTensor = pointCloud.Points.Cast<double>();
+        var pointsSpan = (pointsTensor.IsContiguous ? pointsTensor : pointsTensor.Contiguous()).AsSpan();
 
         using var writer = new StreamWriter(path);
         for (int i = 0; i < pointCloud.NumPoints; i++)
@@ -447,18 +449,18 @@ public static class ObjMeshIO
             string line = string.Format(
                 CultureInfo.InvariantCulture,
                 "v {0} {1} {2}",
-                numOps.ToDouble(pointCloud.Points.Data.Span[offset]),
-                numOps.ToDouble(pointCloud.Points.Data.Span[offset + 1]),
-                numOps.ToDouble(pointCloud.Points.Data.Span[offset + 2]));
+                pointsSpan[offset],
+                pointsSpan[offset + 1],
+                pointsSpan[offset + 2]);
 
             if (colorOffset >= 0)
             {
                 line += string.Format(
                     CultureInfo.InvariantCulture,
                     " {0} {1} {2}",
-                    numOps.ToDouble(pointCloud.Points.Data.Span[offset + colorOffset]),
-                    numOps.ToDouble(pointCloud.Points.Data.Span[offset + colorOffset + 1]),
-                    numOps.ToDouble(pointCloud.Points.Data.Span[offset + colorOffset + 2]));
+                    pointsSpan[offset + colorOffset],
+                    pointsSpan[offset + colorOffset + 1],
+                    pointsSpan[offset + colorOffset + 2]);
             }
 
             writer.WriteLine(line);
@@ -492,29 +494,29 @@ public static class ObjMeshIO
         return 0;
     }
 
-    private static void EnsureColorStorage<T>(List<T> colors, int existingVertices, int channels, INumericOperations<T> numOps)
+    private static void EnsureColorStorage(List<double> colors, int existingVertices, int channels)
     {
         int target = existingVertices * channels;
         while (colors.Count < target)
         {
-            colors.Add(numOps.Zero);
+            colors.Add(0.0);
         }
     }
 
-    private static void AppendVertexColors<T>(List<T> colors, string[] parts, int channels, INumericOperations<T> numOps)
+    private static void AppendVertexColors(List<double> colors, string[] parts, int channels)
     {
         int start = 4;
         for (int i = 0; i < channels; i++)
         {
-            colors.Add(numOps.FromDouble(ParseDouble(parts[start + i], "vertex color")));
+            colors.Add(ParseDouble(parts[start + i], "vertex color"));
         }
     }
 
-    private static void AppendDefaultColors<T>(List<T> colors, int channels, INumericOperations<T> numOps)
+    private static void AppendDefaultColors(List<double> colors, int channels)
     {
         for (int i = 0; i < channels; i++)
         {
-            colors.Add(numOps.Zero);
+            colors.Add(0.0);
         }
     }
 
@@ -594,35 +596,35 @@ public static class ObjMeshIO
         }
     }
 
-    private static void EnsureUvStorage<T>(List<T> uvs, int existingVertices, INumericOperations<T> numOps)
+    private static void EnsureUvStorage(List<double> uvs, int existingVertices)
     {
         int target = existingVertices * 2;
         while (uvs.Count < target)
         {
-            uvs.Add(numOps.Zero);
+            uvs.Add(0.0);
         }
     }
 
-    private static void EnsureNormalStorage<T>(List<T> normals, int existingVertices, INumericOperations<T> numOps)
+    private static void EnsureNormalStorage(List<double> normals, int existingVertices)
     {
         int target = existingVertices * 3;
         while (normals.Count < target)
         {
-            normals.Add(numOps.Zero);
+            normals.Add(0.0);
         }
     }
 
-    private static void AppendDefaultUv<T>(List<T> uvs, INumericOperations<T> numOps)
+    private static void AppendDefaultUv(List<double> uvs)
     {
-        uvs.Add(numOps.Zero);
-        uvs.Add(numOps.Zero);
+        uvs.Add(0.0);
+        uvs.Add(0.0);
     }
 
-    private static void AppendDefaultNormal<T>(List<T> normals, INumericOperations<T> numOps)
+    private static void AppendDefaultNormal(List<double> normals)
     {
-        normals.Add(numOps.Zero);
-        normals.Add(numOps.Zero);
-        normals.Add(numOps.Zero);
+        normals.Add(0.0);
+        normals.Add(0.0);
+        normals.Add(0.0);
     }
 
     private static void TriangulateFace(List<int> polygon, List<int> indices)

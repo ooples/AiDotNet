@@ -90,14 +90,14 @@ public class LinearProjector<T> : IProjectorHead<T>, AiDotNet.Models.Parameters.
 
         // Xavier/Glorot initialization for linear layer
         var stddev = Math.Sqrt(2.0 / (inputDim + outputDim));
-        var weightData = new T[inputDim * outputDim];
+        var weightData = new double[inputDim * outputDim];
 
         for (int i = 0; i < weightData.Length; i++)
         {
-            weightData[i] = NumOps.FromDouble(random.NextGaussian() * stddev);
+            weightData[i] = random.NextGaussian() * stddev;
         }
 
-        _weight = new Tensor<T>(weightData, [inputDim, outputDim]);
+        _weight = new Tensor<double>(weightData, [inputDim, outputDim]).Cast<T>();
 
         if (_useBias)
         {

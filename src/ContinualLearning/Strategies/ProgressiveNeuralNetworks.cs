@@ -238,17 +238,16 @@ public class ProgressiveNeuralNetworks<T, TInput, TOutput> : ContinualLearningSt
     /// </summary>
     private Vector<T> InitializeLateralWeights(int size)
     {
-        var weights = new Vector<T>(size);
-        double scale = Convert.ToDouble(_lateralInitScale);
+        double scale = NumOps.ToDouble(_lateralInitScale);
+        var values = new double[size];
 
         for (int i = 0; i < size; i++)
         {
             // Small random initialization
-            double value = (RandomHelper.ThreadSafeRandom.NextDouble() - 0.5) * 2 * scale;
-            weights[i] = NumOps.FromDouble(value);
+            values[i] = (RandomHelper.ThreadSafeRandom.NextDouble() - 0.5) * 2 * scale;
         }
 
-        return weights;
+        return new Tensor<double>(values, new[] { size }).Cast<T>().ToVector();
     }
 
     /// <inheritdoc/>

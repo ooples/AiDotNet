@@ -265,21 +265,17 @@ public class VariationalContinualLearning<T> : IContinualLearningStrategy<T>
             return network.GetParameters();
         }
 
-        var samples = new Vector<T>(_posteriorMean.Length);
-
-        for (int i = 0; i < _posteriorMean.Length; i++)
+        int n = _posteriorMean.Length;
+        var epsDouble = new double[n];
+        for (int i = 0; i < n; i++)
         {
-            // Sample from N(μ, σ²) using reparameterization trick
-            // w = μ + σ * ε, where ε ~ N(0, 1)
-            var epsilon = SampleStandardNormal();
-            var sigma = Sqrt(Exp(_posteriorLogVar[i]));
-            var sample = _numOps.Add(
-                _posteriorMean[i],
-                _numOps.Multiply(sigma, _numOps.FromDouble(epsilon)));
-            samples[i] = sample;
+            epsDouble[i] = SampleStandardNormal();
         }
 
-        return samples;
+        // Sample from N(μ, σ²) using reparameterization trick: w = μ + σ * ε, where ε ~ N(0, 1)
+        var eps = new Tensor<double>(epsDouble, new[] { n }).Cast<T>();
+        var sigma = Engine.TensorSqrt(Engine.TensorExp(_posteriorLogVar.AsTensor()));
+        return Engine.TensorAdd(_posteriorMean.AsTensor(), Engine.TensorMultiply(sigma, eps)).AsVector();
     }
 
     /// <summary>

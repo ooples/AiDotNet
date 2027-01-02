@@ -263,14 +263,14 @@ public partial class MLPProjector<T> : IProjectorHead<T>, AiDotNet.Models.Parame
     {
         // He/Kaiming initialization for ReLU
         var stddev = Math.Sqrt(2.0 / fanIn);
-        var data = new T[fanIn * fanOut];
+        var data = new double[fanIn * fanOut];
 
         for (int i = 0; i < data.Length; i++)
         {
-            data[i] = NumOps.FromDouble(random.NextGaussian() * stddev);
+            data[i] = random.NextGaussian() * stddev;
         }
 
-        return new Tensor<T>(data, [fanIn, fanOut]);
+        return new Tensor<double>(data, [fanIn, fanOut]).Cast<T>();
     }
 
     private Tensor<T> InitializeZeros(int size)

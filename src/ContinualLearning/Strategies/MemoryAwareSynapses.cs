@@ -607,12 +607,12 @@ public class MemoryAwareSynapses<T, TInput, TOutput> : ContinualLearningStrategy
                     for (int p = 0; p < numProjections; p++)
                     {
                         // Generate random unit direction vector
-                        var randomDir = new Vector<T>(outputVec.Length);
+                        var randVals = new double[outputVec.Length];
                         double normSquared = 0;
                         for (int j = 0; j < outputVec.Length; j++)
                         {
                             double randVal = RandomHelper.ThreadSafeRandom.NextDouble() * 2.0 - 1.0;
-                            randomDir[j] = NumOps.FromDouble(randVal);
+                            randVals[j] = randVal;
                             normSquared += randVal * randVal;
                         }
 
@@ -620,8 +620,14 @@ public class MemoryAwareSynapses<T, TInput, TOutput> : ContinualLearningStrategy
                         double norm = Math.Sqrt(normSquared);
                         if (norm > 1e-8)
                         {
-                            randomDir = Engine.Divide(randomDir, NumOps.FromDouble(norm));
+                            double invNorm = 1.0 / norm;
+                            for (int j = 0; j < randVals.Length; j++)
+                            {
+                                randVals[j] *= invNorm;
+                            }
                         }
+
+                        var randomDir = new Tensor<double>(randVals, new[] { outputVec.Length }).Cast<T>().ToVector();
 
                         // Compute gradient with respect to random projection
                         var paramGrads = gradModel.ComputeParameterGradients(input, randomDir);

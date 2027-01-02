@@ -311,8 +311,8 @@ public class PackNet<T, TInput, TOutput> : ContinualLearningStrategyBase<T, TInp
     private bool[] ComputeTaskMask(Vector<T> importance, Vector<T> parameters)
     {
         var mask = new bool[parameters.Length];
-        double pruneRatio = Convert.ToDouble(_pruningRatio);
-        double minMagnitude = Convert.ToDouble(_minWeightMagnitude);
+        double pruneRatio = NumOps.ToDouble(_pruningRatio);
+        double minMagnitude = NumOps.ToDouble(_minWeightMagnitude);
 
         // Get indices of available parameters only
         var ownership = _parameterOwnership ?? throw new InvalidOperationException("Parameter ownership not initialized.");
@@ -331,9 +331,12 @@ public class PackNet<T, TInput, TOutput> : ContinualLearningStrategyBase<T, TInp
             return mask;
         }
 
+        var importanceDouble = importance.AsTensor().Cast<double>().ToArray();
+        var parametersDouble = parameters.AsTensor().Cast<double>().ToArray();
+
         // Sort available parameters by importance
         var sortedIndices = availableIndices
-            .OrderByDescending(i => Convert.ToDouble(importance[i]))
+            .OrderByDescending(i => importanceDouble[i])
             .ToList();
 
         // Keep top (1 - pruneRatio) fraction
@@ -343,7 +346,7 @@ public class PackNet<T, TInput, TOutput> : ContinualLearningStrategyBase<T, TInp
         for (int i = 0; i < keepCount; i++)
         {
             int paramIdx = sortedIndices[i];
-            double magnitude = Math.Abs(Convert.ToDouble(parameters[paramIdx]));
+            double magnitude = Math.Abs(parametersDouble[paramIdx]);
 
             // Only keep if above minimum magnitude
             if (magnitude >= minMagnitude)

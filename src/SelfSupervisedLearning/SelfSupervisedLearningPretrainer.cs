@@ -34,19 +34,20 @@ internal static class SelfSupervisedLearningPretrainer
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
-            double epochLoss = 0;
-            int batches = 0;
+            var batchLosses = new List<T>();
             for (int start = 0; start < n; start += b)
             {
                 int count = Math.Min(b, n - start);
                 var batch = Slice(data, start, count, d, numOps);
                 var stepResult = method.TrainStep(batch);
-                epochLoss += numOps.ToDouble(stepResult.Loss);
-                batches++;
+                batchLosses.Add(stepResult.Loss);
                 steps++;
             }
 
-            epochLosses.Add(batches > 0 ? epochLoss / batches : 0.0);
+            double epochLoss = batchLosses.Count > 0
+                ? AiDotNetEngine.Current.TensorMean(new Tensor<T>(batchLosses.ToArray(), new[] { batchLosses.Count }).Cast<double>())
+                : 0.0;
+            epochLosses.Add(epochLoss);
         }
 
         // Collapse check: spread of the encoder's representations across a batch.
