@@ -898,17 +898,16 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> AddSmallPerturbation(Tensor<T> input)
     {
-        var inputVec = input.ToVector();
-        var perturbed = new T[inputVec.Length];
-
-        for (int i = 0; i < inputVec.Length; i++)
+        var rawNoise = new double[input.Length];
+        for (int i = 0; i < rawNoise.Length; i++)
         {
-            double val = NumOps.ToDouble(inputVec[i]);
-            double noise = (_random.NextDouble() - 0.5) * 0.01 * Math.Abs(val + 1e-6);
-            perturbed[i] = NumOps.FromDouble(val + noise);
+            rawNoise[i] = (_random.NextDouble() - 0.5) * 0.01;
         }
-
-        return new Tensor<T>(input._shape, new Vector<T>(perturbed));
+        var noiseScale = new Tensor<T>(input._shape, new Vector<T>(Array.ConvertAll(rawNoise, NumOps.FromDouble)));
+        var shifted = Engine.TensorAddScalar(input, NumOps.FromDouble(1e-6));
+        var scale = Engine.TensorAbs(shifted);
+        var noise = Engine.TensorMultiply(noiseScale, scale);
+        return Engine.TensorAdd(input, noise);
     }
 
     #endregion
