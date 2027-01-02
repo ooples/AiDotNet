@@ -230,13 +230,14 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
     {
         // Initialize with truncated normal distribution (std=0.02 from paper)
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
-        for (int i = 0; i < _relativePositionBiasTable.Length; i++)
+        int length = _relativePositionBiasTable.Length;
+        var values = new double[length];
+        for (int i = 0; i < length; i++)
         {
-            double value = random.NextGaussian(0, 0.02);
-            // Truncate to [-0.04, 0.04]
-            value = Math.Max(-0.04, Math.Min(0.04, value));
-            _relativePositionBiasTable[i] = NumOps.FromDouble(value);
+            values[i] = random.NextGaussian(0, 0.02);
         }
+        var raw = new Tensor<double>(values, _relativePositionBiasTable.Shape.ToArray());
+        Engine.TensorClamp(raw, -0.04, 0.04).Cast<T>().AsSpan().CopyTo(_relativePositionBiasTable.AsWritableSpan());
     }
 
     private static int[,] ComputeRelativePositionIndex(int windowSize)

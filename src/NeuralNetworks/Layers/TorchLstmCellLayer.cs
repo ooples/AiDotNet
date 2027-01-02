@@ -70,11 +70,8 @@ public sealed partial class TorchLstmCellLayer<T> : LayerBase<T>, IShapeContract
         {
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>()) layer.Forward(new Tensor<T>(new[] { 1, input }));
             var w = layer.GetWeights(); var b = layer.GetBiases();
-            for (int g = 0; g < gates; g++)
-            {
-                b[g] = NumOps.FromDouble(biases[g]);
-                for (int i = 0; i < input; i++) w[i, g] = NumOps.FromDouble(weights[g * input + i]);
-            }
+            new Tensor<double>(biases, new[] { gates }).Cast<T>().AsSpan().CopyTo(b.AsWritableSpan());
+            Engine.TensorTranspose(new Tensor<double>(weights, new[] { gates, input }).Cast<T>()).AsSpan().CopyTo(w.AsWritableSpan());
             Engine.InvalidatePersistentTensor(w); Engine.InvalidatePersistentTensor(b);
         }
         Load(_input, _inputSize, weightIh, biasIh); Load(_recurrent, _hiddenSize, weightHh, biasHh);

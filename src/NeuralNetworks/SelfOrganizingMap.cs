@@ -168,18 +168,20 @@ public partial class SelfOrganizingMap<T> : VectorModelLayoutBase<T>
     {
         int n = _mapWidth * _mapHeight;
         var rand = RandomHelper.CreateSeededRandom(_initSeed);
+        var raw = new double[n * _inputDimension];
         for (int i = 0; i < n; i++)
         {
             // Per-neuron spread: shift this neuron's prototype along a distinct coordinate band so the
             // map covers the space and different inputs resolve to different BMUs even before training.
             double neuronShift = (double)i / Math.Max(1, n - 1);
+            int rowOffset = i * _inputDimension;
             for (int j = 0; j < _inputDimension; j++)
             {
                 double baseVal = rand.NextDouble();
-                double biased = 0.5 * baseVal + 0.5 * ((neuronShift + baseVal) % 1.0);
-                _weights[i, j] = NumOps.FromDouble(biased);
+                raw[rowOffset + j] = 0.5 * baseVal + 0.5 * ((neuronShift + baseVal) % 1.0);
             }
         }
+        Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(_weights.AsWritableSpan());
     }
 
     /// <summary>The shared map over this model's codebook, with SOM_PAK's schedules over <c>TotalEpochs</c> steps.</summary>

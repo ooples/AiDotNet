@@ -566,29 +566,23 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
             : Random;
 
         // Initialize reservoir weights with sparse random connections
-        for (int i = 0; i < _reservoirSize; i++)
+        var resData = new double[_reservoirSize * _reservoirSize];
+        for (int i = 0; i < resData.Length; i++)
         {
-            for (int j = 0; j < _reservoirSize; j++)
+            if (random.NextDouble() < _connectionProbability)
             {
-                if (random.NextDouble() < _connectionProbability)
-                {
-                    _reservoirWeights[i, j] = NumOps.FromDouble(random.NextDouble() - 0.5);
-                }
-                else
-                {
-                    _reservoirWeights[i, j] = NumOps.Zero;
-                }
+                resData[i] = random.NextDouble() - 0.5;
             }
         }
+        Engine.TensorCopy(new Tensor<double>(resData, _reservoirWeights._shape).Cast<T>(), _reservoirWeights);
 
         // Initialize input weights so inputs influence reservoir state
-        for (int i = 0; i < _reservoirSize; i++)
+        var inData = new double[_reservoirSize * _inputSize];
+        for (int i = 0; i < inData.Length; i++)
         {
-            for (int j = 0; j < _inputSize; j++)
-            {
-                _inputWeights[i, j] = NumOps.FromDouble(random.NextDouble() - 0.5);
-            }
+            inData[i] = random.NextDouble() - 0.5;
         }
+        Engine.TensorCopy(new Tensor<double>(inData, _inputWeights._shape).Cast<T>(), _inputWeights);
 
         // Scale the reservoir weights to achieve the desired spectral radius
         // A SPARSE RESERVOIR CAN COME OUT ALL ZERO, and then there is nothing to scale. With a low

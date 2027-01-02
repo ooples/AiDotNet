@@ -588,11 +588,9 @@ public partial class RBFLayer<T> : LayerBase<T>, IShapeContract
         // Widths are RBF-specific, not Xavier. Uniform(0, 1) could draw a width near 0: epsilon = 1/(2·width²)
         // then exceeds the exponent float can hold (about 88 at width 0.075), exp(-epsilon·d²) is exactly 0 for any
         // input off the centre, and the unit is dead from the start - every input gave the same all-zero output.
-        var widthSpan = _widths.AsWritableSpan();
         if (_widthInitialization == RbfWidthInitialization.Uniform)
         {
-            for (int i = 0; i < widthSpan.Length; i++)
-                widthSpan[i] = NumOps.FromDouble(Random.NextDouble());
+            Engine.TensorCopy(Engine.TensorRandomUniformRange<T>(_widths._shape, NumOps.Zero, NumOps.One, Random.Next()), _widths);
         }
         else if (_widthInitialization == RbfWidthInitialization.StandardizedInput)
             _widths.Fill(NumOps.FromDouble(Math.Sqrt(_inputSize)));

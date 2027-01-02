@@ -38,7 +38,7 @@ public partial class SnakeLayer<T> : LayerBase<T>
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
         _channels = channels;
         _alpha = new Tensor<T>(new[] { channels });
-        for (int c = 0; c < channels; c++) _alpha[c] = NumOps.One;
+        _alpha.Fill(NumOps.One);
         RegisterTrainableParameter(_alpha, PersistentTensorRole.Weights);
     }
 
@@ -64,7 +64,7 @@ public partial class SnakeLayer<T> : LayerBase<T>
     internal void LoadAlpha(double[] alpha)
     {
         if (alpha.Length != _channels) throw new ArgumentException($"Expected {_channels} values, got {alpha.Length}.", nameof(alpha));
-        for (int c = 0; c < _channels; c++) _alpha[c] = NumOps.FromDouble(alpha[c]);
+        Engine.TensorCopy(new Tensor<double>(alpha, new[] { _channels }).Cast<T>(), _alpha);
         Engine.InvalidatePersistentTensor(_alpha);
     }
 
