@@ -501,9 +501,12 @@ public class ActiveLearningSampler<T> : DataSamplerBase
 
     private IEnumerable<int> SelectByUncertainty(List<int> candidates, int numToSelect)
     {
+        var scoreDoubles = _uncertaintyScores.Length > 0
+            ? new Tensor<T>(_uncertaintyScores, new[] { _uncertaintyScores.Length }).Cast<double>().ToArray()
+            : Array.Empty<double>();
         // Sort by uncertainty (descending) and take top N
         return candidates
-            .OrderByDescending(i => NumOps.ToDouble(_uncertaintyScores[i]))
+            .OrderByDescending(i => scoreDoubles[i])
             .Take(numToSelect);
     }
 

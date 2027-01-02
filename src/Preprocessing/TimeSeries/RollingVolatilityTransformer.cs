@@ -200,10 +200,8 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                     {
                         case EdgeHandling.NaN:
                             int measuresCount = CountEnabledMeasures() * inputFeatures;
-                            for (int i = 0; i < measuresCount; i++)
-                            {
-                                output[outT, outputIdx++] = GetNaN();
-                            }
+                            FillRowNaN(output, outT, outputIdx, measuresCount);
+                            outputIdx += measuresCount;
                             continue;
 
                         case EdgeHandling.Partial:
@@ -600,10 +598,8 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
                     {
                         case EdgeHandling.NaN:
                             int measuresCount = featuresPerWindowFeature * inputFeatures;
-                            for (int i = 0; i < measuresCount; i++)
-                            {
-                                output[outT, outputIdx++] = GetNaN();
-                            }
+                            FillRowNaN(output, outT, outputIdx, measuresCount);
+                            outputIdx += measuresCount;
                             continue;
 
                         case EdgeHandling.Partial:
@@ -961,22 +957,7 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
 
     private double[] ExtractWindowWithSize(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
     {
-        // For partial windows, we only extract available data
-        int actualSize = Math.Min(effectiveSize, endTime + 1);
-        actualSize = Math.Max(1, actualSize); // At least 1 element
-
-        int startTime = endTime - actualSize + 1;
-        var window = new double[actualSize];
-
-        for (int i = 0; i < actualSize; i++)
-        {
-            int t = startTime + i;
-            window[i] = t < 0
-                ? double.NaN
-                : NumOps.ToDouble(GetValue(data, t, feature));
-        }
-
-        return window;
+        return ExtractWindowWithSizeDouble(data, endTime, feature, requestedSize, Math.Max(1, effectiveSize));
     }
 
     #endregion

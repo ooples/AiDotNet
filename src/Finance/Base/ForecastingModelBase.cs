@@ -1222,6 +1222,47 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         return true;
     }
 
+    /// <summary>
+    /// Computes sample quantiles using Engine tensor operations, padding shorter samples with zeros
+    /// and returning an empty/zero tensor when samples, horizon, or quantiles are empty.
+    /// </summary>
+    private protected Tensor<T> ComputeSortedSampleQuantiles(List<Tensor<T>> samples, double[] quantiles, int horizon)
+    {
+        if (TrySortedSampleQuantiles(samples, quantiles, horizon, out var sortedQuantiles))
+            return sortedQuantiles;
+
+        if (samples.Count == 0 || horizon <= 0 || quantiles.Length == 0)
+            return new Tensor<T>(new[] { 1, horizon, quantiles.Length });
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var rows = new Tensor<T>[samples.Count];
+        for (int s = 0; s < samples.Count; s++)
+        {
+            var flat = Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length });
+            if (samples[s].Length >= horizon)
+            {
+                rows[s] = Engine.TensorNarrow(flat, 0, 0, horizon);
+            }
+            else
+            {
+                var padded = new Tensor<T>(new[] { horizon });
+                if (samples[s].Length > 0)
+                    flat.Data.Span.CopyTo(padded.Data.Span);
+                rows[s] = padded;
+            }
+        }
+        var grid = Engine.TensorStack(rows, 0);
+        var sorted = Engine.TensorSort(grid, 0, false).Values;
+        var pickedRows = new Tensor<T>[quantiles.Length];
+        for (int q = 0; q < quantiles.Length; q++)
+        {
+            int idx = Math.Max(0, Math.Min((int)(quantiles[q] * samples.Count), samples.Count - 1));
+            pickedRows[q] = Engine.TensorNarrow(sorted, 0, idx, 1);
+        }
+        var chosen = Engine.TensorConcatenate(pickedRows, 0);
+        return Engine.Reshape(Engine.TensorTranspose(chosen).Contiguous(), new[] { 1, horizon, quantiles.Length });
+    }
+
     /// <summary>Requires a numNodes x numNodes adjacency matrix when one is given (shared by the graph models).</summary>
     private protected static void RequireAdjacencyNodeCount(Tensor<T>? adjacency, int numNodes, string paramName)
     {

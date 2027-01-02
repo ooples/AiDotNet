@@ -99,7 +99,7 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
 
         int seqLen = _options.MaxSequenceLength;
         var featuresData = new int[totalSamples * seqLen];
-        var labelsData = new T[totalSamples * _numClasses];
+        var labelsRaw = new double[totalSamples * _numClasses];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -111,19 +111,19 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             if (isRegression)
             {
                 // STS-B: store regression score directly (0-5 range)
-                labelsData[i] = NumOps.FromDouble(labelValues[i]);
+                labelsRaw[i] = labelValues[i];
             }
             else
             {
                 // Classification: one-hot encoding
                 int label = Math.Min((int)labelValues[i], _numClasses - 1);
                 if (label >= 0)
-                    labelsData[i * _numClasses + label] = NumOps.One;
+                    labelsRaw[i * _numClasses + label] = 1.0;
             }
         }
 
         LoadedFeatures = new Tensor<int>(featuresData, new[] { totalSamples, seqLen }).Cast<T>();
-        LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, _numClasses });
+        LoadedLabels = new Tensor<double>(labelsRaw, new[] { totalSamples, _numClasses }).Cast<T>();
         InitializeIndices(totalSamples);
     }
 

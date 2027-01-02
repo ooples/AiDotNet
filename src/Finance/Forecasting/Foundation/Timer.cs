@@ -1080,57 +1080,26 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
             }
 
             // Apply temperature scaling
-            var scaled = new Tensor<T>(sample._shape);
-            for (int i = 0; i < sample.Length; i++)
+            Tensor<T> scaled;
+            if (sample.Length == 0)
             {
-                double val = NumOps.ToDouble(sample.Data.Span[i]);
-                double noise = (rand.NextDouble() - 0.5) * temp * 0.1;
-                scaled.Data.Span[i] = NumOps.FromDouble(val + noise);
+                scaled = new Tensor<T>(sample._shape);
+            }
+            else
+            {
+                var noiseArr = new double[sample.Length];
+                double scale = temp * 0.1;
+                for (int i = 0; i < sample.Length; i++)
+                    noiseArr[i] = (rand.NextDouble() - 0.5) * scale;
+                var noiseTensor = new Tensor<T>(sample._shape, new Vector<T>(Array.ConvertAll(noiseArr, NumOps.FromDouble)));
+                scaled = Engine.TensorAdd(sample, noiseTensor);
             }
 
             samples.Add(scaled);
         }
 
         // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-            {
-                if (t < sample.Length)
-                {
-                    values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-                }
-            }
-
-            // Handle case where Forward returns fewer than _forecastHorizon values
-            if (values.Count == 0)
-            {
-                // No samples available for this time step - fill with NaN/zero
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    result.Data.Span[t * quantiles.Length + q] = NumOps.Zero;
-                }
-                continue;
-            }
-
-            values.Sort();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                // Use safe clamping to avoid out-of-range indices
-                int idx = (int)(quantiles[q] * values.Count);
-                idx = Math.Max(0, Math.Min(idx, values.Count - 1));
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-
-        return result;
+        return ComputeSortedSampleQuantiles(samples, quantiles, _forecastHorizon);
     }
 
     /// <summary>
@@ -1157,11 +1126,22 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         }
 
         // Apply mask to input
-        var maskedInput = new Tensor<T>(input._shape);
-        for (int i = 0; i < input.Length; i++)
+        Tensor<T> maskedInput;
+        if (input.Length == 0)
         {
-            var maskVal = i < mask.Length ? NumOps.ToDouble(mask.Data.Span[i]) : 1.0;
-            maskedInput.Data.Span[i] = maskVal > 0.5 ? input.Data.Span[i] : NumOps.Zero;
+            maskedInput = new Tensor<T>(input._shape);
+        }
+        else
+        {
+            var maskFull = new Tensor<T>(new[] { input.Length });
+            maskFull.Fill(NumOps.One);
+            int maskCopyLen = Math.Min(input.Length, mask.Length);
+            if (maskCopyLen > 0)
+                mask.Contiguous().Data.Span.Slice(0, maskCopyLen).CopyTo(maskFull.Data.Span);
+
+            var keep = Engine.TensorGreaterThan(maskFull, NumOps.FromDouble(0.5));
+            var inputFlat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
+            maskedInput = Engine.Reshape(Engine.TensorMultiply(inputFlat, keep), input._shape);
         }
 
         // Forward pass through the network
@@ -1186,11 +1166,12 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
             ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
             : RandomHelper.CreateSecureRandom();
 
+        T one = NumOps.One;
+        T zero = NumOps.Zero;
+        var maskSpan = mask.Data.Span;
         for (int i = 0; i < input.Length; i++)
         {
-            mask.Data.Span[i] = rand.NextDouble() > _maskRatio
-                ? NumOps.FromDouble(1.0)
-                : NumOps.FromDouble(0.0);
+            maskSpan[i] = rand.NextDouble() > _maskRatio ? one : zero;
         }
 
         return mask;

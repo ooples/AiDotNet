@@ -158,7 +158,7 @@ public class CocoDetectionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
         _sampleCount = totalSamples;
         int pixelsPerImage = _imageSize * _imageSize * 3;
         var featuresData = new T[totalSamples * pixelsPerImage];
-        var labelsData = new T[totalSamples * _maxDetections * 5];
+        var labelsRaw = new double[totalSamples * _maxDetections * 5];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -185,16 +185,16 @@ public class CocoDetectionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             {
                 var (classIdx, bx, by, bw, bh) = detections[d];
                 int dOffset = labelOffset + d * 5;
-                labelsData[dOffset + 0] = NumOps.FromDouble(classIdx);
-                labelsData[dOffset + 1] = NumOps.FromDouble(bx);
-                labelsData[dOffset + 2] = NumOps.FromDouble(by);
-                labelsData[dOffset + 3] = NumOps.FromDouble(bw);
-                labelsData[dOffset + 4] = NumOps.FromDouble(bh);
+                labelsRaw[dOffset + 0] = classIdx;
+                labelsRaw[dOffset + 1] = bx;
+                labelsRaw[dOffset + 2] = by;
+                labelsRaw[dOffset + 3] = bw;
+                labelsRaw[dOffset + 4] = bh;
             }
         }
 
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, _imageSize, _imageSize, 3 });
-        LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, _maxDetections, 5 });
+        LoadedLabels = new Tensor<double>(labelsRaw, new[] { totalSamples, _maxDetections, 5 }).Cast<T>();
         InitializeIndices(totalSamples);
     }
 

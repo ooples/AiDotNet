@@ -1172,22 +1172,24 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
             return new Tensor<T>(new[] { _numNodes, _forecastHorizon });
 
         int dataLength = samples[0].Data.Length;
-        var result = new T[dataLength * quantiles.Length];
+        if (dataLength == 0 || quantiles.Length == 0)
+            return new Tensor<T>(new[] { quantiles.Length, _numNodes, _forecastHorizon });
 
-        for (int i = 0; i < dataLength; i++)
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var rows = new Tensor<T>[samples.Count];
+        for (int s = 0; s < samples.Count; s++)
+            rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, dataLength);
+        var grid = Engine.TensorStack(rows, 0);
+        var sorted = Engine.TensorSort(grid, 0, false).Values;
+        var pickedRows = new Tensor<T>[quantiles.Length];
+        for (int q = 0; q < quantiles.Length; q++)
         {
-            var values = samples.Select(s => NumOps.ToDouble(s.Data.Span[i])).OrderBy(v => v).ToArray();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = (int)(quantiles[q] * (values.Length - 1));
-                idx = Math.Max(0, Math.Min(values.Length - 1, idx));
-                result[q * dataLength + i] = NumOps.FromDouble(values[idx]);
-            }
+            int idx = (int)(quantiles[q] * (samples.Count - 1));
+            idx = Math.Max(0, Math.Min(samples.Count - 1, idx));
+            pickedRows[q] = Engine.TensorNarrow(sorted, 0, idx, 1);
         }
-
-        return new Tensor<T>(new[] { quantiles.Length, _numNodes, _forecastHorizon },
-            new Vector<T>(result));
+        var chosen = Engine.TensorConcatenate(pickedRows, 0);
+        return Engine.Reshape(chosen.Contiguous(), new[] { quantiles.Length, _numNodes, _forecastHorizon });
     }
 
     /// <summary>

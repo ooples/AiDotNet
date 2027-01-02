@@ -254,6 +254,9 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         // Compute autocorrelation for the first feature (or average across features)
         var acf = ComputeAutocorrelation(data, maxLag);
 
+        // Convert ACF to double once for peak detection and sorting
+        double[] acfDoubles = ConversionsHelper.ToDoubles<T>(acf);
+
         // Find peaks in ACF that are statistically significant
         var peaks = FindAutocorrelationPeaks(acf, minLag, maxLag);
 
@@ -265,7 +268,7 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
 
         // Take the top N peaks as window sizes
         var windowSizes = peaks
-            .OrderByDescending(p => Math.Abs(NumOps.ToDouble(p.Value)))
+            .OrderByDescending(p => Math.Abs(acfDoubles[p.Lag]))
             .Take(Options.MaxAutoDetectedWindows)
             .Select(p => p.Lag)
             .OrderBy(l => l)
@@ -306,11 +309,9 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         for (int f = 0; f < features; f++)
         {
             // Extract time series for this feature
+            var rawSeries = ExtractSeriesDouble(data, f, timeSteps);
             var series = new double[fftSize];
-            for (int t = 0; t < timeSteps; t++)
-            {
-                series[t] = NumOps.ToDouble(GetValue(data, t, f));
-            }
+            Array.Copy(rawSeries, 0, series, 0, timeSteps);
 
             // Remove mean (detrend)
             double mean = series.Take(timeSteps).Average();
@@ -576,11 +577,7 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         for (int f = 0; f < features; f++)
         {
             // Extract time series
-            var series = new double[timeSteps];
-            for (int t = 0; t < timeSteps; t++)
-            {
-                series[t] = NumOps.ToDouble(GetValue(data, t, f));
-            }
+            var series = ExtractSeriesDouble(data, f, timeSteps);
 
             // Compute rolling mean
             var rollingMean = new double[timeSteps];
@@ -664,7 +661,20 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         int timeSteps = GetTimeSteps(data);
         int features = _inputFeatureCount > 0 ? _inputFeatureCount : 1;
 
-        var acf = new T[maxLag + 1];
+        var acfDoubles = new double[maxLag + 1];
+
+        // Extract each feature series once
+        var featureSeries = new double[features][];
+        var featureMeans = new double[features];
+        var featureVariances = new double[features];
+        for (int f = 0; f < features; f++)
+        {
+            var series = ExtractSeriesDouble(data, f, timeSteps);
+            featureSeries[f] = series;
+            double mean = series.Average();
+            featureMeans[f] = mean;
+            featureVariances[f] = series.Select(x => (x - mean) * (x - mean)).Sum() / timeSteps;
+        }
 
         // Average ACF across all features
         for (int lag = 0; lag <= maxLag; lag++)
@@ -673,21 +683,12 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
 
             for (int f = 0; f < features; f++)
             {
-                // Extract time series for this feature
-                var series = new double[timeSteps];
-                for (int t = 0; t < timeSteps; t++)
-                {
-                    series[t] = NumOps.ToDouble(GetValue(data, t, f));
-                }
-
-                // Compute mean
-                double mean = series.Average();
-
-                // Compute variance
-                double variance = series.Select(x => (x - mean) * (x - mean)).Sum() / timeSteps;
-
+                double variance = featureVariances[f];
                 if (variance > 1e-10)
                 {
+                    var series = featureSeries[f];
+                    double mean = featureMeans[f];
+
                     // Compute autocorrelation at this lag
                     double cov = 0;
                     for (int t = 0; t < timeSteps - lag; t++)
@@ -699,10 +700,10 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
                 }
             }
 
-            acf[lag] = NumOps.FromDouble(sumAcf / features);
+            acfDoubles[lag] = sumAcf / features;
         }
 
-        return acf;
+        return ConversionsHelper.FromDoubles<T>(acfDoubles);
     }
 
     /// <summary>
@@ -716,11 +717,13 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         int n = acf.Length;
         double threshold = 1.96 / Math.Sqrt(n);
 
+        double[] acfDoubles = ConversionsHelper.ToDoubles<T>(acf);
+
         for (int i = Math.Max(minLag, 1); i < Math.Min(acf.Length - 1, maxLag); i++)
         {
-            double current = Math.Abs(NumOps.ToDouble(acf[i]));
-            double prev = Math.Abs(NumOps.ToDouble(acf[i - 1]));
-            double next = Math.Abs(NumOps.ToDouble(acf[i + 1]));
+            double current = Math.Abs(acfDoubles[i]);
+            double prev = Math.Abs(acfDoubles[i - 1]);
+            double next = Math.Abs(acfDoubles[i + 1]);
 
             // Is this a local maximum and significant?
             if (current > prev && current > next && current > threshold)
@@ -1044,14 +1047,160 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
             return;
 
         int features = output.Shape[1];
+        var span = output.AsWritableSpan();
+        var sourceRow = span.Slice(firstValidIndex * features, features);
 
         // Copy the first valid row to all preceding rows
         for (int t = 0; t < firstValidIndex; t++)
         {
-            for (int f = 0; f < features; f++)
+            sourceRow.CopyTo(span.Slice(t * features, features));
+        }
+    }
+
+    /// <summary>
+    /// Fills a contiguous slice of an output tensor row with NaN values.
+    /// </summary>
+    private protected void FillRowNaN(Tensor<T> output, int row, int startCol, int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        int features = output.Shape[1];
+        output.AsWritableSpan().Slice(row * features + startCol, count).Fill(GetNaN());
+    }
+
+    /// <summary>
+    /// Extracts a single feature time series into a double array using bulk conversion.
+    /// </summary>
+    private protected double[] ExtractSeriesDouble(Tensor<T> data, int feature, int timeSteps)
+    {
+        var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
+        if (data.Shape.Length == 1)
+        {
+            return ConversionsHelper.ToDoubles<T>(src.Slice(0, timeSteps));
+        }
+
+        int stride = data.Shape[^1];
+        var column = new T[timeSteps];
+        for (int t = 0; t < timeSteps; t++)
+        {
+            column[t] = src[t * stride + feature];
+        }
+
+        return ConversionsHelper.ToDoubles<T>(column);
+    }
+
+    /// <summary>
+    /// Extracts a rolling window of a single feature into a double array using bulk conversion.
+    /// </summary>
+    private protected double[] ExtractWindowDouble(Tensor<T> data, int endTime, int feature, int windowSize)
+    {
+        int actualSize = Math.Min(windowSize, endTime + 1);
+        int startTime = endTime - actualSize + 1;
+        int leadingNaNs = startTime < 0 ? Math.Min(actualSize, -startTime) : 0;
+        int validCount = actualSize - leadingNaNs;
+        var result = new double[actualSize];
+
+        for (int i = 0; i < leadingNaNs; i++)
+        {
+            result[i] = double.NaN;
+        }
+
+        if (validCount > 0)
+        {
+            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
+            int validStart = startTime + leadingNaNs;
+            double[] converted;
+
+            if (data.Shape.Length == 1)
             {
-                output[t, f] = output[firstValidIndex, f];
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
             }
+            else
+            {
+                int stride = data.Shape[^1];
+                var temp = new T[validCount];
+                for (int i = 0; i < validCount; i++)
+                {
+                    temp[i] = src[(validStart + i) * stride + feature];
+                }
+
+                converted = ConversionsHelper.ToDoubles<T>(temp);
+            }
+
+            if (leadingNaNs == 0)
+            {
+                return converted;
+            }
+
+            Array.Copy(converted, 0, result, leadingNaNs, validCount);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Extracts a rolling window with explicit effective size into a double array using bulk conversion.
+    /// </summary>
+    private protected double[] ExtractWindowWithSizeDouble(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
+    {
+        int actualSize = Math.Max(1, Math.Min(effectiveSize, endTime + 1));
+        int startTime = endTime - actualSize + 1;
+        int leadingNaNs = startTime < 0 ? Math.Min(actualSize, -startTime) : 0;
+        int validCount = actualSize - leadingNaNs;
+        var result = new double[actualSize];
+
+        for (int i = 0; i < leadingNaNs; i++)
+        {
+            result[i] = double.NaN;
+        }
+
+        if (validCount > 0)
+        {
+            var src = (data.IsContiguous ? data : data.Contiguous()).AsSpan();
+            int validStart = startTime + leadingNaNs;
+            double[] converted;
+
+            if (data.Shape.Length == 1)
+            {
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(validStart, validCount));
+            }
+            else
+            {
+                int stride = data.Shape[^1];
+                var temp = new T[validCount];
+                for (int i = 0; i < validCount; i++)
+                {
+                    temp[i] = src[(validStart + i) * stride + feature];
+                }
+
+                converted = ConversionsHelper.ToDoubles<T>(temp);
+            }
+
+            if (leadingNaNs == 0)
+            {
+                return converted;
+            }
+
+            Array.Copy(converted, 0, result, leadingNaNs, validCount);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Copies a double array into a column of a 2D output tensor using bulk conversion.
+    /// </summary>
+    private protected void CopyColumnFromDoubles(Tensor<T> output, double[] series, int column)
+    {
+        T[] converted = ConversionsHelper.FromDoubles<T>(series);
+        var dst = output.AsWritableSpan();
+        int outputFeatures = output.Shape[1];
+        for (int t = 0; t < converted.Length; t++)
+        {
+            dst[t * outputFeatures + column] = converted[t];
         }
     }
 
@@ -1235,7 +1384,7 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
         var buffer = state.RollingBuffer[featureIndex];
         int bufferLen = buffer.Length;
         int pos = state.BufferPosition;
-        var window = new double[windowSize];
+        var temp = new T[windowSize];
 
         for (int i = 0; i < windowSize; i++)
         {
@@ -1244,10 +1393,10 @@ public abstract class TimeSeriesTransformerBase<T> : ITimeSeriesFeatureExtractor
             // Window should be [oldest, ..., newest] where newest is at pos
             // oldest is at pos - windowSize + 1
             int bufferIdx = (pos - windowSize + 1 + i + bufferLen) % bufferLen;
-            window[i] = NumOps.ToDouble(buffer[bufferIdx]);
+            temp[i] = buffer[bufferIdx];
         }
 
-        return window;
+        return ConversionsHelper.ToDoubles<T>(temp);
     }
 
     /// <summary>

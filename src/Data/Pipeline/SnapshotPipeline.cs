@@ -257,11 +257,11 @@ public class SnapshotPipeline<T>
         }
 
         // Write data as doubles
-        var span = tensor.Data.Span;
-        writer.Write(span.Length);
-        for (int i = 0; i < span.Length; i++)
+        var doubles = tensor.Cast<double>().AsSpan();
+        writer.Write(doubles.Length);
+        for (int i = 0; i < doubles.Length; i++)
         {
-            writer.Write(NumOps.ToDouble(span[i]));
+            writer.Write(doubles[i]);
         }
 
         if (_options.CompressData && writeStream is GZipStream gzip)
@@ -321,13 +321,14 @@ public class SnapshotPipeline<T>
 
         // Read data
         int dataLength = reader.ReadInt32();
-        var data = new T[dataLength];
+        if (dataLength == 0) return new Tensor<T>(shape);
+        var raw = new double[dataLength];
         for (int i = 0; i < dataLength; i++)
         {
-            data[i] = NumOps.FromDouble(reader.ReadDouble());
+            raw[i] = reader.ReadDouble();
         }
 
-        return new Tensor<T>(data, shape);
+        return new Tensor<double>(raw, shape).Cast<T>();
     }
 
     private void WriteMetadata(string cacheDir, int entryCount)

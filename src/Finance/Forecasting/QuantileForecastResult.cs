@@ -129,27 +129,11 @@ public class QuantileForecastResult<T>
         PointForecast = engine.TensorDivideScalar(engine.ReduceSum(grid, new[] { 0 }, false), NumOps.FromDouble(numSamples));
 
         var qForecasts = new Dictionary<double, Tensor<T>>();
-        if (engine.TensorCountNonzero(engine.TensorIsNan(grid)) > 0)
+        if (horizon == 0)
         {
-            // NaN sorts first under the default double ordering; keep that exact placement.
             foreach (double q in quantileLevels)
             {
-                qForecasts[q] = new Tensor<T>(new[] { horizon });
-            }
-
-            for (int t = 0; t < horizon; t++)
-            {
-                var values = new double[numSamples];
-                for (int s = 0; s < numSamples; s++)
-                    values[s] = NumOps.ToDouble(samples[s][t]);
-                Array.Sort(values);
-
-                foreach (double q in quantileLevels)
-                {
-                    int idx = (int)Math.Floor(q * (numSamples - 1));
-                    idx = Math.Max(0, Math.Min(idx, numSamples - 1));
-                    qForecasts[q].Data.Span[t] = NumOps.FromDouble(values[idx]);
-                }
+                qForecasts[q] = new Tensor<T>(new[] { 0 });
             }
         }
         else

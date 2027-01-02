@@ -781,13 +781,14 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         {
             var prediction = Predict(historicalData[i]);
             var actual = actuals[i];
+            int minLen = Math.Min(prediction.Length, actual.Length);
+            if (minLen == 0)
+                continue;
 
-            for (int j = 0; j < prediction.Length && j < actual.Length; j++)
-            {
-                double pred = NumOps.ToDouble(prediction.Data.Span[j]);
-                double act = NumOps.ToDouble(actual.Data.Span[j]);
-                _calibrationResiduals.Add(Math.Abs(pred - act));
-            }
+            var predSlice = Engine.TensorNarrow(Engine.Reshape(prediction.Contiguous(), new[] { prediction.Length }), 0, 0, minLen);
+            var actSlice = Engine.TensorNarrow(Engine.Reshape(actual.Contiguous(), new[] { actual.Length }), 0, 0, minLen);
+            var absDiff = Engine.TensorAbs(Engine.TensorSubtract(predSlice, actSlice));
+            _calibrationResiduals.AddRange(Array.ConvertAll(absDiff.ToArray(), NumOps.ToDouble));
         }
 
         // Sort residuals for quantile computation
@@ -827,25 +828,34 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
             return GenerateQuantilePredictions(pointForecast, quantiles);
         }
 
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
+        if (_forecastHorizon <= 0 || quantiles.Length == 0)
+            return new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
 
-        for (int t = 0; t < _forecastHorizon && t < pointForecast.Length; t++)
+        var offsets = new double[quantiles.Length];
+        for (int q = 0; q < quantiles.Length; q++)
         {
-            double center = NumOps.ToDouble(pointForecast.Data.Span[t]);
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                // Get conformal width for this quantile
-                int idx = (int)(quantiles[q] * _calibrationResiduals.Count);
-                idx = Math.Min(idx, _calibrationResiduals.Count - 1);
-                double width = _calibrationResiduals[idx];
-
-                // For symmetric intervals, adjust based on quantile
-                double offset = (quantiles[q] - 0.5) * 2 * width;
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(center + offset);
-            }
+            int idx = Math.Min((int)(quantiles[q] * _calibrationResiduals.Count), _calibrationResiduals.Count - 1);
+            double width = _calibrationResiduals[idx];
+            offsets[q] = (quantiles[q] - 0.5) * 2.0 * width;
         }
+        var offsetsTensor = new Tensor<T>(new[] { 1, 1, quantiles.Length }, new Vector<T>(Array.ConvertAll(offsets, NumOps.FromDouble)));
 
+        int validSteps = Math.Min(_forecastHorizon, pointForecast.Length);
+        if (validSteps == 0)
+            return new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
+
+        var centerSlice = Engine.Reshape(
+            Engine.TensorNarrow(Engine.Reshape(pointForecast.Contiguous(), new[] { pointForecast.Length }), 0, 0, validSteps),
+            new[] { 1, validSteps, 1 });
+        var intervalShape = new[] { 1, validSteps, quantiles.Length };
+        var centerBroadcast = Engine.TensorBroadcastTo(centerSlice, intervalShape);
+        var offsetsBroadcast = Engine.TensorBroadcastTo(offsetsTensor, intervalShape);
+        var intervals = Engine.TensorAdd(centerBroadcast, offsetsBroadcast);
+        if (validSteps == _forecastHorizon)
+            return intervals;
+
+        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
+        intervals.Contiguous().Data.Span.CopyTo(result.Data.Span);
         return result;
     }
 
@@ -880,42 +890,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         }
 
         // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-            {
-                if (t < sample.Length)
-                {
-                    values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-                }
-            }
-
-            // Guard against empty values list - use default value if no samples available
-            if (values.Count == 0)
-            {
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    result.Data.Span[t * quantiles.Length + q] = NumOps.Zero;
-                }
-                continue;
-            }
-
-            values.Sort();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * values.Count), values.Count - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-
-        return result;
+        return ComputeSortedSampleQuantiles(samples, quantiles, _forecastHorizon);
     }
 
     /// <summary>

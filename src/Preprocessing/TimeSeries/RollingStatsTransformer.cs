@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -143,10 +144,8 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
                         case EdgeHandling.NaN:
                             // Fill with NaN for incomplete windows
                             int statsCount = CountEnabledStats() * inputFeatures;
-                            for (int i = 0; i < statsCount; i++)
-                            {
-                                output[outT, outputIdx++] = GetNaN();
-                            }
+                            FillRowNaN(output, outT, outputIdx, statsCount);
+                            outputIdx += statsCount;
                             continue;
 
                         case EdgeHandling.Partial:
@@ -563,10 +562,8 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
                     {
                         case EdgeHandling.NaN:
                             int statsCount = CountEnabledStats() * inputFeatures;
-                            for (int i = 0; i < statsCount; i++)
-                            {
-                                output[outT, outputIdx++] = GetNaN();
-                            }
+                            FillRowNaN(output, outT, outputIdx, statsCount);
+                            outputIdx += statsCount;
                             continue;
 
                         case EdgeHandling.Partial:
@@ -711,22 +708,7 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
     /// <returns>Array of values in the window.</returns>
     private double[] ExtractWindowWithSize(Tensor<T> data, int endTime, int feature, int requestedSize, int effectiveSize)
     {
-        // For partial windows, we only extract available data
-        int actualSize = Math.Min(effectiveSize, endTime + 1);
-        actualSize = Math.Max(1, actualSize); // At least 1 element
-
-        int startTime = endTime - actualSize + 1;
-        var window = new double[actualSize];
-
-        for (int i = 0; i < actualSize; i++)
-        {
-            int t = startTime + i;
-            window[i] = t < 0
-                ? double.NaN // Edge case: before data starts
-                : NumOps.ToDouble(GetValue(data, t, feature));
-        }
-
-        return window;
+        return ExtractWindowWithSizeDouble(data, endTime, feature, requestedSize, Math.Max(1, effectiveSize));
     }
 
     #endregion
@@ -836,10 +818,15 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         // Custom percentiles
-        foreach (double p in _percentiles)
+        if (_percentiles.Length > 0)
         {
-            double val = hasValidData ? ComputePercentile(validData, p) : double.NaN;
-            output[timeStep, outputIdx++] = NumOps.FromDouble(val);
+            var pctValues = new double[_percentiles.Length];
+            for (int i = 0; i < _percentiles.Length; i++)
+            {
+                pctValues[i] = hasValidData ? ComputePercentile(validData, _percentiles[i]) : double.NaN;
+            }
+            ConversionsHelper.FromDoubles<T>(pctValues, output.AsWritableSpan().Slice(timeStep * output.Shape[1] + outputIdx, pctValues.Length));
+            outputIdx += pctValues.Length;
         }
     }
 
@@ -944,10 +931,15 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
             output[timeStep, outputIdx++] = NumOps.FromDouble(val);
         }
 
-        foreach (double p in _percentiles)
+        if (_percentiles.Length > 0)
         {
-            double val = hasValidData ? ComputePercentile(validData, p) : double.NaN;
-            output[timeStep, outputIdx++] = NumOps.FromDouble(val);
+            var pctValues = new double[_percentiles.Length];
+            for (int i = 0; i < _percentiles.Length; i++)
+            {
+                pctValues[i] = hasValidData ? ComputePercentile(validData, _percentiles[i]) : double.NaN;
+            }
+            ConversionsHelper.FromDoubles<T>(pctValues, output.AsWritableSpan().Slice(timeStep * output.Shape[1] + outputIdx, pctValues.Length));
+            outputIdx += pctValues.Length;
         }
     }
 
@@ -1090,10 +1082,15 @@ public class RollingStatsTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         // Custom percentiles
-        foreach (double p in _percentiles)
+        if (_percentiles.Length > 0)
         {
-            double val = hasValidData ? ComputePercentile(validData, p) : double.NaN;
-            features[featureIdx++] = NumOps.FromDouble(val);
+            var pctValues = new double[_percentiles.Length];
+            for (int i = 0; i < _percentiles.Length; i++)
+            {
+                pctValues[i] = hasValidData ? ComputePercentile(validData, _percentiles[i]) : double.NaN;
+            }
+            ConversionsHelper.FromDoubles<T>(pctValues, features.AsSpan(featureIdx, pctValues.Length));
+            featureIdx += pctValues.Length;
         }
     }
 

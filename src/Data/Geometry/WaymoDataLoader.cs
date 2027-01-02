@@ -87,8 +87,8 @@ public class WaymoDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
 
         _sampleCount = totalSamples;
         int featureSize = _options.PointsPerSample * _channels;
-        var featuresData = new T[totalSamples * featureSize];
-        var labelsData = new T[totalSamples];
+        var featuresRaw = new float[totalSamples * featureSize];
+        var labelsRaw = new int[totalSamples];
 
         // Find label directory
         string labelDir = Path.Combine(splitDir, "label");
@@ -113,18 +113,17 @@ public class WaymoDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
                 {
                     if (byteBase + (c + 1) * bytesPerFloat <= bytes.Length)
                     {
-                        float val = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
-                        featuresData[featureOffset + p * _channels + c] = NumOps.FromDouble(val);
+                        featuresRaw[featureOffset + p * _channels + c] = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
                     }
                 }
             }
 
             // Parse label file: extract dominant object class per frame
-            labelsData[i] = NumOps.FromDouble(ParseWaymoLabelFile(labelDir, binFiles[i]));
+            labelsRaw[i] = ParseWaymoLabelFile(labelDir, binFiles[i]);
         }
 
-        LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, featureSize });
-        LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, 1 });
+        LoadedFeatures = new Tensor<float>(featuresRaw, new[] { totalSamples, featureSize }).Cast<T>();
+        LoadedLabels = new Tensor<int>(labelsRaw, new[] { totalSamples, 1 }).Cast<T>();
         InitializeIndices(totalSamples);
     }
 

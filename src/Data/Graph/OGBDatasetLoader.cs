@@ -336,14 +336,16 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         int numNodes = nodeFeatures.Count;
         int numFeatures = nodeFeatures.Count > 0 ? nodeFeatures[0].Length : DatasetStats.GetValueOrDefault(_datasetName).features;
 
-        var nodeFeatureTensor = new Tensor<T>([numNodes, numFeatures]);
+        var rawNodeFeatures = new double[numNodes * numFeatures];
         for (int i = 0; i < numNodes; i++)
         {
-            for (int j = 0; j < numFeatures && j < nodeFeatures[i].Length; j++)
+            int copyLen = Math.Min(numFeatures, nodeFeatures[i].Length);
+            if (copyLen > 0)
             {
-                nodeFeatureTensor[i, j] = NumOps.FromDouble(nodeFeatures[i][j]);
+                Array.Copy(nodeFeatures[i], 0, rawNodeFeatures, i * numFeatures, copyLen);
             }
         }
+        var nodeFeatureTensor = new Tensor<double>(rawNodeFeatures, [numNodes, numFeatures]).Cast<T>();
 
         var edgeIndex = GraphTensorHelper.EdgeIndex<T>(edges);
 
@@ -651,16 +653,18 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
 
             // Build node features
             int numFeatures = allNodeFeatures.Count > nodeStart ? allNodeFeatures[nodeStart].Length : 9;
-            var nodeFeatures = new Tensor<T>([nodeCount, numFeatures]);
+            var rawNodeFeatures = new double[nodeCount * numFeatures];
 
             for (int i = 0; i < nodeCount && nodeStart + i < allNodeFeatures.Count; i++)
             {
                 var features = allNodeFeatures[nodeStart + i];
-                for (int j = 0; j < numFeatures && j < features.Length; j++)
+                int copyLen = Math.Min(numFeatures, features.Length);
+                if (copyLen > 0)
                 {
-                    nodeFeatures[i, j] = NumOps.FromDouble(features[j]);
+                    Array.Copy(features, 0, rawNodeFeatures, i * numFeatures, copyLen);
                 }
             }
+            var nodeFeatures = new Tensor<double>(rawNodeFeatures, [nodeCount, numFeatures]).Cast<T>();
 
             // Build edge index
             var edgeIndex = GraphTensorHelper.EdgeIndex<T>(graphEdges);

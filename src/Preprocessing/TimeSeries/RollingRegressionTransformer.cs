@@ -169,10 +169,8 @@ public class RollingRegressionTransformer<T> : TimeSeriesTransformerBase<T>
                 if (isEdge && Options.EdgeHandling == EdgeHandling.NaN)
                 {
                     int featuresPerWindow = CountFeaturesPerWindow();
-                    for (int i = 0; i < featuresPerWindow; i++)
-                    {
-                        output[outT, outputIdx++] = GetNaN();
-                    }
+                    FillRowNaN(output, outT, outputIdx, featuresPerWindow);
+                    outputIdx += featuresPerWindow;
                     continue;
                 }
 
@@ -556,10 +554,7 @@ public class RollingRegressionTransformer<T> : TimeSeriesTransformerBase<T>
                 if (isEdge && Options.EdgeHandling == EdgeHandling.NaN)
                 {
                     int baseIdx = windowOffset * nonBenchmarkFeatures * CountEnabledFeatures();
-                    for (int i = 0; i < nonBenchmarkFeatures * CountEnabledFeatures(); i++)
-                    {
-                        output[outT, baseIdx + i] = GetNaN();
-                    }
+                    FillRowNaN(output, outT, baseIdx, nonBenchmarkFeatures * CountEnabledFeatures());
                     windowOffset++;
                     continue;
                 }
@@ -688,29 +683,12 @@ public class RollingRegressionTransformer<T> : TimeSeriesTransformerBase<T>
 
     private double[] ExtractSeries(Tensor<T> data, int feature, int timeSteps)
     {
-        var series = new double[timeSteps];
-        for (int t = 0; t < timeSteps; t++)
-        {
-            series[t] = NumOps.ToDouble(GetValue(data, t, feature));
-        }
-        return series;
+        return ExtractSeriesDouble(data, feature, timeSteps);
     }
 
     private double[] ExtractWindow(Tensor<T> data, int endTime, int feature, int windowSize)
     {
-        int actualSize = Math.Min(windowSize, endTime + 1);
-        actualSize = Math.Max(1, actualSize);
-
-        int startTime = endTime - actualSize + 1;
-        var window = new double[actualSize];
-
-        for (int i = 0; i < actualSize; i++)
-        {
-            int t = startTime + i;
-            window[i] = t < 0 ? double.NaN : NumOps.ToDouble(GetValue(data, t, feature));
-        }
-
-        return window;
+        return ExtractWindowDouble(data, endTime, feature, Math.Max(1, windowSize));
     }
 
     private static double[] ExtractReturnsWindow(double[] returns, int endTime, int windowSize)
@@ -769,10 +747,8 @@ public class RollingRegressionTransformer<T> : TimeSeriesTransformerBase<T>
         {
             // Not enough data
             int numFeatures = CountEnabledFeatures();
-            for (int i = 0; i < numFeatures; i++)
-            {
-                output[outT, outputIdx++] = GetNaN();
-            }
+            FillRowNaN(output, outT, outputIdx, numFeatures);
+            outputIdx += numFeatures;
             return;
         }
 
@@ -876,10 +852,8 @@ public class RollingRegressionTransformer<T> : TimeSeriesTransformerBase<T>
         if (validAsset.Length < 2)
         {
             int numFeatures = CountEnabledFeatures();
-            for (int i = 0; i < numFeatures; i++)
-            {
-                output[outT, outputIdx++] = GetNaN();
-            }
+            FillRowNaN(output, outT, outputIdx, numFeatures);
+            outputIdx += numFeatures;
             return;
         }
 
