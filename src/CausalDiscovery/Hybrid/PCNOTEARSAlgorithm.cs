@@ -84,17 +84,17 @@ public class PCNOTEARSAlgorithm<T> : HybridBase<T>
         var weights = OptimizeWeights(data, skeleton, d, n);
 
         // Threshold small weights and convert to Matrix<T>
-        var W = new Matrix<T>(d, d);
+        var wBuf = new double[d * d];
         for (int i = 0; i < d; i++)
         {
             for (int j = 0; j < d; j++)
             {
                 if (Math.Abs(weights[i, j]) >= _threshold)
-                    W[i, j] = NumOps.FromDouble(weights[i, j]);
+                    wBuf[i * d + j] = weights[i, j];
             }
         }
 
-        return W;
+        return new Tensor<double>(wBuf, [d, d]).Cast<T>().ToMatrix();
     }
 
     /// <summary>
@@ -148,27 +148,16 @@ public class PCNOTEARSAlgorithm<T> : HybridBase<T>
     /// </summary>
     private double[,] OptimizeWeights(Matrix<T> data, bool[,] skeleton, int d, int n)
     {
-        // Compute sample covariance
-        var means = new double[d];
-        for (int j = 0; j < d; j++)
-        {
-            for (int i = 0; i < n; i++)
-                means[j] += NumOps.ToDouble(data[i, j]);
-            means[j] /= n;
-        }
-
+        // Compute sample covariance S = (1/n) (X - mean)^T (X - mean) via Engine
+        var x = Tensor<T>.FromMatrix(data).Cast<double>();
+        var mean = Engine.ReduceMean(x, new[] { 0 }, true);
+        var centered = Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, new[] { n, d }));
+        var covTensor = Engine.TensorDivideScalar(
+            Engine.TensorMatMul(Engine.TensorTranspose(centered), centered),
+            (double)n);
+        var covFlat = covTensor.ToArray();
         var S = new double[d, d];
-        for (int a = 0; a < d; a++)
-        {
-            for (int b = 0; b < d; b++)
-            {
-                double sum = 0;
-                for (int i = 0; i < n; i++)
-                    sum += (NumOps.ToDouble(data[i, a]) - means[a]) *
-                           (NumOps.ToDouble(data[i, b]) - means[b]);
-                S[a, b] = sum / n;
-            }
-        }
+        Buffer.BlockCopy(covFlat, 0, S, 0, covFlat.Length * sizeof(double));
 
         // Initialize W from OLS on skeleton
         var W = new double[d, d];

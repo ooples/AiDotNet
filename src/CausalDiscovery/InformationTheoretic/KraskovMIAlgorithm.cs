@@ -91,7 +91,7 @@ public class KraskovMIAlgorithm<T> : InfoTheoreticBase<T>
         if (n < k + 2)
             throw new ArgumentException($"KraskovMI requires at least {k + 2} samples for k={k}, got {n}.");
 
-        var result = new Matrix<T>(d, d);
+        var wBuf = new double[d * d];
 
         // Compute KSG mutual information for each pair
         // KSG is an undirected MI estimator — emit undirected adjacency (both directions)
@@ -104,15 +104,14 @@ public class KraskovMIAlgorithm<T> : InfoTheoreticBase<T>
 
                 if (mi > _threshold)
                 {
-                    T miVal = NumOps.FromDouble(mi);
                     // Undirected: MI is symmetric, place in both directions
-                    result[i, j] = miVal;
-                    result[j, i] = miVal;
+                    wBuf[i * d + j] = mi;
+                    wBuf[j * d + i] = mi;
                 }
             }
         }
 
-        return result;
+        return new Tensor<double>(wBuf, [d, d]).Cast<T>().ToMatrix();
     }
 
     private double ComputeKSGMutualInformation(Matrix<T> data, int col1, int col2, int n, int k)

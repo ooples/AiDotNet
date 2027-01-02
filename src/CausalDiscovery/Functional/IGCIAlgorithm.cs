@@ -73,7 +73,7 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
 
         if (n < 3 || d < 2) return new Matrix<T>(d, d);
 
-        var W = new Matrix<T>(d, d);
+        var wBuf = new double[d * d];
 
         // Pairwise IGCI score computation
         for (int i = 0; i < d; i++)
@@ -87,11 +87,11 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
                 {
                     if (score < 0)
                     {
-                        W[i, j] = NumOps.FromDouble(-score);
+                        wBuf[i * d + j] = -score;
                     }
                     else
                     {
-                        W[j, i] = NumOps.FromDouble(score);
+                        wBuf[j * d + i] = score;
                     }
                 }
                 else
@@ -105,7 +105,7 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
             }
         }
 
-        return W;
+        return new Tensor<double>(wBuf, [d, d]).Cast<T>().ToMatrix();
     }
 
     /// <summary>
@@ -115,14 +115,9 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     private double ComputeIGCIScore(Matrix<T> data, int n, int col1, int col2)
     {
-        // Extract and uniformize both columns via rank transform
-        var x = new double[n];
-        var y = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            x[i] = NumOps.ToDouble(data[i, col1]);
-            y[i] = NumOps.ToDouble(data[i, col2]);
-        }
+        // Extract both columns in bulk
+        var x = Tensor<T>.FromVector(Engine.GetColumn(data, col1)).Cast<double>().ToArray();
+        var y = Tensor<T>.FromVector(Engine.GetColumn(data, col2)).Cast<double>().ToArray();
 
         // Affine min-max rescale to [0, 1] — the "uniform reference measure" of
         // the IGCI slope estimator (Daniusis et al. 2010 / Janzing et al. 2012,

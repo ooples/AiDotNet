@@ -94,11 +94,11 @@ public class CCDrAlgorithm<T> : FunctionalBase<T>
 
         var standardized = StandardizeData(data);
 
-        // Compute sample covariance matrix S = (1/n) X^T X
-        var S = ComputeCovarianceMatrix(standardized);
+        // Compute sample covariance matrix S = (1/n) X^T X and convert once to double
+        var sDoubles = Tensor<T>.FromMatrix(ComputeCovarianceMatrix(standardized)).Cast<double>().ToArray();
 
-        // Initialize weight matrix W = 0
-        var W = new Matrix<T>(d, d);
+        // Initialize weight matrix W = 0 in double
+        var wBuf = new double[d * d];
 
         // Order targets by DECREASING predictability (most dependent first).
         // This prevents the algorithm from adding reverse edges first
@@ -107,8 +107,9 @@ public class CCDrAlgorithm<T> : FunctionalBase<T>
             .OrderByDescending(j =>
             {
                 double sumAbsCorr = 0;
+                int rowOff = j * d;
                 for (int k = 0; k < d; k++)
-                    if (k != j) sumAbsCorr += Math.Abs(NumOps.ToDouble(S[j, k]));
+                    if (k != j) sumAbsCorr += Math.Abs(sDoubles[rowOff + k]);
                 return sumAbsCorr;
             })
             .ToArray();
@@ -125,39 +126,39 @@ public class CCDrAlgorithm<T> : FunctionalBase<T>
                     if (i == j) continue;
 
                     // Compute the partial residual for W[i,j]
-                    double sij = NumOps.ToDouble(S[i, j]);
-                    double sii = NumOps.ToDouble(S[i, i]);
+                    double sij = sDoubles[i * d + j];
+                    double sii = sDoubles[i * d + i];
 
                     // Subtract contributions from other parents of j
                     double partialResidual = sij;
                     for (int k = 0; k < d; k++)
                     {
                         if (k == i || k == j) continue;
-                        double wkj = NumOps.ToDouble(W[k, j]);
+                        double wkj = wBuf[k * d + j];
                         if (Math.Abs(wkj) > EdgeTolerance)
                         {
-                            partialResidual -= wkj * NumOps.ToDouble(S[i, k]);
+                            partialResidual -= wkj * sDoubles[i * d + k];
                         }
                     }
 
                     // MCP soft-thresholding
-                    double oldW = NumOps.ToDouble(W[i, j]);
+                    double oldW = wBuf[i * d + j];
                     double newW = MCPProximal(partialResidual, sii, _lambda, _gamma);
 
                     // Check acyclicity: would setting W[i,j] = newW create a cycle?
                     if (Math.Abs(newW) > EdgeTolerance && Math.Abs(oldW) < EdgeTolerance)
                     {
                         // New edge i -> j: check if j already reaches i
-                        W[i, j] = NumOps.FromDouble(newW);
-                        if (HasCycle(W, d))
+                        wBuf[i * d + j] = newW;
+                        if (HasCycle(wBuf, d))
                         {
-                            W[i, j] = NumOps.FromDouble(oldW); // Revert
+                            wBuf[i * d + j] = oldW; // Revert
                             continue;
                         }
                     }
                     else
                     {
-                        W[i, j] = NumOps.FromDouble(newW);
+                        wBuf[i * d + j] = newW;
                     }
 
                     if (Math.Abs(newW - oldW) > 1e-8)
@@ -169,7 +170,7 @@ public class CCDrAlgorithm<T> : FunctionalBase<T>
         }
 
         // Threshold small weights
-        return ThresholdMatrix(W, _threshold);
+        return ThresholdMatrix(new Tensor<double>(wBuf, [d, d]).Cast<T>().ToMatrix(), _threshold);
     }
 
     /// <summary>
@@ -202,17 +203,22 @@ public class CCDrAlgorithm<T> : FunctionalBase<T>
     /// <summary>
     /// Checks if the adjacency matrix contains a cycle using DFS.
     /// </summary>
-    private bool HasCycle(Matrix<T> W, int d)
+    private static bool HasCycle(double[] w, int d)
     {
         // Edge lists of the entries whose |W| is not below EdgeTolerance (NaN counts as an edge), row-major,
         // so the DFS visits children in index order.
-        var magnitude = Engine.TensorAbs(Tensor<T>.FromMatrix(W));
-        var edgeMask = Engine.TensorSubtract(Engine.TensorOnesLike(magnitude),
-            Engine.TensorLessThan(magnitude, NumOps.FromDouble(EdgeTolerance)));
         var children = new List<int>[d];
-        for (int i = 0; i < d; i++) children[i] = new List<int>();
-        foreach (int position in Engine.TensorNonzero(edgeMask.Reshape(new[] { d * d })).ToArray())
-            children[position / d].Add(position % d);
+        for (int i = 0; i < d; i++)
+        {
+            var list = new List<int>();
+            int rowOff = i * d;
+            for (int j = 0; j < d; j++)
+            {
+                if (!(Math.Abs(w[rowOff + j]) < EdgeTolerance))
+                    list.Add(j);
+            }
+            children[i] = list;
+        }
 
         // 0 = unvisited, 1 = in-progress, 2 = done
         var state = new int[d];
