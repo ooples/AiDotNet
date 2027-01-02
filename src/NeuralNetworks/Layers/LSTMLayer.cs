@@ -1217,9 +1217,26 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
         // Idempotent — gated by _isInitialized.
         EnsureInitializedFromInput(input);
 
+        int rank = input.Shape.Length;
+        if (rank < 1)
+        {
+            throw new ArgumentException(
+                $"LSTMLayer requires rank >= 1 input; got rank {rank}.",
+                nameof(input));
+        }
+
+        int actualInputSize = input.Shape[rank - 1];
+        int expectedInputSize = _weightsIi.Shape[1];
+        if (actualInputSize != expectedInputSize)
+        {
+            throw new ArgumentException(
+                $"LSTMLayer input size mismatch: expected feature width {expectedInputSize} (shape [..., {expectedInputSize}]), "
+                + $"but got {actualInputSize} (shape [{string.Join(", ", input._shape)}]).",
+                nameof(input));
+        }
+
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
-        int rank = input.Shape.Length;
 
         // Handle any-rank tensor: collapse leading dims into batch for rank > 3
         Tensor<T> input3D;
@@ -1231,15 +1248,14 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
             // 1D input [features]: treat as single timestep, single batch → [1, 1, features]
             batchSize = 1;
             timeSteps = 1;
-            input3D = Engine.Reshape(input, [1, 1, input.Shape[0]]);
+            input3D = Engine.Reshape(input, [1, 1, expectedInputSize]);
         }
         else if (rank == 2)
         {
             // 2D input [timeSteps, features]: single batch
             batchSize = 1;
             timeSteps = input.Shape[0];
-            int featureSize = input.Shape[1];
-            input3D = Engine.Reshape(input, [1, timeSteps, featureSize]);
+            input3D = Engine.Reshape(input, [1, timeSteps, expectedInputSize]);
         }
         else if (rank == 3)
         {
@@ -1256,7 +1272,7 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
             for (int d = 0; d < rank - 2; d++)
                 flatBatch *= input.Shape[d];
             batchSize = flatBatch;
-            input3D = Engine.Reshape(input, [flatBatch, timeSteps, _inputSize]);
+            input3D = Engine.Reshape(input, [flatBatch, timeSteps, expectedInputSize]);
         }
 
         // The engine owns CPU/GPU dispatch. Both float and double have fused BPTT; restricting
