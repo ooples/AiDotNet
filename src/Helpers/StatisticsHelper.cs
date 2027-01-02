@@ -2945,6 +2945,19 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static DistributionFitResult<T> FitWeibullDistribution(Vector<T> values)
     {
+        if (values.Length == 0)
+        {
+            return new DistributionFitResult<T>
+            {
+                GoodnessOfFit = _numOps.Zero,
+                Parameters = new Dictionary<string, T>
+                {
+                    { "K", _numOps.One },
+                    { "Lambda", _numOps.Zero }
+                }
+            };
+        }
+
         // Initial guess for k and lambda
         double kDouble = 1.0;
         double lambdaDouble = _numOps.ToDouble(StatisticsHelper<T>.CalculateMean(values));
@@ -3690,6 +3703,11 @@ public static class StatisticsHelper<T>
     public static (T Lower, T Upper) CalculateBootstrapInterval(Vector<T> actual, Vector<T> predicted, T confidenceLevel)
     {
         int n = actual.Length;
+        if (n == 0 || predicted.Length == 0)
+        {
+            return (_numOps.Zero, _numOps.Zero);
+        }
+
         int bootstrapSamples = 1000;
         var bootstrapMeans = new List<T>();
 
@@ -4870,6 +4888,11 @@ public static class StatisticsHelper<T>
     /// </remarks>
     private static T PowerIteration(Matrix<T> matrix, int maxIterations, T tolerance)
     {
+        if (matrix.Rows == 0 || matrix.Columns == 0)
+        {
+            return _numOps.Zero;
+        }
+
         var matDouble = Tensor<T>.FromMatrix(matrix).Cast<double>();
         var v = Vector<double>.CreateRandom(matrix.Rows).AsTensor().Reshape(new[] { matrix.Rows, 1 });
         double eigenvalue = 0.0;
@@ -5523,6 +5546,11 @@ public static class StatisticsHelper<T>
     public static List<T> CalculatePosteriorPredictiveSamples(Vector<T> actual, Vector<T> predicted, int featureCount, int numSamples = 1000)
     {
         var n = actual.Length;
+        if (numSamples <= 0 || n == 0)
+        {
+            return new List<T>();
+        }
+
         var rss = CalculateResidualSumOfSquares(actual, predicted);
         var sigma2 = _numOps.Divide(rss, _numOps.FromDouble(n - featureCount));
         var standardError = _numOps.Sqrt(sigma2);
@@ -5531,16 +5559,61 @@ public static class StatisticsHelper<T>
         double meanPredicted = _numOps.ToDouble(Engine.TensorMean(AsTensor(predicted)));
         double stdErr = _numOps.ToDouble(standardError);
 
-        var noiseData = new double[numSamples * n];
-        for (int idx = 0; idx < noiseData.Length; idx++)
+        const int maxBatchElements = 65536;
+        var samples = new List<T>(numSamples);
+
+        if (n <= maxBatchElements)
         {
-            noiseData[idx] = random.NextGaussian();
+            int maxBatchSamples = maxBatchElements / n;
+            int remaining = numSamples;
+            while (remaining > 0)
+            {
+                int batchSize = Math.Min(remaining, maxBatchSamples);
+                var noiseData = new double[batchSize * n];
+                for (int idx = 0; idx < noiseData.Length; idx++)
+                {
+                    noiseData[idx] = random.NextGaussian();
+                }
+
+                var noiseTensor = new Tensor<double>(noiseData, new[] { batchSize, n });
+                var meanNoise = Engine.ReduceMean(noiseTensor, new[] { 1 }, keepDims: false);
+                var sampleTensor = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(meanNoise, stdErr), meanPredicted).Cast<T>();
+                samples.AddRange(sampleTensor.ToArray());
+                remaining -= batchSize;
+            }
+        }
+        else
+        {
+            var chunkData = new double[maxBatchElements];
+            var meanNoises = new double[numSamples];
+            for (int s = 0; s < numSamples; s++)
+            {
+                double sum = 0.0;
+                int offset = 0;
+                while (offset < n)
+                {
+                    int chunkSize = Math.Min(n - offset, maxBatchElements);
+                    for (int i = 0; i < chunkSize; i++)
+                    {
+                        chunkData[i] = random.NextGaussian();
+                    }
+
+                    var chunkTensor = chunkSize == maxBatchElements
+                        ? new Tensor<double>(chunkData, new[] { chunkSize })
+                        : new Tensor<double>(chunkData.Take(chunkSize).ToArray(), new[] { chunkSize });
+                    sum += Engine.TensorSum(chunkTensor);
+                    offset += chunkSize;
+                }
+
+                meanNoises[s] = sum / n;
+            }
+
+            var meanNoise = new Tensor<double>(meanNoises, new[] { numSamples });
+            var sampleTensor = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(meanNoise, stdErr), meanPredicted).Cast<T>();
+            samples.AddRange(sampleTensor.ToArray());
         }
 
-        var noiseTensor = new Tensor<double>(noiseData, new[] { numSamples, n });
-        var meanNoise = Engine.ReduceMean(noiseTensor, new[] { 1 }, keepDims: false);
-        var sampleTensor = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(meanNoise, stdErr), meanPredicted).Cast<T>();
-        return sampleTensor.ToArray().ToList();
+        return samples;
     }
 
     /// <summary>
@@ -6774,6 +6847,11 @@ public static class StatisticsHelper<T>
     public static T CalculateSilhouetteScore(Matrix<T> data, Vector<T> labels)
     {
         int n = data.Rows;
+        if (n == 0 || labels.Length == 0)
+        {
+            return _numOps.Zero;
+        }
+
         var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
         var labelDoubles = ToDoubles(labels);
         var uniqueLabels = labelDoubles.Distinct().ToArray();
@@ -6824,145 +6902,6 @@ public static class StatisticsHelper<T>
         }
 
         return _numOps.FromDouble(totalSilhouette / n);
-    }
-
-    /// <summary>
-    /// Calculates the average distance from a point to all other points in the same cluster.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-    /// <param name="data">The data matrix where each row is an observation.</param>
-    /// <param name="labels">The cluster labels for each observation.</param>
-    /// <param name="index">The index of the point to calculate the distance for.</param>
-    /// <returns>The average intra-cluster distance.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This helper method calculates the average distance from a specific point to 
-    /// all other points in the same cluster. It's a key component in computing the silhouette score, where 
-    /// it represents the "a" value (cohesion). A lower average intra-cluster distance indicates that the 
-    /// point is similar to other points in its cluster, suggesting good cluster assignment. The method 
-    /// identifies all points with the same label as the target point, calculates the Euclidean distance to 
-    /// each, and returns the average. If there are no other points in the cluster (singleton cluster), it 
-    /// returns zero. This measure helps assess how compact or tight a cluster is around a specific point, 
-    /// which is essential for evaluating clustering quality.
-    /// </para>
-    /// </remarks>
-    private static T CalculateAverageIntraClusterDistance(Matrix<T> data, Vector<T> labels, int index)
-    {
-        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
-        var distances = ComputeRowEuclideanDistances(dataTensor, index);
-        var labelDoubles = ToDoubles(labels);
-        double label = labelDoubles[index];
-
-        double sum = 0.0;
-        int count = 0;
-        for (int i = 0; i < data.Rows; i++)
-        {
-            if (i == index) continue;
-            if (labelDoubles[i] == label)
-            {
-                sum += distances[i];
-                count++;
-            }
-        }
-
-        return count > 0 ? _numOps.FromDouble(sum / count) : _numOps.Zero;
-    }
-
-    /// <summary>
-    /// Calculates the minimum average distance from a point to points in any other cluster.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-    /// <param name="data">The data matrix where each row is an observation.</param>
-    /// <param name="labels">The cluster labels for each observation.</param>
-    /// <param name="index">The index of the point to calculate the distance for.</param>
-    /// <returns>The minimum average inter-cluster distance.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This helper method finds the nearest neighboring cluster to a specific point 
-    /// and calculates the average distance to points in that cluster. It's a key component in computing the 
-    /// silhouette score, where it represents the "b" value (separation). For each cluster different from 
-    /// the point's own cluster, it calculates the average distance to all points in that cluster, then 
-    /// returns the minimum of these averages. A higher minimum average inter-cluster distance indicates 
-    /// better separation between clusters. This measure helps assess how well-separated a point is from 
-    /// other clusters, which is essential for evaluating clustering quality. Good clustering results in 
-    /// high separation (b values) relative to cohesion (a values).
-    /// </para>
-    /// </remarks>
-    private static T CalculateMinAverageInterClusterDistance(Matrix<T> data, Vector<T> labels, int index)
-    {
-        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
-        var distances = ComputeRowEuclideanDistances(dataTensor, index);
-        var labelDoubles = ToDoubles(labels);
-        var uniqueLabels = labelDoubles.Distinct().ToArray();
-        double label = labelDoubles[index];
-        double minDistance = double.MaxValue;
-        bool found = false;
-
-        for (int u = 0; u < uniqueLabels.Length; u++)
-        {
-            double otherLabel = uniqueLabels[u];
-            if (otherLabel == label) continue;
-            double sum = 0.0;
-            int count = 0;
-            for (int i = 0; i < data.Rows; i++)
-            {
-                if (labelDoubles[i] == otherLabel)
-                {
-                    sum += distances[i];
-                    count++;
-                }
-            }
-            if (count > 0)
-            {
-                double avgDistance = sum / count;
-                if (avgDistance < minDistance) minDistance = avgDistance;
-                found = true;
-            }
-        }
-
-        return found ? _numOps.FromDouble(minDistance) : _numOps.MaxValue;
-    }
-
-    /// <summary>
-    /// Calculates the average distance from a point to all points in a specific cluster.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-    /// <param name="data">The data matrix where each row is an observation.</param>
-    /// <param name="labels">The cluster labels for each observation.</param>
-    /// <param name="index">The index of the point to calculate the distance from.</param>
-    /// <param name="clusterLabel">The label of the cluster to calculate the distance to.</param>
-    /// <returns>The average distance to the specified cluster.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This helper method calculates the average distance from a specific point to 
-    /// all points in a given cluster. It's used in computing the minimum average inter-cluster distance 
-    /// for the silhouette score. The method identifies all points with the specified cluster label, 
-    /// calculates the Euclidean distance from the target point to each, and returns the average. If the 
-    /// specified cluster is empty, it returns the maximum possible value to ensure it's not selected as 
-    /// the nearest cluster. This measure helps identify which neighboring cluster is closest to a point, 
-    /// which is important for assessing whether the point has been assigned to the most appropriate cluster. 
-    /// In a good clustering, points should be far from all clusters other than their own.
-    /// </para>
-    /// </remarks>
-    private static T CalculateAverageDistanceToCluster(Matrix<T> data, Vector<T> labels, int index, T clusterLabel)
-    {
-        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
-        var distances = ComputeRowEuclideanDistances(dataTensor, index);
-        var labelDoubles = ToDoubles(labels);
-        double targetLabel = _numOps.ToDouble(clusterLabel);
-
-        double sum = 0.0;
-        int count = 0;
-        for (int i = 0; i < data.Rows; i++)
-        {
-            if (labelDoubles[i] == targetLabel)
-            {
-                sum += distances[i];
-                count++;
-            }
-        }
-
-        return count > 0 ? _numOps.FromDouble(sum / count) : _numOps.MaxValue;
     }
 
     /// <summary>
@@ -7710,6 +7649,9 @@ public static class StatisticsHelper<T>
     {
         int n = series1.Length;
         int m = series2.Length;
+
+        if (n == 0 && m == 0) return _numOps.Zero;
+        if (n == 0 || m == 0) return _numOps.MaxValue;
 
         // Row i of the cost matrix depends only on row i - 1, so two rows of length m + 1 give the exact same
         // result as the full (n + 1) x (m + 1) matrix. The full matrix made memory O(n * m): PredictionStats
