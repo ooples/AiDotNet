@@ -1119,79 +1119,71 @@ public partial class LagLlama<T> : ForecastingModelBase<T>, ITrainingObjectivePr
         int expectedParamsPerBatch = paramsPerStep * _forecastHorizon;
         int batchSize = Math.Max(1, totalParams / expectedParamsPerBatch);
 
-        // Create batch-aware result tensor
-        var result = new Tensor<T>(batchSize == 1
+        var outShape = batchSize == 1
             ? new[] { _forecastHorizon, quantiles.Length }
-            : new[] { batchSize, _forecastHorizon, quantiles.Length });
-
+            : new[] { batchSize, _forecastHorizon, quantiles.Length };
 
         bool isStudentT = string.IsNullOrEmpty(_distributionOutput) ||
                           string.Equals(_distributionOutput, "StudentT", StringComparison.OrdinalIgnoreCase);
         bool isNormal = string.Equals(_distributionOutput, "Normal", StringComparison.OrdinalIgnoreCase);
 
-        for (int b = 0; b < batchSize; b++)
+        if (isStudentT == false && isNormal == false)
         {
-            int batchOffset = b * expectedParamsPerBatch;
-            int pointBatchOffset = b * _forecastHorizon;
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                double quantile = quantiles[q];
-
-                for (int i = 0; i < _forecastHorizon; i++)
-                {
-                    // Extract mu (mean) for this step
-                    int muIdx = pointBatchOffset + i;
-                    T mu = muIdx < pointPreds.Length ? pointPreds.Data.Span[muIdx] : NumOps.Zero;
-
-                    // Extract sigma (scale) for this step (index 1 in each 3-param group)
-                    int sigmaIdx = batchOffset + i * paramsPerStep + 1;
-                    T sigma = sigmaIdx < distributionParams.Length
-                        ? distributionParams.Data.Span[sigmaIdx]
-                        : NumOps.FromDouble(1.0);
-
-                double adjustmentFactor;
-
-                if (isStudentT)
-                {
-                    // Extract nu (degrees of freedom) for this step (index 2 in each 3-param group)
-                    int nuIdx = batchOffset + i * paramsPerStep + 2;
-                    double nu = nuIdx < distributionParams.Length
-                        ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
-                        : 3.0; // Default nu = 3 for heavy tails
-
-                    // The q-quantile of mu + sigma T_nu is mu + sigma t_nu^-1(q) (SciPy t.ppf), for every nu > 0. The
-                    // normal quantile times sqrt(nu / (nu - 2)), as this was, is the t's standard deviation in place
-                    // of its quantile: 1.96 instead of 12.71 at nu = 1, q = 0.975.
-                    adjustmentFactor = StatisticalSpecialFunctions.InverseStudentT(quantile, nu);
-                }
-                else if (isNormal)
-                {
-                    adjustmentFactor = StatisticalSpecialFunctions.InverseNormal(quantile);
-                }
-                else
-                {
-                    // Unsupported distribution - throw clear error
-                    throw new NotSupportedException(
-                        $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
-                        $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
-                        $"is expected at index 2 of each 3-param group in distributionParams.");
-                }
-
-                    // quantile_value = mu + adjustment * sigma
-                    T adjustment = NumOps.Multiply(sigma, NumOps.FromDouble(adjustmentFactor));
-
-                    // Batch-aware output index
-                    int outIdx = batchSize == 1
-                        ? i * quantiles.Length + q
-                        : b * _forecastHorizon * quantiles.Length + i * quantiles.Length + q;
-                    if (outIdx < result.Length)
-                        result.Data.Span[outIdx] = NumOps.Add(mu, adjustment);
-                }
-            }
+            throw new NotSupportedException(
+                $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
+                $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
+                $"is expected at index 2 of each 3-param group in distributionParams.");
         }
 
-        return result;
+        if (_forecastHorizon <= 0 || quantiles.Length == 0)
+            return new Tensor<T>(outShape);
+
+        int totalSteps = batchSize * _forecastHorizon;
+        var muFlat = new Tensor<T>(new[] { totalSteps });
+        int muCopyLen = Math.Min(totalSteps, pointPreds.Length);
+        if (muCopyLen > 0)
+            pointPreds.Contiguous().Data.Span.Slice(0, muCopyLen).CopyTo(muFlat.Data.Span);
+        var mu3D = Engine.Reshape(muFlat, new[] { batchSize, _forecastHorizon, 1 });
+
+        var distArr = distributionParams.Contiguous().ToArray();
+        var sigmaArr = new T[totalSteps];
+        T one = NumOps.One;
+        for (int idx = 0; idx < totalSteps; idx++)
+        {
+            int sigmaIdx = idx * paramsPerStep + 1;
+            sigmaArr[idx] = sigmaIdx < distArr.Length ? distArr[sigmaIdx] : one;
+        }
+        var sigma3D = new Tensor<T>(new[] { batchSize, _forecastHorizon, 1 }, new Vector<T>(sigmaArr));
+
+        Tensor<T> adjTensor;
+        if (isNormal)
+        {
+            var adjArr = new double[quantiles.Length];
+            for (int q = 0; q < quantiles.Length; q++)
+                adjArr[q] = StatisticalSpecialFunctions.InverseNormal(quantiles[q]);
+            adjTensor = new Tensor<T>(new[] { 1, 1, quantiles.Length }, new Vector<T>(Array.ConvertAll(adjArr, NumOps.FromDouble)));
+        }
+        else
+        {
+            var distDoubles = Array.ConvertAll(distArr, NumOps.ToDouble);
+            var adjArr = new double[totalSteps * quantiles.Length];
+            for (int step = 0; step < totalSteps; step++)
+            {
+                int nuIdx = step * paramsPerStep + 2;
+                double nu = nuIdx < distDoubles.Length ? distDoubles[nuIdx] : 3.0;
+                int rowOffset = step * quantiles.Length;
+                for (int q = 0; q < quantiles.Length; q++)
+                    adjArr[rowOffset + q] = StatisticalSpecialFunctions.InverseStudentT(quantiles[q], nu);
+            }
+            adjTensor = new Tensor<T>(new[] { batchSize, _forecastHorizon, quantiles.Length }, new Vector<T>(Array.ConvertAll(adjArr, NumOps.FromDouble)));
+        }
+
+        var fullShape = new[] { batchSize, _forecastHorizon, quantiles.Length };
+        var muBroadcast = Engine.TensorBroadcastTo(mu3D, fullShape);
+        var sigmaBroadcast = Engine.TensorBroadcastTo(sigma3D, fullShape);
+        var adjBroadcast = isNormal ? Engine.TensorBroadcastTo(adjTensor, fullShape) : adjTensor;
+        var combined = Engine.TensorAdd(muBroadcast, Engine.TensorMultiply(sigmaBroadcast, adjBroadcast));
+        return batchSize == 1 ? Engine.Reshape(combined, outShape) : combined;
     }
 
     #endregion

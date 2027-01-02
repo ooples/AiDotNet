@@ -477,9 +477,9 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
         // Cosine similarity / temperature
         // Engine-accelerated cosine similarity
         int projLen = Math.Min(timeProj.Length, freqProj.Length);
-        var tpVec = new Vector<T>(projLen);
-        var fpVec = new Vector<T>(projLen);
-        for (int i = 0; i < projLen; i++) { tpVec[i] = timeProj[i]; fpVec[i] = freqProj[i]; }
+        if (projLen == 0) return NumOps.Zero;
+        var tpVec = Engine.TensorNarrow(Engine.Reshape(timeProj.Contiguous(), new[] { timeProj.Length }), 0, 0, projLen).ToVector();
+        var fpVec = Engine.TensorNarrow(Engine.Reshape(freqProj.Contiguous(), new[] { freqProj.Length }), 0, 0, projLen).ToVector();
         T dotProduct = Engine.DotProduct(tpVec, fpVec);
         T normTime = Engine.DotProduct(tpVec, tpVec);
         T normFreq = Engine.DotProduct(fpVec, fpVec);
@@ -867,18 +867,23 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
             return (_dftRealBasis, _dftImaginaryBasis);
         }
 
-        var real = new Tensor<T>(new[] { n, n });
-        var imaginary = new Tensor<T>(new[] { n, n });
-        double scale = 2.0 * Math.PI / n;
-        for (int j = 0; j < n; j++)
+        if (n <= 0)
         {
-            for (int k = 0; k < n; k++)
-            {
-                double angle = scale * j * k;
-                real[j, k] = NumOps.FromDouble(Math.Cos(angle));
-                imaginary[j, k] = NumOps.FromDouble(-Math.Sin(angle));
-            }
+            var empty = new Tensor<T>(new[] { 0, 0 });
+            _dftRealBasis = empty;
+            _dftImaginaryBasis = empty;
+            return (empty, empty);
         }
+
+        var idx = Engine.TensorArange<T>(0, n, 1);
+        var gridShape = new[] { n, n };
+        var rows = Engine.TensorBroadcastTo(Engine.Reshape(idx, new[] { n, 1 }), gridShape);
+        var cols = Engine.TensorBroadcastTo(Engine.Reshape(idx, new[] { 1, n }), gridShape);
+        var angles = Engine.TensorMultiplyScalar(
+            Engine.TensorMultiply(rows, cols),
+            NumOps.FromDouble(2.0 * Math.PI / n));
+        var real = Engine.TensorCos(angles);
+        var imaginary = Engine.TensorNegate(Engine.TensorSin(angles));
 
         _dftRealBasis = real;
         _dftImaginaryBasis = imaginary;

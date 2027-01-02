@@ -384,13 +384,29 @@ public partial class FinancialPPOAgent<T> : TradingAgentBase<T>, IGradientComput
                     + "the environment.");
             }
 
-            var continuous = new Vector<T>(actionSize);
-            for (int j = 0; j < actionSize; j++)
+            Vector<T> continuous;
+            if (actionSize == 0)
             {
-                double mean = NumOps.ToDouble(output[j]);
-                continuous[j] = NumOps.FromDouble(training
-                    ? mean + Math.Exp(NumOps.ToDouble(RequireLogStd()[j])) * StandardNormal()
-                    : mean);
+                continuous = new Vector<T>(0);
+            }
+            else
+            {
+                var engine = AiDotNetEngine.Current;
+                var meanTensor = engine.TensorNarrow(output.AsTensor(), 0, 0, actionSize);
+                if (training)
+                {
+                    var noiseArr = new double[actionSize];
+                    for (int j = 0; j < actionSize; j++)
+                        noiseArr[j] = StandardNormal();
+                    var noiseTensor = new Tensor<T>(new[] { actionSize }, new Vector<T>(Array.ConvertAll(noiseArr, NumOps.FromDouble)));
+                    var logStdTensor = engine.TensorNarrow(RequireLogStd(), 0, 0, actionSize);
+                    var stdTensor = engine.TensorExp(logStdTensor);
+                    continuous = engine.TensorAdd(meanTensor, engine.TensorMultiply(stdTensor, noiseTensor)).ToVector();
+                }
+                else
+                {
+                    continuous = meanTensor.ToVector();
+                }
             }
             CacheSelectedAction(state, continuous, mask: null);
             return continuous;

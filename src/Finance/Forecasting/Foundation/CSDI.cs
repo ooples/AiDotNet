@@ -557,18 +557,20 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         try
         {
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            double total = 0;
+            var rowLosses = new T[timesteps.Length];
+            var noiseSpan = noise.Contiguous().Data.Span;
             for (int row = 0; row < timesteps.Length; row++)
             {
                 var epsilon = new Tensor<T>(target._shape);
-                for (int i = 0; i < targetLen; i++) epsilon.Data.Span[i] = noise.Data.Span[row * targetLen + i];
+                noiseSpan.Slice(row * targetLen, targetLen).CopyTo(epsilon.Data.Span);
                 var stepOfEachExample = new int[examples];
-                for (int e = 0; e < examples; e++) stepOfEachExample[e] = timesteps[row];
+                ArrayPolyfill.Fill(stepOfEachExample, timesteps[row]);
                 var slots = BuildCsdiSlots(input, target, stepOfEachExample, epsilon);
-                total += NumOps.ToDouble(LossFunction.ComputeTapeLoss(DenoiserForwardFromSlots(slots), slots[1])[0]);
+                rowLosses[row] = LossFunction.ComputeTapeLoss(DenoiserForwardFromSlots(slots), slots[1]).Data.Span[0];
             }
 
-            return NumOps.FromDouble(total / timesteps.Length);
+            var lossTensor = new Tensor<T>(new[] { timesteps.Length }, new Vector<T>(rowLosses));
+            return NumOps.Divide(Engine.TensorSum(lossTensor), NumOps.FromDouble(timesteps.Length));
         }
         finally
         {
@@ -797,15 +799,15 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
         // Per-step timestep embeddings and update coefficients, computed once for the whole schedule.
         var stepEmbeddings = DiffusionTimestepEmbeddings(Enumerable.Range(0, _numDiffusionSteps).ToArray());
-        T[] noiseCoeffTable, sqrtAlphaTable, sigmaTable;
+        T[] noiseCoeffTable, denomTable, sigmaTable;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var betas = Tensor<T>.FromVector(_betas);
             var abar = Tensor<T>.FromVector(_alphasCumprod);
-            // beta_t / (sqrt(1 - alpha-bar_t) + eps), sqrt(alpha_t) and sigma_t = sqrt(beta_t).
+            // beta_t / (sqrt(1 - alpha-bar_t) + eps), sqrt(alpha_t) + eps and sigma_t = sqrt(beta_t).
             var sqrtOneMinusAbar = Engine.TensorSqrt(Engine.TensorSubtract(Engine.TensorFullLike(abar, NumOps.One), abar));
             noiseCoeffTable = Engine.TensorDivide(betas, Engine.TensorAddScalar(sqrtOneMinusAbar, eps10)).ToArray();
-            sqrtAlphaTable = Engine.TensorSqrt(Tensor<T>.FromVector(_alphas)).ToArray();
+            denomTable = Engine.TensorAddScalar(Engine.TensorSqrt(Tensor<T>.FromVector(_alphas)), eps10).ToArray();
             sigmaTable = Engine.TensorSqrt(betas).ToArray();
         }
 
@@ -819,7 +821,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
             }
 
             T noiseCoeffT = noiseCoeffTable[t];
-            T sqrtAlphaT = sqrtAlphaTable[t];
+            T denomT = denomTable[t];
             T sigmaT = t > 0 ? sigmaTable[t] : NumOps.Zero;
 
             int epsCols = samples > 0 ? eps.Length / samples : 0;
@@ -846,7 +848,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
                 var meanT = Engine.TensorDivideScalar(
                     Engine.TensorSubtract(xt, Engine.TensorMultiplyScalar(epsAligned, noiseCoeffT)),
-                    NumOps.Add(sqrtAlphaT, eps10));
+                    denomT);
 
                 // Noise in the same row-major draw order; none is drawn at the last step.
                 var z = new Tensor<T>(gridShape);
@@ -872,29 +874,13 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// </summary>
     private Tensor<T> MedianAcrossSamples(Tensor<T> paths, int samples, int outputLen)
     {
+        if (samples <= 0 || outputLen <= 0)
+            return new Tensor<T>(new[] { outputLen });
+
         // paths holds samples rows of outputLen values; sort each column and take its middle.
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var flat = Engine.Reshape(paths, new[] { paths.Length });
+        var flat = Engine.Reshape(paths.Contiguous(), new[] { paths.Length });
         var grid = Engine.Reshape(Engine.TensorNarrow(flat, 0, 0, samples * outputLen), new[] { samples, outputLen });
-        if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
-        {
-            // NaN compares equal to everything under the reference comparer, so where it lands (and
-            // which value becomes the median) depends on the comparison sort itself. Run that exact
-            // sort for every column so NaN is placed precisely where it always was.
-            var result = new Tensor<T>(new[] { outputLen });
-            var column = new T[samples];
-            for (int i = 0; i < outputLen; i++)
-            {
-                for (int s = 0; s < samples; s++) column[s] = paths[s * outputLen + i];
-                Array.Sort(column, (a, b) => NumOps.LessThan(a, b) ? -1 : NumOps.LessThan(b, a) ? 1 : 0);
-                result[i] = (samples % 2) == 1
-                    ? column[samples / 2]
-                    : NumOps.Divide(NumOps.Add(column[samples / 2 - 1], column[samples / 2]), NumOps.FromDouble(2.0));
-            }
-
-            return result;
-        }
-
         var sorted = Engine.TensorSort(grid, 0, false).Values;
         var upper = Engine.Reshape(Engine.TensorNarrow(sorted, 0, samples / 2, 1), new[] { outputLen });
         if ((samples % 2) == 1)

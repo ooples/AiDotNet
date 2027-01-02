@@ -1080,59 +1080,34 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         List<Tensor<T>> samples,
         double confidenceLevel)
     {
+        if (samples.Count == 0)
+        {
+            var empty = new Tensor<T>(new[] { 0 });
+            return (empty, empty, empty);
+        }
+
         int horizonLength = samples[0].Data.Length;
-        var mean = new Tensor<T>(new[] { horizonLength });
-        var lower = new Tensor<T>(new[] { horizonLength });
-        var upper = new Tensor<T>(new[] { horizonLength });
+        if (horizonLength == 0)
+        {
+            var empty = new Tensor<T>(new[] { 0 });
+            return (empty, empty, empty);
+        }
 
         double alpha = 1.0 - confidenceLevel;
-        int lowerIdx = (int)(samples.Count * alpha / 2);
-        int upperIdx = samples.Count - 1 - lowerIdx;
+        int lowerIdx = Math.Max(0, Math.Min((int)(samples.Count * alpha / 2), samples.Count - 1));
+        int upperIdx = Math.Max(0, Math.Min(samples.Count - 1 - lowerIdx, samples.Count - 1));
 
-        if (horizonLength > 0 && lowerIdx >= 0 && upperIdx >= 0 && lowerIdx < samples.Count && upperIdx < samples.Count)
-        {
-            // Stack the samples, average them, and read the sorted rows at the two interval indices.
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var rows = new Tensor<T>[samples.Count];
-            for (int s = 0; s < samples.Count; s++)
-                rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, horizonLength);
-            var grid = Engine.TensorStack(rows, 0);
-            if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) == 0)
-            {
-                // Any infinite mean (a T sum that overflowed, e.g. float samples near 1e38) takes the reference
-                // path, which accumulates in double: it keeps a finite mean finite and an infinite one infinite.
-                var meanForecast = Engine.TensorDivideScalar(Engine.ReduceSum(grid, new[] { 0 }, false), NumOps.FromDouble(samples.Count));
-                if (Engine.TensorCountNonzero(Engine.TensorIsInf(meanForecast)) == 0)
-                {
-                    var sorted = Engine.TensorSort(grid, 0, false).Values;
-                    return (
-                        meanForecast,
-                        Engine.Reshape(Engine.TensorNarrow(sorted, 0, lowerIdx, 1).Contiguous(), new[] { horizonLength }),
-                        Engine.Reshape(Engine.TensorNarrow(sorted, 0, upperIdx, 1).Contiguous(), new[] { horizonLength }));
-                }
-            }
-        }
-
-        // NaN samples (sorted first by the double ordering) or out-of-range indices: the reference path.
-        for (int t = 0; t < horizonLength; t++)
-        {
-            var values = new List<double>();
-            double sum = 0;
-
-            foreach (var sample in samples)
-            {
-                double val = NumOps.ToDouble(sample.Data.Span[t]);
-                values.Add(val);
-                sum += val;
-            }
-
-            values.Sort();
-            mean.Data.Span[t] = NumOps.FromDouble(sum / samples.Count);
-            lower.Data.Span[t] = NumOps.FromDouble(values[lowerIdx]);
-            upper.Data.Span[t] = NumOps.FromDouble(values[upperIdx]);
-        }
-
-        return (mean, lower, upper);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var rows = new Tensor<T>[samples.Count];
+        for (int s = 0; s < samples.Count; s++)
+            rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, horizonLength);
+        var grid = Engine.TensorStack(rows, 0);
+        var meanForecast = Engine.TensorDivideScalar(Engine.ReduceSum(grid, new[] { 0 }, false), NumOps.FromDouble(samples.Count));
+        var sorted = Engine.TensorSort(grid, 0, false).Values;
+        return (
+            meanForecast,
+            Engine.Reshape(Engine.TensorNarrow(sorted, 0, lowerIdx, 1).Contiguous(), new[] { horizonLength }),
+            Engine.Reshape(Engine.TensorNarrow(sorted, 0, upperIdx, 1).Contiguous(), new[] { horizonLength }));
     }
 
     /// <summary>
