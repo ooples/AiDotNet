@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -125,8 +126,7 @@ internal sealed class SeedAsrNetwork<T> : ILayerAliasOwner<T>
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], _llmWidth }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < _vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, row);
             if (best == EndToken) break;
             answer.Add(best);
             input = TokenEmbeddings(new[] { best });

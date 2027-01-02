@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Interfaces;
@@ -125,24 +126,7 @@ internal sealed class CodeSwitchingAsrNetwork<T>
     public int LanguageLabel(int token) => token < _o.EnglishTokenOffset ? 0 : 1;
 
     /// <summary>Log-mel features <c>[frames, bins]</c>, each bin normalized over the utterance.</summary>
-    public Tensor<T> Features(Tensor<T> waveform)
-    {
-        // Audio shorter than one 25 ms window is zero-padded to it, so it still gives a frame.
-        if (waveform.Length < 400) waveform = _engine.TensorConcatenate(new[] { _engine.Reshape(waveform, new[] { waveform.Length }), new Tensor<T>(new[] { 400 - waveform.Length }) }, 0);
-        var mel = _mel.Forward(waveform);
-        int frames = mel.Shape[0], bins = mel.Shape[1];
-        var features = new Tensor<T>(new[] { frames, bins });
-        for (int b = 0; b < bins; b++)
-        {
-            double mean = 0, square = 0;
-            for (int t = 0; t < frames; t++) mean += NumOps.ToDouble(mel[t, b]);
-            mean /= frames;
-            for (int t = 0; t < frames; t++) { double v = NumOps.ToDouble(mel[t, b]) - mean; square += v * v; }
-            double std = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++) features[t, b] = NumOps.FromDouble(std > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - mean) / std : 0.0);
-        }
-        return features;
-    }
+    public Tensor<T> Features(Tensor<T> waveform) => FeatureTensor(waveform);
 
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
@@ -231,8 +215,10 @@ internal sealed class CodeSwitchingAsrNetwork<T>
     private Tensor<T> CrossEntropy(Tensor<T> logits, IReadOnlyList<int> targets)
     {
         int n = logits.Shape[0], v = logits.Shape[1];
-        var weights = new Tensor<T>(new[] { n, v });
-        for (int i = 0; i < n; i++) weights[i, targets[i]] = NumOps.FromDouble(-1.0);
+        var wData = new T[n * v];
+        T negOne = NumOps.FromDouble(-1.0);
+        for (int i = 0; i < n; i++) wData[i * v + targets[i]] = negOne;
+        var weights = new Tensor<T>(wData, new[] { n, v });
         return _engine.Reshape(_engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(logits, axis: -1), weights), new[] { 0, 1 }, keepDims: false), new[] { 1 });
     }
 
@@ -276,13 +262,8 @@ internal sealed class CodeSwitchingAsrNetwork<T>
         for (int step = 0; step < maxLength; step++)
         {
             var (token, language) = state.Next(previous, previousLanguage);
-            int best = 0;
-            for (int k = 1; k < _o.VocabSize; k++) if (NumOps.GreaterThan(token[0, k], token[0, best])) best = k;
-            var probabilities = new double[Languages.Length + 1];
-            double max = double.NegativeInfinity, sum = 0;
-            for (int k = 0; k < probabilities.Length; k++) max = Math.Max(max, NumOps.ToDouble(language[0, k]));
-            for (int k = 0; k < probabilities.Length; k++) { probabilities[k] = Math.Exp(NumOps.ToDouble(language[0, k]) - max); sum += probabilities[k]; }
-            for (int k = 0; k < probabilities.Length; k++) probabilities[k] /= sum;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, token);
+            var probabilities = _engine.Softmax(language, axis: -1).Cast<double>().ToArray();
             languages.Add(probabilities);
             if (best == Boundary) break;
             tokens.Add(best);
@@ -317,8 +298,7 @@ internal sealed class CodeSwitchingAsrNetwork<T>
             for (int l = 0; l < layers; l++) { _h[l] = new Tensor<T>(new[] { 1, u }); _c[l] = new Tensor<T>(new[] { 1, u }); }
             _lidH = new Tensor<T>(new[] { 1, u }); _lidC = new Tensor<T>(new[] { 1, u });
             // ESPnet starts the attention weights uniform.
-            _weights = new Tensor<T>(new[] { length });
-            for (int t = 0; t < length; t++) _weights[t] = NumOps.FromDouble(1.0 / length);
+            _weights = Tensor<T>.CreateDefault(new[] { length }, NumOps.FromDouble(1.0 / length));
             _lidWeights = _weights;
         }
 

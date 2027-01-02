@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
@@ -120,12 +121,13 @@ internal sealed class VoxtLMNetwork<T>
     public Tensor<T> Forward(IReadOnlyList<int> ids, bool training, Random random)
     {
         int length = ids.Count, d = _o.ModelDim;
-        var index = new Tensor<int>(new[] { length });
+        var indexData = new int[length];
         for (int i = 0; i < length; i++)
         {
             if (ids[i] < 0 || ids[i] >= VocabSize) throw new ArgumentOutOfRangeException(nameof(ids), $"Id {ids[i]} is outside [0, {VocabSize}).");
-            index[i] = ids[i];
+            indexData[i] = ids[i];
         }
+        var index = new Tensor<int>(indexData, new[] { length });
         var table = _engine.Reshape(Embeddings.Weights, new[] { VocabSize, _o.EmbeddingDim });
         var x = _engine.TensorIndexSelect(table, index, 0);
         x = _engine.ReLU(Drop(InputNorm.Forward(InputLinear.Forward(x)), training, random));
@@ -137,12 +139,19 @@ internal sealed class VoxtLMNetwork<T>
     // -1e9 above the diagonal, per head: each position attends to itself and the positions before it.
     private Tensor<T> CausalMask(int length)
     {
-        var mask = new Tensor<T>(new[] { _o.NumAttentionHeads, length, length });
+        var maskData = new T[_o.NumAttentionHeads * length * length];
         var blocked = NumOps.FromDouble(-1e9);
+        int headStride = length * length;
         for (int h = 0; h < _o.NumAttentionHeads; h++)
+        {
+            int headBase = h * headStride;
             for (int i = 0; i < length; i++)
-                for (int j = i + 1; j < length; j++) mask[h, i, j] = blocked;
-        return mask;
+            {
+                int rowBase = headBase + (i * length);
+                for (int j = i + 1; j < length; j++) maskData[rowBase + j] = blocked;
+            }
+        }
+        return new Tensor<T>(maskData, new[] { _o.NumAttentionHeads, length, length });
     }
 
     private Tensor<T> Drop(Tensor<T> x, bool training, Random random)
@@ -185,9 +194,12 @@ internal sealed class VoxtLMNetwork<T>
         var rows = new Tensor<int>(new[] { target.Length }, new Vector<int>(Enumerable.Range(first, target.Length).ToArray()));
         var logProbabilities = _engine.TensorLogSoftmax(_engine.TensorIndexSelect(logits, rows, 0), axis: 1);
         double smoothing = _o.LabelSmoothing, other = smoothing / (v - 1), confidence = 1.0 - smoothing;
-        var distribution = new Tensor<T>(new[] { target.Length, v });
-        for (int r = 0; r < target.Length; r++)
-            for (int c = 0; c < v; c++) distribution[r, c] = NumOps.FromDouble(c == target[r] ? confidence : other);
+        var distData = new T[target.Length * v];
+        T otherT = NumOps.FromDouble(other);
+        T confT = NumOps.FromDouble(confidence);
+        for (int i = 0; i < distData.Length; i++) distData[i] = otherT;
+        for (int r = 0; r < target.Length; r++) distData[(r * v) + target[r]] = confT;
+        var distribution = new Tensor<T>(distData, new[] { target.Length, v });
         // KL(q || p) = Σ q log q − Σ q log p; the first term is a constant.
         double entropy = (confidence > 0 ? confidence * Math.Log(confidence) : 0) + (other > 0 ? (v - 1) * other * Math.Log(other) : 0);
         var crossEntropy = _engine.TensorNegate(_engine.ReduceSum(_engine.TensorMultiply(logProbabilities, distribution), null));
@@ -206,9 +218,9 @@ internal sealed class VoxtLMNetwork<T>
         for (int step = 0; step < maxTokens; step++)
         {
             var logits = Forward(sequence, training: false, random: Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
-            int last = sequence.Count - 1, best = EndToken;
-            for (int c = TextOffset; c < EndToken; c++)
-                if (NumOps.GreaterThan(logits[last, c], logits[last, best])) best = c;
+            int last = sequence.Count - 1;
+            var textLogits = _engine.TensorSlice(logits, new[] { last, TextOffset }, new[] { 1, EndToken - TextOffset + 1 });
+            int best = TextOffset + AudioEngineOps.FirstArgMaxSequential(_engine, textLogits);
             if (best == EndToken) break;
             answer.Add(best - TextOffset);
             sequence.Add(best);
@@ -226,11 +238,17 @@ internal sealed class VoxtLMNetwork<T>
         using (new Tensors.Engines.Autodiff.NoGradScope<T>())
             foreach (var recording in recordings)
             {
-                var chunk = new Tensor<T>(new[] { recording.Count });
-                for (int i = 0; i < recording.Count; i++) chunk[i] = NumOps.FromDouble(recording[i]);
+                var recArr = recording is double[] arr ? arr : recording.ToArray();
+                var chunk = new Tensor<double>(recArr, new[] { recArr.Length }).Cast<T>();
                 var features = Units.Network.Forward(chunk, Units.Layer)[Units.Layer];
-                for (int f = 0; f < features.Shape[0]; f++)
-                    frames.Add(Enumerable.Range(0, features.Shape[1]).Select(i => NumOps.ToDouble(features[f, i])).ToArray());
+                var featArr = features.Cast<double>().ToArray();
+                int featRows = features.Shape[0], featCols = features.Shape[1];
+                for (int f = 0; f < featRows; f++)
+                {
+                    var row = new double[featCols];
+                    Array.Copy(featArr, f * featCols, row, 0, featCols);
+                    frames.Add(row);
+                }
             }
         int k = Units.Centroids.GetLength(0), width = Units.Centroids.GetLength(1);
         if (frames.Count < k) throw new ArgumentException($"{frames.Count} HuBERT frames cannot fit {k} clusters.", nameof(recordings));

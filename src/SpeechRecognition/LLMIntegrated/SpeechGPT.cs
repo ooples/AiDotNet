@@ -262,10 +262,11 @@ public partial class SpeechGPT<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
     // The ASR instruction on the recording's units and the transcript's ids, and where the loss starts.
     private (int[] Ids, int First) Example(Tensor<T> input, Tensor<T> expected)
     {
-        var transcript = new int[expected.Length];
+        double[] values = expected.Cast<double>().ToArray();
+        var transcript = new int[values.Length];
         for (int i = 0; i < transcript.Length; i++)
         {
-            transcript[i] = (int)Math.Round(NumOps.ToDouble(expected.GetFlat(i)));
+            transcript[i] = (int)Math.Round(values[i]);
             if (transcript[i] < 0 || transcript[i] >= _options.VocabSize)
                 throw new ArgumentOutOfRangeException(nameof(expected), $"Transcript ids lie in [0, {_options.VocabSize}).");
         }

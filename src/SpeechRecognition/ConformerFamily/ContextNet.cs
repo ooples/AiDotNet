@@ -127,10 +127,9 @@ public partial class ContextNet<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         else
         {
             // The mel frontend emits [time, mel]; ContextNet convolutions consume [batch, mel, time].
-            var channelsFirst = new Tensor<T>(new[] { 1, features.Shape[1], features.Shape[0] });
-            for (int frame = 0; frame < features.Shape[0]; frame++)
-                for (int mel = 0; mel < features.Shape[1]; mel++)
-                    channelsFirst[0, mel, frame] = features[frame, mel];
+            var channelsFirst = Engine.Reshape(
+                Engine.TensorPermute(features, new[] { 1, 0 }),
+                new[] { 1, features.Shape[1], features.Shape[0] });
             logits = Predict(channelsFirst);
             // The vocabulary head emits [1, time, vocabulary]; CTC decodes one utterance.
             logits = Engine.Reshape(logits, new[] { logits.Shape[1], logits.Shape[2] });
