@@ -153,8 +153,7 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
                 "Try a different rank value or use dimensions that are more easily factorizable.");
         }
 
-        // Initialize matrices
-        _matrixA = new Tensor<T>([_dimsA.m, _dimsA.n]);
+        // Initialize matrix B at zero (matrix A is initialized with Gaussian values below)
         _matrixB = new Tensor<T>([_dimsB.p, _dimsB.q]);
 
         // Default alpha to rank if not specified
@@ -163,14 +162,13 @@ public partial class LoKrAdapter<T> : LoRAAdapterBase<T>
         _scaling = NumOps.Divide(_alpha, NumOps.FromDouble(effectiveRank));
 
         // Initialize matrix A with random values (Gaussian with std = 1/sqrt(effectiveRank))
-        T stddev = NumOps.Sqrt(NumOps.Divide(NumOps.One, NumOps.FromDouble(effectiveRank)));
-        for (int i = 0; i < _matrixA.Shape[0]; i++)
+        double stddev = Math.Sqrt(1.0 / effectiveRank);
+        double[] rawA = new double[_dimsA.m * _dimsA.n];
+        for (int i = 0; i < rawA.Length; i++)
         {
-            for (int j = 0; j < _matrixA.Shape[1]; j++)
-            {
-                _matrixA[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextGaussian()), stddev);
-            }
+            rawA[i] = Random.NextGaussian() * stddev;
         }
+        _matrixA = new Tensor<double>(rawA, [_dimsA.m, _dimsA.n]).Cast<T>();
 
         // Matrix B starts at zero (a fresh tensor is zero-filled), so LoKr has no effect initially
 

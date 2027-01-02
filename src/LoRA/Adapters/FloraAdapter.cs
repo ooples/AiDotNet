@@ -137,15 +137,13 @@ public partial class FloraAdapter<T> : LoRAAdapterBase<T>
             Tensor<T>.FromVector(currentParams.GetSubVector(0, bOffset)), [inputSize, _rank]).ToMatrix();
 
 
-        Matrix<T> newA = new Matrix<T>(inputSize, _rank);
         double stddev = 1.0 / Math.Sqrt(_rank);
-        for (int i = 0; i < inputSize; i++)
+        double[] rawA = new double[inputSize * _rank];
+        for (int i = 0; i < rawA.Length; i++)
         {
-            for (int j = 0; j < _rank; j++)
-            {
-                newA[i, j] = NumOps.FromDouble(_random.NextGaussian() * stddev);
-            }
+            rawA[i] = _random.NextGaussian() * stddev;
         }
+        Matrix<T> newA = new Tensor<double>(rawA, [inputSize, _rank]).Cast<T>().ToMatrix();
 
         Matrix<T> transferMatrix = ComputeTransferMatrix(oldA, newA);
         // Correct order: transferMatrix * momentum (project momentum into new parameter space)

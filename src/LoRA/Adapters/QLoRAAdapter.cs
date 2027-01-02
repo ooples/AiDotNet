@@ -310,52 +310,51 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         int weightCount = inputSize * outputSize;
 
         // Extract weights (skip biases)
-        T[] weights = ReadOutputMajorBaseWeights(baseParams, outputSize, inputSize).ToRowVector().ToArray();
+        double[] weights = Tensor<T>.FromMatrix(ReadOutputMajorBaseWeights(baseParams, outputSize, inputSize)).Cast<double>().ToArray();
 
         // Quantize weights in blocks
         int numBlocks = (weightCount + _quantizationBlockSize - 1) / _quantizationBlockSize;
         _quantizedWeights = new byte[(weightCount + 1) / 2]; // 2 values per byte
-        _quantizationScales = new T[numBlocks];
+        double[] scalesDouble = new double[numBlocks];
         _quantizedScaleCodes = null;
-        _quantizationZeroPoints = new T[numBlocks];
+        double[] zeroPointsDouble = new double[numBlocks];
 
         for (int blockIdx = 0; blockIdx < numBlocks; blockIdx++)
         {
             int blockStart = blockIdx * _quantizationBlockSize;
             int blockEnd = Math.Min(blockStart + _quantizationBlockSize, weightCount);
-            int blockLength = blockEnd - blockStart;
 
             // Find min/max for this block
-            T minVal = weights[blockStart];
-            T maxVal = weights[blockStart];
+            double minVal = weights[blockStart];
+            double maxVal = weights[blockStart];
             for (int i = blockStart + 1; i < blockEnd; i++)
             {
-                if (NumOps.LessThan(weights[i], minVal))
+                if (weights[i] < minVal)
                     minVal = weights[i];
-                if (NumOps.GreaterThan(weights[i], maxVal))
+                if (weights[i] > maxVal)
                     maxVal = weights[i];
             }
 
             // Compute scale and zero point
-            T range = NumOps.Subtract(maxVal, minVal);
+            double range = maxVal - minVal;
 
             // Guard against zero or near-zero range (constant/nearly-constant blocks)
             // This happens with bias-only columns or pruned weights
-            if (!NumOps.GreaterThan(range, NumOps.FromDouble(1e-12)))
+            if (!(range > 1e-12))
             {
-                range = NumOps.FromDouble(1e-12);
+                range = 1e-12;
             }
 
-            T scale = NumOps.Divide(range, NumOps.FromDouble(15.0)); // 4-bit has 16 levels (0-15)
-            T zeroPoint = minVal;
+            double scale = range / 15.0; // 4-bit has 16 levels (0-15)
+            double zeroPoint = minVal;
 
-            _quantizationScales[blockIdx] = scale;
-            _quantizationZeroPoints[blockIdx] = zeroPoint;
+            scalesDouble[blockIdx] = scale;
+            zeroPointsDouble[blockIdx] = zeroPoint;
 
             // Quantize values in this block
             for (int i = blockStart; i < blockEnd; i++)
             {
-                byte quantizedValue = QuantizeValue(weights[i], scale, zeroPoint);
+                byte quantizedValue = QuantizeValueDouble(weights[i], scale, zeroPoint);
 
                 // Pack two 4-bit values per byte
                 int byteIdx = i / 2;
@@ -372,6 +371,9 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
             }
         }
 
+        _quantizationScales = new Tensor<double>(scalesDouble, [numBlocks]).Cast<T>().ToArray();
+        _quantizationZeroPoints = new Tensor<double>(zeroPointsDouble, [numBlocks]).Cast<T>().ToArray();
+
         // If using double quantization, quantize the scales themselves
         if (_useDoubleQuantization)
         {
@@ -379,89 +381,35 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         }
     }
 
-    /// <summary>
-    /// Quantizes a single value to 4-bit using the specified scale and zero point.
-    /// </summary>
-    /// <param name="value">The value to quantize.</param>
-    /// <param name="scale">The quantization scale factor.</param>
-    /// <param name="zeroPoint">The quantization zero point.</param>
-    /// <returns>A 4-bit quantized value (0-15).</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This converts one full-precision number into a 4-bit value.
-    /// It's like mapping a continuous color spectrum to just 16 colors - you lose some
-    /// precision but save a lot of space.
-    /// </para>
-    /// </remarks>
-    private byte QuantizeValue(T value, T scale, T zeroPoint)
+    private byte QuantizeValueDouble(double value, double scale, double zeroPoint)
     {
         if (_quantizationType == QuantizationType.NF4)
         {
-            return QuantizeNF4(value, scale, zeroPoint);
-        }
-        else // INT4
-        {
-            return QuantizeINT4(value, scale, zeroPoint);
-        }
-    }
+            double range = scale * 15.0;
+            double normalizedValue = (value - zeroPoint) / range;
+            normalizedValue = Math.Max(-1.0, Math.Min(1.0, normalizedValue));
 
-    /// <summary>
-    /// Quantizes a value using 4-bit integer quantization.
-    /// </summary>
-    /// <param name="value">The value to quantize.</param>
-    /// <param name="scale">The quantization scale factor.</param>
-    /// <param name="zeroPoint">The quantization zero point.</param>
-    /// <returns>A 4-bit quantized value (0-15).</returns>
-    private byte QuantizeINT4(T value, T scale, T zeroPoint)
-    {
-        // Normalize to range [0, 1]
-        T normalized = NumOps.Divide(NumOps.Subtract(value, zeroPoint), scale);
-
-        // Scale to [0, 15] and round
-        double scaledValue = Convert.ToDouble(normalized);
-        int quantized = (int)Math.Round(scaledValue);
-
-        // Clamp to [0, 15]
-        quantized = Math.Max(0, Math.Min(15, quantized));
-
-        return (byte)quantized;
-    }
-
-    /// <summary>
-    /// Quantizes a value using 4-bit Normal Float quantization.
-    /// </summary>
-    /// <param name="value">The value to quantize.</param>
-    /// <param name="scale">The quantization scale factor (used to normalize range).</param>
-    /// <param name="zeroPoint">The quantization zero point (used to center range).</param>
-    /// <returns>A 4-bit quantized value (0-15).</returns>
-    /// <remarks>
-    /// NF4 uses a lookup table optimized for normally distributed weights.
-    /// The table values are not evenly spaced - more bins near zero where most weights are.
-    /// </remarks>
-    private byte QuantizeNF4(T value, T scale, T zeroPoint)
-    {
-        // Normalize to approximately [-1, 1] range
-        T range = NumOps.Multiply(scale, NumOps.FromDouble(15.0));
-        T normalized = NumOps.Divide(NumOps.Subtract(value, zeroPoint), range);
-        double normalizedValue = Convert.ToDouble(normalized);
-
-        // Clamp to [-1, 1]
-        normalizedValue = Math.Max(-1.0, Math.Min(1.0, normalizedValue));
-
-        // Find closest NF4 table entry
-        int closestIdx = 0;
-        double minDistance = Math.Abs(normalizedValue - _nf4Table[0]);
-        for (int i = 1; i < _nf4Table.Length; i++)
-        {
-            double distance = Math.Abs(normalizedValue - _nf4Table[i]);
-            if (distance < minDistance)
+            int closestIdx = 0;
+            double minDistance = Math.Abs(normalizedValue - _nf4Table[0]);
+            for (int i = 1; i < _nf4Table.Length; i++)
             {
-                minDistance = distance;
-                closestIdx = i;
+                double distance = Math.Abs(normalizedValue - _nf4Table[i]);
+                if (distance < minDistance)
+                {
+                    minDistance = distance;
+                    closestIdx = i;
+                }
             }
-        }
 
-        return (byte)closestIdx;
+            return (byte)closestIdx;
+        }
+        else
+        {
+            double scaledValue = (value - zeroPoint) / scale;
+            int quantized = (int)Math.Round(scaledValue);
+            quantized = Math.Max(0, Math.Min(15, quantized));
+            return (byte)quantized;
+        }
     }
 
     /// <summary>
@@ -578,15 +526,7 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         }
 
         // Convert to matrix [outputSize, inputSize]: QuantizeBaseLayerWeights stored the weights output-major
-        Matrix<T> weightMatrix = new Matrix<T>(outputSize, inputSize);
-        for (int i = 0; i < weightCount; i++)
-        {
-            int row = i / inputSize;
-            int col = i % inputSize;
-            weightMatrix[row, col] = dequantized[i];
-        }
-
-        return weightMatrix;
+        return new Tensor<T>(dequantized, [outputSize, inputSize]).ToMatrix();
     }
 
     /// <summary>
