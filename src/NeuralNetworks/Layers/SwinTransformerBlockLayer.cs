@@ -236,13 +236,8 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         {
             values[i] = random.NextGaussian(0, 0.02);
         }
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
-        {
-            var raw = new Tensor<double>(values, _relativePositionBiasTable.Shape.ToArray());
-            var clamped = Engine.TensorClamp(raw, -0.04, 0.04).Contiguous();
-            ConversionsHelper.FromDoubles<T>(clamped.AsSpan(), _relativePositionBiasTable.AsWritableSpan());
-            _relativePositionBiasTable.MarkModified();
-        }
+        var raw = new Tensor<double>(values, _relativePositionBiasTable.Shape.ToArray());
+        Engine.TensorClamp(raw, -0.04, 0.04).Cast<T>().AsSpan().CopyTo(_relativePositionBiasTable.AsWritableSpan());
     }
 
     private static int[,] ComputeRelativePositionIndex(int windowSize)

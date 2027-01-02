@@ -400,25 +400,23 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
             return conditions;
 
         int sampleStride = realImages.Length / batchSize;
-        var contiguous = realImages.IsContiguous ? realImages : realImages.Contiguous();
-        var imageSpan = contiguous.AsSpan();
         var sampleFirsts = new T[batchSize];
+        var imageSpan = (realImages.IsContiguous ? realImages : realImages.Contiguous()).AsSpan();
         for (int b = 0; b < batchSize; b++)
             sampleFirsts[b] = imageSpan[b * sampleStride];
-        var firstDoubles = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(sampleFirsts);
+        var firstDoubles = Array.ConvertAll(sampleFirsts, NumOps.ToDouble);
         var condSpan = conditions.AsWritableSpan();
         var one = NumOps.One;
         for (int b = 0; b < batchSize; b++)
         {
-            double scaled = Math.Abs(firstDoubles[b]) * 1000.0;
-            if (double.IsNaN(scaled) || double.IsInfinity(scaled) || scaled >= int.MaxValue)
-                continue;
-            int classIdx = ((int)scaled) % _numConditionClasses;
-            if (classIdx >= 0 && classIdx < _numConditionClasses)
-                condSpan[b * _numConditionClasses + classIdx] = one;
+            double v = firstDoubles[b];
+            int classIdx = double.IsNaN(v) || double.IsInfinity(v)
+                ? 0
+                : (int)((long)Math.Min(Math.Abs(v) * 1000.0, 1e15) % _numConditionClasses);
+            if (classIdx < 0) classIdx = 0;
+            condSpan[b * _numConditionClasses + classIdx] = one;
         }
 
-        conditions.MarkModified();
         return conditions;
     }
 

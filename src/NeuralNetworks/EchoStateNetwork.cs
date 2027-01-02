@@ -623,7 +623,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
             outRaw[i] = (_random.NextDouble() * 2 - 1) * scale;
         }
         Array.ConvertAll(outRaw, NumOps.FromDouble).AsSpan().CopyTo(_outputWeights.AsWritableSpan());
-        _outputWeights.MarkModified();
 
         _outputBias.AsWritableSpan().Fill(NumOps.Zero);
     }

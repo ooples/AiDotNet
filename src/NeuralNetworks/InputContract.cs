@@ -786,42 +786,34 @@ public static class InputContractValidator
 
         if (domain.Kind == LayerInputDomainKind.Continuous) return;
 
-        var contiguous = input.IsContiguous ? input : input.Contiguous();
-        var span = contiguous.AsSpan();
-        const int chunkSize = 1024;
-        var chunkBuffer = new double[Math.Min(span.Length, chunkSize)];
-        for (int offset = 0; offset < span.Length; offset += chunkSize)
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var values = Array.ConvertAll(input.ToArray(), numOps.ToDouble);
+        for (int i = 0; i < values.Length; i++)
         {
-            int count = Math.Min(chunkSize, span.Length - offset);
-            AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(span.Slice(offset, count), chunkBuffer.AsSpan(0, count));
-            for (int j = 0; j < count; j++)
+            double value = values[i];
+            bool valid = domain.Kind switch
             {
-                double value = chunkBuffer[j];
-                bool valid = domain.Kind switch
-                {
-                    LayerInputDomainKind.IntegerIndices => !double.IsNaN(value) && !double.IsInfinity(value)
-                        && value == Math.Truncate(value)
-                        && value >= domain.MinInclusive
-                        && value < domain.MaxExclusive,
-                    LayerInputDomainKind.BooleanMask => value is 0.0 or 1.0,
-                    LayerInputDomainKind.AdditiveMask => !double.IsNaN(value) && value <= 0.0,
-                    _ => true
-                };
+                LayerInputDomainKind.IntegerIndices => !double.IsNaN(value) && !double.IsInfinity(value)
+                    && value == Math.Truncate(value)
+                    && value >= domain.MinInclusive
+                    && value < domain.MaxExclusive,
+                LayerInputDomainKind.BooleanMask => value is 0.0 or 1.0,
+                LayerInputDomainKind.AdditiveMask => !double.IsNaN(value) && value <= 0.0,
+                _ => true
+            };
 
-                if (valid) continue;
+            if (valid) continue;
 
-                int i = offset + j;
-                string requirement = domain.Kind switch
-                {
-                    LayerInputDomainKind.IntegerIndices =>
-                        $"requires token indices in [{domain.MinInclusive}, {domain.MaxExclusive})",
-                    LayerInputDomainKind.BooleanMask => "requires a Boolean mask containing only 0 or 1",
-                    LayerInputDomainKind.AdditiveMask => "requires an additive mask containing zero or negative values",
-                    _ => $"requires {domain}"
-                };
-                throw new InputContractViolationException(
-                    $"{ownerName}.{portName} {requirement}, but element {i} is {value}.", portName);
-            }
+            string requirement = domain.Kind switch
+            {
+                LayerInputDomainKind.IntegerIndices =>
+                    $"requires token indices in [{domain.MinInclusive}, {domain.MaxExclusive})",
+                LayerInputDomainKind.BooleanMask => "requires a Boolean mask containing only 0 or 1",
+                LayerInputDomainKind.AdditiveMask => "requires an additive mask containing zero or negative values",
+                _ => $"requires {domain}"
+            };
+            throw new InputContractViolationException(
+                $"{ownerName}.{portName} {requirement}, but element {i} is {value}.", portName);
         }
     }
 

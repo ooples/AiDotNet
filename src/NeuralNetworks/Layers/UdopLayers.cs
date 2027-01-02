@@ -338,14 +338,13 @@ public partial class UdopTransformerLayer<T> : LayerBase<T>, IShapeContract
     internal (int[] Tokens, double[][] Boxes) Unpack(Tensor<T> packed)
     {
         int s = packed.Shape[0];
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
-        var packedContig = packed.IsContiguous ? packed : packed.Contiguous();
-        var packedDouble = new Tensor<double>(ConversionsHelper.ToDoubles<T>(packedContig.AsSpan()), packed.Shape.ToArray());
-        var tokenCol = Engine.TensorSlice(packedDouble, new[] { 0, 0 }, new[] { s, 1 }).Contiguous().AsSpan();
+        if (s == 0)
+            return (Array.Empty<int>(), Array.Empty<double[]>());
+        var packedDouble = (packed.IsContiguous ? packed : packed.Contiguous()).Cast<double>();
+        var tokenCol = Engine.TensorSlice(packedDouble, new[] { 0, 0 }, new[] { s, 1 }).AsSpan();
         var boxCols = Engine.TensorDivideScalar(
             Engine.TensorClamp(Engine.TensorSlice(packedDouble, new[] { 0, 1 }, new[] { s, 4 }), 0.0, CoordinateGrid),
-            (double)CoordinateGrid).Contiguous().AsSpan();
+            (double)CoordinateGrid).AsSpan();
         var tokens = new int[s];
         var boxes = new double[s][];
         for (int i = 0; i < s; i++)
