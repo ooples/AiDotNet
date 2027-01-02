@@ -123,18 +123,14 @@ internal sealed class MimiTraining<T>
         int length = last.Shape[0], width = last.Shape[1], pad = (PoolKernel - PoolStride) / 2;
         int frames = (length + 2 * pad - PoolKernel) / PoolStride + 1;
         if (frames <= 0) throw new ArgumentException("The recording is too short for a distillation target.", nameof(audio));
-        var pooled = new Tensor<T>(new[] { frames, width });
+        var slices = new Tensor<T>[frames];
         for (int f = 0; f < frames; f++)
         {
             int start = Math.Max(0, f * PoolStride - pad), end = Math.Min(length, f * PoolStride - pad + PoolKernel);
-            for (int j = 0; j < width; j++)
-            {
-                double sum = 0;
-                for (int t = start; t < end; t++) sum += NumOps.ToDouble(last[t, j]);
-                pooled[f, j] = NumOps.FromDouble(sum / (end - start));
-            }
+            var window = _engine.TensorSlice(last, new[] { start, 0 }, new[] { end - start, width });
+            slices[f] = _engine.ReduceMean(window, new[] { 0 }, keepDims: true);
         }
-        return pooled;
+        return _engine.TensorConcatenate(slices, axis: 0);
     }
 
     /// <summary>The cosine distance (1/T) Σ_t 1 − cos(P q_t, w_t) between the projected first-quantizer output

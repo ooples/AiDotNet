@@ -76,19 +76,16 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
             _embedAverage[q] = new Tensor<T>(new[] { bins, dim });
             if (kmeansIterations == 0)
             {
-                var embedSpan = _embed[q].AsWritableSpan();
-                var avgSpan = _embedAverage[q].AsWritableSpan();
-                for (int i = 0; i < embedSpan.Length; i++)
-                {
-                    T elem = NumOps.FromDouble((2 * _random.NextDouble() - 1) * bound);
-                    embedSpan[i] = elem;
-                    avgSpan[i] = elem;
-                }
+                var initValues = new double[bins * dim];
+                for (int i = 0; i < initValues.Length; i++)
+                    initValues[i] = (2 * _random.NextDouble() - 1) * bound;
+                T[] initT = ConversionsHelper.FromDoubles<T>(initValues);
+                initT.AsSpan().CopyTo(_embed[q].AsWritableSpan());
+                initT.AsSpan().CopyTo(_embedAverage[q].AsWritableSpan());
             }
             _clusterSize[q] = new Tensor<T>(new[] { bins });
             // A buffer, as the reference's "inited": a restored model must not re-run k-means over trained codebooks.
-            _initialized[q] = new Tensor<T>(new[] { 1 });
-            _initialized[q][0] = kmeansIterations == 0 ? NumOps.One : NumOps.Zero;
+            _initialized[q] = new Tensor<T>(new[] { kmeansIterations == 0 ? NumOps.One : NumOps.Zero }, new[] { 1 });
             // The codebooks are fitted state - EMA and k-means, not the optimizer - restored with the model.
             RegisterBuffer(_embed[q], $"layers.{q}._codebook.embed", stateRole: AiDotNet.Models.Parameters.ParameterSlotRole.LearnedState);
             RegisterBuffer(_embedAverage[q], $"layers.{q}._codebook.embed_avg", stateRole: AiDotNet.Models.Parameters.ParameterSlotRole.LearnedState);
@@ -169,7 +166,7 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
         get
         {
             for (int q = 0; q < _quantizers; q++)
-                if (NumOps.ToDouble(_initialized[q][0]) == 0) return false;
+                if (!IsFitted(q)) return false;
             return true;
         }
     }
@@ -284,13 +281,11 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
             var onehot = OneHot(Nearest(rows, means));
             counts = Engine.ReduceSum(onehot, new[] { 0 }, keepDims: false);
             var sums = Engine.TensorMatMul(Engine.TensorTranspose(onehot), rows);                                      // [bins, dim]
-            var next = new Tensor<T>(means._shape);
-            for (int k = 0; k < _bins; k++)
-            {
-                double c = NumOps.ToDouble(counts[k]);
-                for (int j = 0; j < _dim; j++) next[k, j] = c > 0 ? NumOps.FromDouble(NumOps.ToDouble(sums[k, j]) / c) : means[k, j];
-            }
-            means = next;
+            var nonEmpty = Engine.TensorGreaterThan(counts, NumOps.Zero);
+            var nonEmptyMask = Engine.TensorBroadcastTo(Engine.Reshape(nonEmpty, new[] { _bins, 1 }), means._shape);
+            var safeCounts = Engine.TensorWhere(nonEmpty, counts, Engine.TensorAddScalar(new Tensor<T>(new[] { _bins }), NumOps.One));
+            var averaged = Engine.TensorDivide(sums, Engine.TensorBroadcastTo(Engine.Reshape(safeCounts, new[] { _bins, 1 }), means._shape));
+            means = Engine.TensorWhere(nonEmptyMask, averaged, means);
         }
         Store(means, _embed[q]);
         Store(means, _embedAverage[q]);
@@ -408,7 +403,7 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
                 var rows = Rows(Engine.StopGradient(residual));
                 // k-means reads the batch on the host; a codec fits its codebooks before a training step traces
                 // (NeuralAudioCodecBase.TrainOnSegment), so a compiled plan never runs it.
-                if (IsTrainingMode && NumOps.ToDouble(_initialized[q][0]) == 0) KMeansInit(rows, q);
+                if (IsTrainingMode && !IsFitted(q)) KMeansInit(rows, q);
                 var onehot = NearestOneHot(rows, _embed[q]);
                 onehots[q] = onehot;
                 code = Engine.StopGradient(Engine.Reshape(Engine.TensorTranspose(Engine.TensorMatMul(onehot, _embed[q])),

@@ -320,14 +320,14 @@ public partial class EnCodec<T> : NeuralAudioCodecBase<T>
             return Engine.TensorAdd(valued, commitment);
         }
         var losses = LossesAgainst(real);
-        var weights = new Dictionary<string, double>
+        var weights = new Dictionary<string, T>
         {
-            ["t"] = o.TimeLossWeight,
-            ["f"] = o.FrequencyLossWeight,
-            ["g"] = o.AdversarialLossWeight,
-            ["feat"] = o.FeatureLossWeight,
+            ["t"] = NumOps.FromDouble(o.TimeLossWeight),
+            ["f"] = NumOps.FromDouble(o.FrequencyLossWeight),
+            ["g"] = NumOps.FromDouble(o.AdversarialLossWeight),
+            ["feat"] = NumOps.FromDouble(o.FeatureLossWeight),
         };
-        var total = Engine.TensorAdd(Sum(losses.Select(l => Engine.TensorMultiplyScalar(l.Value(generated), NumOps.FromDouble(weights[l.Key])))), commitment);
+        var total = Engine.TensorAdd(Sum(losses.Select(l => Engine.TensorMultiplyScalar(l.Value(generated), weights[l.Key]))), commitment);
         // The returned loss is the reported one; nothing is read on the host, so a compiled plan replays this objective.
         return total;
     }

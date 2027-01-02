@@ -246,17 +246,35 @@ internal sealed class WhisperRecognizer<T>
         using var _ = new NoGradScope<T>();
         var result = Transcriber.TranscribeAudio(audio, temperatures, wordTimestamps, language, Tensors.Helpers.RandomHelper.CreateSeededRandom(Seed));
         double confidence = result.Segments.Count == 0 ? 0.0 : result.Segments.Average(s => Math.Exp(s.AvgLogprob));
+        var rawSegments = new List<(string Text, double Start, double End, double Confidence)>();
+        foreach (var s in result.Segments)
+        {
+            if (wordTimestamps && s.Words.Count > 0)
+            {
+                foreach (var w in s.Words)
+                    rawSegments.Add((w.Word.Trim(), w.Start, w.End, w.Probability));
+            }
+            else
+            {
+                rawSegments.Add((s.Text.Trim(), s.Start, s.End, Math.Exp(s.AvgLogprob)));
+            }
+        }
+        var rawConfidences = new double[rawSegments.Count];
+        for (int i = 0; i < rawSegments.Count; i++) rawConfidences[i] = rawSegments[i].Confidence;
+        T[] confidencesT = ConversionsHelper.FromDoubles<T>(rawConfidences);
+        var segments = new List<TranscriptionSegment<T>>(rawSegments.Count);
+        for (int i = 0; i < rawSegments.Count; i++)
+        {
+            var seg = rawSegments[i];
+            segments.Add(new TranscriptionSegment<T> { Text = seg.Text, StartTime = seg.Start, EndTime = seg.End, Confidence = confidencesT[i] });
+        }
         return new TranscriptionResult<T>
         {
             Text = result.Text.Trim(),
             Language = result.Language,
             Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)OpenAiWhisperTranscriber<T>.SampleRate,
-            Segments = result.Segments
-                .SelectMany(s => wordTimestamps && s.Words.Count > 0
-                    ? s.Words.Select(w => new TranscriptionSegment<T> { Text = w.Word.Trim(), StartTime = w.Start, EndTime = w.End, Confidence = NumOps.FromDouble(w.Probability) })
-                    : new[] { new TranscriptionSegment<T> { Text = s.Text.Trim(), StartTime = s.Start, EndTime = s.End, Confidence = NumOps.FromDouble(Math.Exp(s.AvgLogprob)) } })
-                .ToList(),
+            Segments = segments,
         };
     }
 

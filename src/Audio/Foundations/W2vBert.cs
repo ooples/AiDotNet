@@ -575,15 +575,17 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
     {
         using var _ = new NoGradScope<T>();
         if (_options.FixedDraw is not null) return PretrainingLoss(input, training: true, DrawRandom())[0];
-        double total = 0, contrastive = 0, diversity = 0, masked = 0;
+        double contrastive = 0, diversity = 0, masked = 0;
+        var drawLosses = new T[ObjectiveDraws];
         for (int draw = 0; draw < ObjectiveDraws; draw++)
         {
             var random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 2 + draw);
-            total += NumOps.ToDouble(PretrainingLoss(input, training: false, random)[0]);
+            drawLosses[draw] = PretrainingLoss(input, training: false, random).GetFlat(0);
             contrastive += LastPretrainingLosses.Contrastive;
             diversity += LastPretrainingLosses.Diversity;
             masked += LastPretrainingLosses.MaskedPrediction;
         }
+        double total = ConversionsHelper.ToDoubles<T>(drawLosses).Sum();
         LastPretrainingLosses = (contrastive / ObjectiveDraws, diversity / ObjectiveDraws, masked / ObjectiveDraws);
         return NumOps.FromDouble(total / ObjectiveDraws);
     }
