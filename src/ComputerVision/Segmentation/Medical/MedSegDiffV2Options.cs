@@ -45,6 +45,8 @@ public class MedSegDiffV2Options : SegmentationModelOptions, IMedSegDiffV2Settin
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;
         NumClasses = other.NumClasses;

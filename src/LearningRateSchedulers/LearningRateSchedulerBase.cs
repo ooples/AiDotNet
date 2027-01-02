@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AiDotNet.LearningRateSchedulers;
 
 /// <summary>
@@ -132,12 +134,12 @@ public abstract class LearningRateSchedulerBase : ILearningRateScheduler
     public virtual void LoadState(Dictionary<string, object> state)
     {
         if (state.TryGetValue("base_lr", out var baseLr))
-            _baseLearningRate = Convert.ToDouble(baseLr);
+            _baseLearningRate = Convert.ToDouble(baseLr, CultureInfo.InvariantCulture);
         if (state.TryGetValue("current_lr", out var currentLr))
-            _currentLearningRate = Convert.ToDouble(currentLr);
+            _currentLearningRate = Convert.ToDouble(currentLr, CultureInfo.InvariantCulture);
         if (state.TryGetValue("current_step", out var step))
-            _currentStep = Convert.ToInt32(step);
+            _currentStep = Convert.ToInt32(step, CultureInfo.InvariantCulture);
         if (state.TryGetValue("min_lr", out var minLr))
-            _minLearningRate = Convert.ToDouble(minLr);
+            _minLearningRate = Convert.ToDouble(minLr, CultureInfo.InvariantCulture);
     }
 }

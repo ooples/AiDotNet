@@ -118,7 +118,9 @@ public class SonataOptions : PointTransformerV3EncoderOptions
         WeightDecay = other.WeightDecay;
         GradientClip = other.GradientClip;
         PretrainingEpochs = other.PretrainingEpochs;
-    }
+            EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
+}
 
     /// <summary>
     /// How many poolings the distillation heads' features are up-cast through (Sonata: 2, giving

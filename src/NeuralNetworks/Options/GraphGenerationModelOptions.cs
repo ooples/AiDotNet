@@ -47,6 +47,8 @@ public class GraphGenerationModelOptions : ModelHyperparameterOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         InputFeatures = other.InputFeatures;
         HiddenDim = other.HiddenDim;
         LatentDim = other.LatentDim;

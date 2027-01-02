@@ -40,6 +40,8 @@ public class GraphClassificationOptions : GraphModelOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         HiddenDim = other.HiddenDim;
         EmbeddingDim = other.EmbeddingDim;
         NumGnnLayers = other.NumGnnLayers;

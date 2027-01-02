@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AiDotNet.LearningRateSchedulers;
 
 /// <summary>
@@ -282,13 +284,13 @@ public class ReduceOnPlateauScheduler : LearningRateSchedulerBase
     {
         base.LoadState(state);
         if (state.TryGetValue("best_value", out var best))
-            _bestValue = Convert.ToDouble(best);
+            _bestValue = Convert.ToDouble(best, CultureInfo.InvariantCulture);
         if (state.TryGetValue("bad_epochs", out var bad))
-            _badEpochs = Convert.ToInt32(bad);
+            _badEpochs = Convert.ToInt32(bad, CultureInfo.InvariantCulture);
         if (state.TryGetValue("cooldown_counter", out var cool))
-            _cooldownCounter = Convert.ToInt32(cool);
+            _cooldownCounter = Convert.ToInt32(cool, CultureInfo.InvariantCulture);
         if (state.TryGetValue("num_bad_epochs", out var numBad))
-            _numBadEpochs = Convert.ToInt32(numBad);
+            _numBadEpochs = Convert.ToInt32(numBad, CultureInfo.InvariantCulture);
     }
 
     private static bool IsFiniteValue(double v) => !double.IsNaN(v) && !double.IsInfinity(v);

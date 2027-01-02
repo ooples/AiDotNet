@@ -35,10 +35,11 @@ namespace AiDotNet.PointCloud.Layers;
 // [Length, Features] to match TNetLayer, the sibling that feeds this layer and declares the same
 // layout - Length rather than Time because a point cloud's ordering carries no meaning (that
 // permutation invariance is the whole point of pooling here).
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
-    Note = "Point cloud as [numPoints, numFeatures].")]
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
-    Note = "Global feature vector as [1, numFeatures]; the point axis survives, collapsed to one.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
+    BatchOptional = true,
+    Note = "Point cloud as [numPoints, numFeatures] or [batchSize, numPoints, numFeatures].")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
+    Note = "Global feature vectors as [1, numFeatures] for 2D inputs or [batchSize, numFeatures] for 3D batched inputs.")]
 public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
@@ -60,15 +61,29 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2) return null;
+        var featureContract = _leadingChannelsDropped == 0
+            ? new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features))
+            : new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_numFeatures));
 
-        return new[]
+        if (inputRank == 2)
         {
-            new OutputAxisContract(TensorAxis.Length, AxisRelation.Fixed(1)),
-            _leadingChannelsDropped == 0
-                ? new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features))
-                : new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_numFeatures)),
-        };
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Fixed(1)),
+                featureContract,
+            };
+        }
+
+        if (inputRank == 3)
+        {
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                featureContract,
+            };
+        }
+
+        return null;
     }
 
     private readonly int _numFeatures;
@@ -137,6 +152,25 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        if (input.Rank == 3)
+        {
+            int batchSize = input.Shape[0];
+            _numPoints = input.Shape[1];
+            if (_leadingChannelsDropped > 0)
+            {
+                input = Engine.TensorSlice(input, [0, 0, _leadingChannelsDropped],
+                    [batchSize, _numPoints, input.Shape[2] - _leadingChannelsDropped]);
+            }
+
+            var batchedMaxima = Engine.ReduceMax(input, [1], true, out _);
+            var batchedHits = Engine.TensorEquals(input, Engine.TensorBroadcastTo(batchedMaxima, input._shape));
+            var batchedMaxMask = Engine.StopGradient(
+                Engine.TensorMultiply(batchedHits, Engine.TensorEquals(Engine.TensorCumSum(batchedHits, 1), NumOps.One)));
+
+            return Engine.ReduceSum(
+                Engine.TensorMultiply(input, batchedMaxMask), [1], keepDims: false);
+        }
+
         _numPoints = input.Shape[0];
         if (_leadingChannelsDropped > 0)
             input = Engine.TensorSlice(input, [0, _leadingChannelsDropped],
