@@ -170,14 +170,14 @@ public class NoiseTunnelExplainer<T, TExplanation>
     /// </remarks>
     private Vector<T> AddGaussianNoise(Vector<T> input)
     {
-        var noisy = new T[input.Length];
-        for (int i = 0; i < input.Length; i++)
+        var engine = AiDotNetEngine.Current;
+        var noiseDoubles = new double[input.Length];
+        for (int i = 0; i < noiseDoubles.Length; i++)
         {
-            double noise = GenerateGaussian() * _stdDev;
-            double original = NumOps.ToDouble(input[i]);
-            noisy[i] = NumOps.FromDouble(original + noise);
+            noiseDoubles[i] = GenerateGaussian() * _stdDev;
         }
-        return new Vector<T>(noisy);
+        var noise = engine.TensorCast<double, T>(new Tensor<double>(noiseDoubles, new[] { input.Length })).ToVector();
+        return engine.Add(input, noise);
     }
 
     /// <summary>

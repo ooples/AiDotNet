@@ -257,10 +257,19 @@ public class FeatureInteractionExplainer<T> : IGlobalExplainer<T, FeatureInterac
             }
         }
 
-        return interactions
-            .OrderByDescending(x => NumOps.ToDouble(x.Item3))
-            .Take(topK)
-            .ToList();
+        if (interactions.Count == 0)
+            return interactions;
+
+        var scores = new T[interactions.Count];
+        for (int k = 0; k < interactions.Count; k++)
+            scores[k] = interactions[k].Item3;
+
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(new Tensor<T>(scores, new[] { scores.Length }));
+        int count = Math.Min(topK, order.Length);
+        var result = new List<(int, int, T)>(count);
+        for (int k = 0; k < count; k++)
+            result.Add(interactions[order[k]]);
+        return result;
     }
 
     /// <summary>

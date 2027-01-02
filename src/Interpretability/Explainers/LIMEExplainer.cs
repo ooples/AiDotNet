@@ -551,12 +551,18 @@ public class LIMEExplanationResult<T>
     /// </summary>
     public IEnumerable<(int Index, string? Name, T Weight)> GetSortedFeatures()
     {
-        return Enumerable.Range(0, NumFeatures)
-            .Select(i => (
-                Index: i,
-                Name: FeatureNames?[i],
-                Weight: Coefficients[i]))
-            .OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Weight)));
+        var coeffs = Coefficients.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Coefficients)));
+        var result = new (int Index, string? Name, T Weight)[NumFeatures];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < NumFeatures)
+                result[pos++] = (idx, FeatureNames?[idx], coeffs[idx]);
+        }
+        return result;
     }
 
     /// <summary>

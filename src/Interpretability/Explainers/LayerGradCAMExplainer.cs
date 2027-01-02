@@ -384,19 +384,17 @@ public class LayerGradCAMExplanation<T>
     /// <summary>Gets top activated regions.</summary>
     public IEnumerable<(int H, int W, T Activation)> GetTopRegions(int k = 5)
     {
-        var regions = new List<(int H, int W, T Activation)>();
-
-        for (int h = 0; h < LayerHeight; h++)
+        var mapTensor = Tensor<T>.FromMatrix(GradCAMMap);
+        var flat = mapTensor.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(mapTensor);
+        int count = Math.Min(k, order.Length);
+        var result = new (int H, int W, T Activation)[count];
+        for (int i = 0; i < count; i++)
         {
-            for (int w = 0; w < LayerWidth; w++)
-            {
-                regions.Add((h, w, GradCAMMap[h, w]));
-            }
+            int idx = order[i];
+            result[i] = (idx / LayerWidth, idx % LayerWidth, flat[idx]);
         }
-
-        return regions
-            .OrderByDescending(r => NumOps.ToDouble(r.Activation))
-            .Take(k);
+        return result;
     }
 
     /// <summary>Returns string representation.</summary>

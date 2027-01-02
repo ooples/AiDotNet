@@ -1,5 +1,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Interpretability.Helpers;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -245,12 +246,23 @@ public class AttentionVisualizationExplainer<T> : ILocalExplainer<T, AttentionEx
         int layer = -1)
     {
         var attention = GetAttentionFromPosition(explanation, queryPosition, layer);
+        var entries = attention.ToArray();
+        if (entries.Length == 0)
+            return new List<(int, string, T)>();
 
-        return attention
-            .OrderByDescending(kvp => NumOps.ToDouble(kvp.Value))
-            .Take(topK)
-            .Select(kvp => (kvp.Key, explanation.TokenLabels[kvp.Key], kvp.Value))
-            .ToList();
+        var weights = new T[entries.Length];
+        for (int i = 0; i < entries.Length; i++)
+            weights[i] = entries[i].Value;
+
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(new Tensor<T>(weights, new[] { weights.Length }));
+        int count = Math.Min(topK, order.Length);
+        var result = new List<(int, string, T)>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var kvp = entries[order[i]];
+            result.Add((kvp.Key, explanation.TokenLabels[kvp.Key], kvp.Value));
+        }
+        return result;
     }
 
     /// <summary>
@@ -391,12 +403,14 @@ public class AttentionExplanation<T>
     /// </summary>
     public List<(int position, string label, T importance)> GetSortedTokenImportance()
     {
-        var result = new List<(int, string, T)>();
-        for (int i = 0; i < TokenImportance.Length; i++)
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(new Tensor<T>(TokenImportance, new[] { TokenImportance.Length }));
+        var result = new List<(int, string, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((i, TokenLabels[i], TokenImportance[i]));
+            int idx = order[i];
+            result.Add((idx, TokenLabels[idx], TokenImportance[idx]));
         }
-        return result.OrderByDescending(x => NumOps.ToDouble(x.Item3)).ToList();
+        return result;
     }
 
     /// <summary>
