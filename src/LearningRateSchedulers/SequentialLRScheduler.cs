@@ -1,3 +1,4 @@
+using System.Globalization;
 using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.LearningRateSchedulers;
@@ -175,7 +176,7 @@ public class SequentialLRScheduler : LearningRateSchedulerBase
     {
         base.LoadState(state);
         if (state.TryGetValue("current_scheduler_index", out var idx))
-            _currentSchedulerIndex = Convert.ToInt32(idx);
+            _currentSchedulerIndex = Convert.ToInt32(idx, CultureInfo.InvariantCulture);
         if (state.TryGetValue("scheduler_states", out var states))
         {
             var schedulerStates = states switch

@@ -1,4 +1,6 @@
+using System.Globalization;
 using AiDotNet.LearningRateSchedulers;
+using Newtonsoft.Json;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -523,6 +525,114 @@ namespace AiDotNetTests.UnitTests.LearningRateSchedulers
             Assert.Throws<ArgumentException>(() => new NoamSchedule(modelDimension: 512, warmupSteps: -1));
             Assert.Throws<ArgumentException>(() => new NoamSchedule(modelDimension: 0, warmupSteps: 4000));
             Assert.Throws<ArgumentException>(() => new NoamSchedule(modelDimension: 512, warmupSteps: 4000, factor: 0));
+        }
+
+        #endregion
+
+        #region Culture-Invariant State Restoration Tests
+
+        [Theory]
+        [InlineData("en-US")]
+        [InlineData("de-DE")]
+        public void LoadState_ParsesInvariantStringsAndInfinities_UnderRegionalCultures(string cultureName)
+        {
+            var originalCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(cultureName);
+
+                // AdaptiveFitnessScheduler starts at -Infinity (higherIsBetter: true) or +Infinity (higherIsBetter: false).
+                // JsonConvert serializes those as "-Infinity" / "Infinity", which throws FormatException under en-US/de-DE
+                // unless LoadState uses CultureInfo.InvariantCulture.
+                foreach (bool higherIsBetter in new[] { true, false })
+                {
+                    var original = new AdaptiveFitnessScheduler(
+                        baseLearningRate: 0.0125,
+                        decay: 0.9,
+                        minLearningRate: 0.0001,
+                        maxLearningRate: 0.5,
+                        higherIsBetter: higherIsBetter);
+
+                    string json = JsonConvert.SerializeObject(original.GetState());
+                    var deserialized = JsonConvert.DeserializeObject<Dictionary<string, object>>(json);
+                    Assert.NotNull(deserialized);
+
+                    var restored = new AdaptiveFitnessScheduler(
+                        baseLearningRate: 0.0125,
+                        decay: 0.9,
+                        minLearningRate: 0.0001,
+                        maxLearningRate: 0.5,
+                        higherIsBetter: higherIsBetter);
+                    restored.LoadState(deserialized);
+
+                    double expectedBest = higherIsBetter ? double.NegativeInfinity : double.PositiveInfinity;
+                    Assert.Equal(expectedBest, restored.GetState()["best_metric"]);
+                    // First finite observation should register as an improvement and shrink LR by decay.
+                    Assert.Equal(0.0125 * 0.9, restored.Step(0.5), 12);
+                }
+
+                // ReduceOnPlateauScheduler + LearningRateSchedulerBase decimal and infinity string parsing.
+                var plateau = new ReduceOnPlateauScheduler(0.1, factor: 0.5, patience: 2, minLearningRate: 0.001);
+                plateau.LoadState(new Dictionary<string, object>
+                {
+                    ["base_lr"] = "0.25",
+                    ["current_lr"] = "0.125",
+                    ["current_step"] = "7",
+                    ["min_lr"] = "0.0025",
+                    ["best_value"] = "-Infinity",
+                    ["bad_epochs"] = "2",
+                    ["cooldown_counter"] = "1",
+                    ["num_bad_epochs"] = "3"
+                });
+                Assert.Equal(0.25, plateau.BaseLearningRate, 12);
+                Assert.Equal(0.125, plateau.CurrentLearningRate, 12);
+                Assert.Equal(7, plateau.CurrentStep);
+                Assert.True(double.IsNegativeInfinity(plateau.BestValue));
+                Assert.Equal(3, plateau.NumBadEpochs);
+
+                plateau.LoadState(new Dictionary<string, object>
+                {
+                    ["best_value"] = "0.375"
+                });
+                Assert.Equal(0.375, plateau.BestValue, 12);
+
+                // CosineAnnealingWarmRestartsScheduler + SequentialLRScheduler string integer parsing.
+                var warmRestarts = new CosineAnnealingWarmRestartsScheduler(0.1, t0: 5, tMult: 2, etaMin: 0.001);
+                warmRestarts.LoadState(new Dictionary<string, object>
+                {
+                    ["base_lr"] = "0.1",
+                    ["current_lr"] = "0.05",
+                    ["current_step"] = "6",
+                    ["min_lr"] = "0.001",
+                    ["current_cycle"] = "1",
+                    ["cycle_step"] = "1",
+                    ["current_t"] = "10"
+                });
+                Assert.Equal(1, warmRestarts.CurrentCycle);
+                Assert.Equal(6, warmRestarts.CurrentStep);
+
+                var sequential = new SequentialLRScheduler(
+                    new ILearningRateScheduler[]
+                    {
+                        new LinearWarmupScheduler(0.1, warmupSteps: 5, totalSteps: 5, warmupInitLr: 0.01),
+                        new CosineAnnealingLRScheduler(0.1, tMax: 10, etaMin: 0.01)
+                    },
+                    new[] { 5 });
+                sequential.LoadState(new Dictionary<string, object>
+                {
+                    ["base_lr"] = "0.1",
+                    ["current_lr"] = "0.075",
+                    ["current_step"] = "6",
+                    ["min_lr"] = "0.0",
+                    ["current_scheduler_index"] = "1"
+                });
+                Assert.Equal(1, sequential.CurrentSchedulerIndex);
+                Assert.Equal(0.075, sequential.CurrentLearningRate, 12);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+            }
         }
 
         #endregion

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AiDotNet.LearningRateSchedulers;
 
 /// <summary>
@@ -154,10 +156,10 @@ public class CosineAnnealingWarmRestartsScheduler : LearningRateSchedulerBase
     {
         base.LoadState(state);
         if (state.TryGetValue("current_cycle", out var cycle))
-            _currentCycle = Convert.ToInt32(cycle);
+            _currentCycle = Convert.ToInt32(cycle, CultureInfo.InvariantCulture);
         if (state.TryGetValue("cycle_step", out var cycleStep))
-            _cycleStep = Convert.ToInt32(cycleStep);
+            _cycleStep = Convert.ToInt32(cycleStep, CultureInfo.InvariantCulture);
         if (state.TryGetValue("current_t", out var currentT))
-            _currentT = Convert.ToInt32(currentT);
+            _currentT = Convert.ToInt32(currentT, CultureInfo.InvariantCulture);
     }
 }
