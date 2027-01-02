@@ -36,6 +36,8 @@ public class DomainDecompositionPINNOptions : PhysicsInformedOptions
         }
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         NumCollocationPointsPerSubdomain = other.NumCollocationPointsPerSubdomain;
         PdeWeight = other.PdeWeight;
         BoundaryWeight = other.BoundaryWeight;

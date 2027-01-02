@@ -47,6 +47,8 @@ public class OctonionNeuralNetworkOptions : ModelHyperparameterOptions
         if (other is null)
             throw new ArgumentNullException(nameof(other));
             Seed = other.Seed;
+            EmaDecay = other.EmaDecay;
+            EvalWithEmaWeights = other.EvalWithEmaWeights;
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;
         InitialLearningRate = other.InitialLearningRate;

@@ -45,7 +45,9 @@ public class VideoLISAOptions : LISAOptions
         WeightDecay = other.WeightDecay;
         SparseFrames = other.SparseFrames;
         DenseFrames = other.DenseFrames;
-    }
+            EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
+}
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

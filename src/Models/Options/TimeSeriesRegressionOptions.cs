@@ -405,6 +405,8 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         DecompositionMethod = other.DecompositionMethod;
         UseIntercept = other.UseIntercept;
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
 
         // Time-series settings.
         NumFeatures = other.NumFeatures;
