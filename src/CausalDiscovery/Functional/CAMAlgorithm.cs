@@ -130,7 +130,7 @@ public class CAMAlgorithm<T> : FunctionalBase<T>
 
     private Matrix<T> FitAndPrune(Matrix<T> data, int n, int d, List<int> causalOrder)
     {
-        var W = new Matrix<T>(d, d);
+        var weights = new double[d * d];
 
         for (int idx = 1; idx < d; idx++)
         {
@@ -160,12 +160,12 @@ public class CAMAlgorithm<T> : FunctionalBase<T>
 
                 if (significantByLR || significantByVariance)
                 {
-                    W[parent, target] = NumOps.FromDouble(Math.Sqrt(Math.Max(0, varianceReduction)));
+                    weights[parent * d + target] = Math.Sqrt(Math.Max(0, varianceReduction));
                 }
             }
         }
 
-        return W;
+        return new Tensor<double>(weights, new[] { d, d }).Cast<T>().ToMatrix();
     }
 
     private double ComputeAdditiveResidualVariance(Matrix<T> data, int n, int target, List<int> parents)

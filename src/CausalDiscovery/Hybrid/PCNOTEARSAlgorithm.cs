@@ -84,17 +84,17 @@ public class PCNOTEARSAlgorithm<T> : HybridBase<T>
         var weights = OptimizeWeights(data, skeleton, d, n);
 
         // Threshold small weights and convert to Matrix<T>
-        var W = new Matrix<T>(d, d);
+        var wFlat = new double[d * d];
         for (int i = 0; i < d; i++)
         {
             for (int j = 0; j < d; j++)
             {
                 if (Math.Abs(weights[i, j]) >= _threshold)
-                    W[i, j] = NumOps.FromDouble(weights[i, j]);
+                    wFlat[i * d + j] = weights[i, j];
             }
         }
 
-        return W;
+        return new Tensor<double>(wFlat, new[] { d, d }).Cast<T>().ToMatrix();
     }
 
     /// <summary>
@@ -148,27 +148,17 @@ public class PCNOTEARSAlgorithm<T> : HybridBase<T>
     /// </summary>
     private double[,] OptimizeWeights(Matrix<T> data, bool[,] skeleton, int d, int n)
     {
-        // Compute sample covariance
-        var means = new double[d];
-        for (int j = 0; j < d; j++)
-        {
-            for (int i = 0; i < n; i++)
-                means[j] += NumOps.ToDouble(data[i, j]);
-            means[j] /= n;
-        }
-
+        // Compute sample covariance via vectorized tensor operations
+        var x = Tensor<T>.FromMatrix(data);
+        var centered = CenterColumns(x);
+        var covTensor = Engine.TensorMultiplyScalar(
+            Engine.TensorMatMul(Engine.TensorTranspose(centered), centered),
+            NumOps.FromDouble(1.0 / n));
+        var sFlat = CausalTensorHelpers.ToDoubles(covTensor);
         var S = new double[d, d];
         for (int a = 0; a < d; a++)
-        {
             for (int b = 0; b < d; b++)
-            {
-                double sum = 0;
-                for (int i = 0; i < n; i++)
-                    sum += (NumOps.ToDouble(data[i, a]) - means[a]) *
-                           (NumOps.ToDouble(data[i, b]) - means[b]);
-                S[a, b] = sum / n;
-            }
-        }
+                S[a, b] = sFlat[a * d + b];
 
         // Initialize W from OLS on skeleton
         var W = new double[d, d];

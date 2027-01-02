@@ -97,8 +97,8 @@ public class MarkovBlanketAlgorithm<T> : ConstraintBasedBase<T>
             blankets[target] = FindMarkovBlanket(X, n, d, target);
         }
 
-        // Build adjacency using Matrix<T>
-        var W = new Matrix<T>(d, d);
+        // Build adjacency using Tensor<double>.Cast<T>().ToMatrix()
+        var weights = new double[d * d];
         for (int i = 0; i < d; i++)
         {
             for (int j = i + 1; j < d; j++)
@@ -106,14 +106,13 @@ public class MarkovBlanketAlgorithm<T> : ConstraintBasedBase<T>
                 if (blankets[i].Contains(j) || blankets[j].Contains(i))
                 {
                     double mi = ComputeMI(X, i, j, n);
-                    T miT = NumOps.FromDouble(mi);
-                    W[i, j] = miT;
-                    W[j, i] = miT;
+                    weights[i * d + j] = mi;
+                    weights[j * d + i] = mi;
                 }
             }
         }
 
-        return W;
+        return new Tensor<double>(weights, new[] { d, d }).Cast<T>().ToMatrix();
     }
 
     private HashSet<int> FindMarkovBlanket(int[,] X, int n, int d, int target)

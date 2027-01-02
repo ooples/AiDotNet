@@ -207,7 +207,7 @@ public class GFCIAlgorithm<T> : HybridBase<T>
         }
 
         // Build weighted adjacency matrix
-        var W = new Matrix<T>(d, d);
+        var weights = new double[d * d];
         for (int i = 0; i < d; i++)
         {
             for (int j = 0; j < d; j++)
@@ -216,18 +216,19 @@ public class GFCIAlgorithm<T> : HybridBase<T>
 
                 if (bidirected[i, j])
                 {
-                    W[i, j] = NumOps.FromDouble(Math.Abs(ComputeCorrelation(data, i, j)));
+                    weights[i * d + j] = Math.Abs(ComputeCorrelation(data, i, j));
                 }
                 else if (oriented[i, j])
                 {
-                    W[i, j] = NumOps.FromDouble(ComputeOLSWeight(data, i, j));
+                    weights[i * d + j] = ComputeOLSWeight(data, i, j);
                 }
                 else if (!oriented[j, i] && !bidirected[j, i])
                 {
-                    W[i, j] = NumOps.FromDouble(Math.Abs(ComputeCorrelation(data, i, j)));
+                    weights[i * d + j] = Math.Abs(ComputeCorrelation(data, i, j));
                 }
             }
         }
+        var W = new Tensor<double>(weights, new[] { d, d }).Cast<T>().ToMatrix();
 
         // PAG marks: bidirected i <-> j (Arrow at both ends), an orientation in one direction only i -> j,
         // and an edge left unoriented (or oriented both ways) is Circle at both ends.
