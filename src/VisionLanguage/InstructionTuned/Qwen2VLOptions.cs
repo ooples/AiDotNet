@@ -89,7 +89,7 @@ public class Qwen2VLOptions : InstructionTunedVLMOptions
     /// <summary>The feed-forward width of the vision transformer.</summary>
     public int VisionFfnDim { get; set; } = 5120;
 
-    /// <summary>The key and value heads of the language model; <see cref="GenerativeVLMOptions.NumHeads"/> are its query heads.</summary>
+    /// <summary>The key and value heads of the language model; <see cref="GenerativeVLMCoreOptions.NumHeads"/> are its query heads.</summary>
     public int DecoderNumKeyValueHeads { get; set; } = 4;
 
     /// <summary>The feed-forward width of the language model.</summary>

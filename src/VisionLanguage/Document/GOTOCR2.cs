@@ -98,7 +98,8 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         _options.Validate();
         base.ImageSize = _options.ImageSize;
         base.EmbeddingDim = _options.DecoderDim;
-        OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
+        // The options hold the path, so a copy of them names the file this model loaded.
+        OnnxModel = new OnnxModel<T>(_options.ModelPath ?? modelPath, _options.OnnxOptions);
     }
 
     /// <summary>Builds the network from its options, with the published weights when <see cref="GOTOCR2Options.Pretrained"/>

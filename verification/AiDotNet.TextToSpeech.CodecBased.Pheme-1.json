@@ -44,6 +44,8 @@
       "exempt": [
         "AcousticCodebooks",
         "CodebookSize",
+        "EmaDecay",
+        "EvalWithEmaWeights",
         "FftSize",
         "HopSize",
         "MelChannels",

@@ -40,6 +40,8 @@
       ],
       "exempt": [
         "DropoutRate",
+        "EmaDecay",
+        "EvalWithEmaWeights",
         "MaxMelLength"
       ]
     },

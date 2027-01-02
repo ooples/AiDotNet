@@ -49,19 +49,12 @@ public sealed class DeterministicVisualEncoder<T> : IVisualEncoder<T>
         if (image.Rank != 3 || image.Shape[0] != ImageChannels)
             throw new ArgumentException($"Expected one [{ImageChannels}, H, W] image.", nameof(image));
         EncodeCount++;
+        // Engine operations, so a model that compiles its forward replays the encoding of each new image.
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
         int height = image.Shape[1], width = image.Shape[2];
-        var result = new Tensor<T>(new[] { EmbeddingDimension });
-        for (int c = 0; c < ImageChannels; c++)
-        {
-            double sum = 0;
-            for (int y = 0; y < height; y++)
-            {
-                for (int x = 0; x < width; x++) sum += _numOps.ToDouble(image[c, y, x]);
-            }
-
-            result[c] = _numOps.FromDouble(sum / (height * width));
-        }
-
-        return result;
+        var means = engine.TensorDivideScalar(engine.ReduceSum(image, new[] { 1, 2 }, false), _numOps.FromDouble(height * width));
+        return EmbeddingDimension == ImageChannels
+            ? means
+            : engine.TensorConcatenate(new[] { means, new Tensor<T>(new[] { EmbeddingDimension - ImageChannels }) }, 0);
     }
 }

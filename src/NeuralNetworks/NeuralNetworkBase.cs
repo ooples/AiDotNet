@@ -68,7 +68,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
-        state.DeclareString("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
+        // After the parameters: a model that builds its layers again while a load reads them (ProDiff) gave the new layers
+        // seeds of their own, so a loaded model trained on other dropout streams than a copy.
+        state.DeclareStringAfterParameters("NeuralNetworkBase.LayerRandomSeeds", CaptureLayerRandomSeeds, RestoreLayerRandomSeeds);
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
         state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
         if (this is IInternalStateRegistrant registrant)
@@ -290,6 +292,28 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
         var optimizer = ActiveStepOptimizer ?? ResolveTrainingOptimizer();
         ApplySchedulerToOptimizer(optimizer, typeName, stateDict, onUndo);
+        var awaitingBefore = _restoredScheduleAwaitingStep;
+        onUndo(() => _restoredScheduleAwaitingStep = awaitingBefore);
+        _restoredScheduleAwaitingStep = (optimizer, serialized);
+    }
+
+    // The schedule a load or a copy restored and the optimizer it went to, until the next training step. A model that
+    // rebuilds its default optimizer from restored options (CapsuleNetwork drops it in OnMutableConstructorConfigurationRestored)
+    // trained with a new one at step 0 while the restored position sat on the one it had dropped, so a loaded model
+    // trained differently from a copy.
+    private (object Target, string Payload)? _restoredScheduleAwaitingStep;
+
+    // Gives the optimizer about to take the first step after a restore the restored schedule, when the restore gave it to
+    // another optimizer and this one is the optimizer training resolves to.
+    private void HandRestoredScheduleTo(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> stepping)
+    {
+        if (_restoredScheduleAwaitingStep is not { } awaiting)
+            return;
+        _restoredScheduleAwaitingStep = null;
+        if (ReferenceEquals(awaiting.Target, stepping) || !ReferenceEquals(ActiveStepOptimizer, stepping))
+            return;
+        ApplyTrainingSchedulerState(awaiting.Payload, ignoreAwaitingMaskedOptimizers: true);
+        _restoredScheduleAwaitingStep = null;
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -6103,6 +6127,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected virtual IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(
         IReadOnlyList<Tensor<T>> parameters) => parameters;
+
+    /// <summary>
+    /// Selects the live parameters of a model's fine-tuned modules in the order supplied by the training step.
+    /// Restoring a model can replace some or all weight objects without changing which modules are trained.
+    /// </summary>
+    private protected static IReadOnlyList<Tensor<T>> SelectModuleParameters(
+        IReadOnlyList<Tensor<T>> candidates, IEnumerable<ILayer<T>> modules)
+    {
+        // Use the tape's frozen-child and sharing rules without replacing its whole-model cache.
+        var trainable = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        var parameters = new List<Tensor<T>>();
+        foreach (var module in modules)
+            Training.TapeTrainingStep<T>.CollectLayerParameters(module, parameters, trainable);
+        return candidates.Where(trainable.Contains).ToList();
+    }
 
     /// <summary>
     /// Parameter groups whose gradients a custom-objective training step clips to <c>MaxGradNorm</c> separately, or
@@ -12217,7 +12256,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>The training forward through every layer but the last: the input of a fused readout.</summary>
-    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input) => ForwardForTrainingPrefix(input, Layers.Count - 1);
+    private Tensor<T> ForwardForTrainingToReadout(Tensor<T> input) =>
+        ForwardForTrainingPrefix(PrepareDefaultTrainingForwardInput(input), Layers.Count - 1);
 
     /// <summary>
     /// The training forward through the first <paramref name="prefixCount"/> layers, gradient-checkpointed when
@@ -17108,6 +17148,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
     }
 
+    /// <summary>Runs after <see cref="OnTrainingStepEnded"/>: drops what a family kept only for the step that ended.</summary>
+    private protected virtual void OnTrainingStepStateCleared()
+    {
+    }
+
     /// <summary>
     /// Runs once before every optimizer step, on every training path: each step of <see cref="Train(Tensor{T}, Tensor{T})"/>,
     /// and each accumulated step (<see cref="TrainWithGradientAccumulation"/> and the streaming builder's gradient
@@ -17195,6 +17240,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         finally
         {
             OnTrainingStepEnded(succeeded);
+            OnTrainingStepStateCleared();
         }
     }
 
@@ -19108,6 +19154,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> NoteSteppingNetwork(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
+        HandRestoredScheduleTo(optimizer);
         if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
             gradientOptimizer.NoteSteppingNetwork(this);
         return optimizer;
@@ -23623,6 +23670,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             finally
             {
                 OnTrainingStepEnded(false);
+                OnTrainingStepStateCleared();
             }
         }
         finally
@@ -27753,7 +27801,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // per-step TensorArena. Under an active arena every parameter install also scanned the arena for the
         // tensor it was given, which made cloning a large convolutional model inside a training scope take minutes.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        var copy = DeepCopyRestoredInInferenceMode();
+        // The copy is constructed under the seed this model's construction scope was armed with. A network the constructor
+        // builds and keeps outside the layer list (NaturalSpeech 2's codec, with its noise layers and its own random stream)
+        // otherwise took a seed of its own in the copy: weights are copied afterwards, those streams are not, so a copy
+        // trained differently from its source and from a loaded model.
+        IFullModel<T, Tensor<T>, Tensor<T>> copy;
+        using (_componentSeedBase is int armedWith
+            ? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.EnterAmbientFallbackSeedScope(armedWith)
+            : null)
+        {
+            copy = DeepCopyRestoredInInferenceMode();
+        }
         if (copy is NeuralNetworkBase<T> network && network.IsTrainingMode != IsTrainingMode)
         {
             network.SetTrainingMode(IsTrainingMode);
@@ -29359,7 +29417,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (src is not Layers.LayerBase<T> srcBase || dst is not Layers.LayerBase<T> dstBase)
             return;
 
-        dstBase.RandomSeed = srcBase.RandomSeed;
+        if (srcBase.RandomSeedCameFromConstructionScope && srcBase.RandomSeed.HasValue)
+            dstBase.AssignModelSeed(srcBase.RandomSeed);
+        else
+            dstBase.RandomSeed = srcBase.RandomSeed;
         // A copy of a model that was never used may still size itself on its first input, as the model itself may.
         if (copyUse) dstBase.WeightsInUse = srcBase.WeightsInUse;
 

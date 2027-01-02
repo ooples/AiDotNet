@@ -55,7 +55,9 @@ internal static class NeuralRadianceFieldsOptionFixture
             UseOccupancyGrid = option is "OccupancyDecay" or "OccupancyJitter" or "OccupancySamplesPerCell" or "OccupancyThreshold",
             OccupancyGridResolution = 4,
             OccupancyUpdateInterval = 1,
-            OccupancyDecay = src.OccupancyDecay,
+            // The grid starts at one and keeps the larger of its decayed value and the sampled density, so for the first
+            // updates the decayed start hides every sample. Without it the grid holds what the samples found.
+            OccupancyDecay = option is "OccupancyJitter" or "OccupancySamplesPerCell" ? 0.0 : src.OccupancyDecay,
             OccupancyThreshold = src.OccupancyThreshold,
             OccupancySamplesPerCell = src.OccupancySamplesPerCell,
             OccupancyJitter = src.OccupancyJitter,

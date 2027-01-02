@@ -97,91 +97,68 @@ internal sealed class WanSparsePlan
 internal static class WanSparseMask
 {
     /// <summary>The 0/1 token mask [BH, L, L] for queries and keys [BH, L, headDim] after the rotary embedding.</summary>
-    internal static Tensor<T> Build<T>(Tensor<T> q, Tensor<T> k, WanSparsePlan plan)
+    internal static Tensor<T> Build<T>(Tensor<T> q, Tensor<T> k, WanSparsePlan plan, IEngine? engine = null)
     {
+        engine ??= AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        int bh = q.Shape[0], l = q.Shape[1], hd = q.Shape[2];
-        int f = plan.Frames, h = plan.Height, w = plan.Width, bw = w / 8, bhgt = h / 8, spatial = bw * bhgt, chunks = f / 2;
-        int blocks = chunks * spatial;
-        var blockOf = new int[l];
-        for (int t = 0; t < f; t++)
+        int bh = q.Shape[0], length = q.Shape[1], hd = q.Shape[2];
+        int h = plan.Height, w = plan.Width, bw = w / 8, spatial = bw * (h / 8), chunks = plan.Frames / 2;
+        int blocks = chunks * spatial, first = Math.Min(3, chunks), half = plan.LocalRange / 2;
+        const int window = 2 * 8 * 8;
+
+        // Only layout and visibility are constants. Keep every data-dependent decision on the engine
+        // so replay recomputes the selected blocks from the new queries and keys.
+        var blockOf = new int[length];
+        var tokenOrder = new int[length];
+        for (int t = 0; t < plan.Frames; t++)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
-                    blockOf[(t * h + y) * w + x] = (t / 2) * spatial + (y / 8) * bw + x / 8;
-
-        var local = new bool[spatial, spatial];
-        int half = plan.LocalRange / 2;
-        for (int a = 0; a < spatial; a++)
-            for (int b = 0; b < spatial; b++)
-            {
-                int ra = a / bw, ca = a % bw, rb = b / bw, cb = b % bw;
-                local[a, b] = rb >= ra - half && rb <= ra - half + plan.LocalRange - 1 && cb >= ca - half && cb <= ca - half + plan.LocalRange - 1;
-            }
-
-        int first = Math.Min(3, chunks);
-        var maskValues = new T[bh * l * l];
-        T one = ops.One;
-        var keep = new bool[blocks, blocks];
-        var qValues = ConversionsHelper.ToDoubles<T>(q.ToArray());
-        var kValues = ConversionsHelper.ToDoubles<T>(k.ToArray());
-        for (int n = 0; n < bh; n++)
-        {
-            var qMean = Means(qValues, n, blockOf, blocks, hd, l);
-            var kMean = Means(kValues, n, blockOf, blocks, hd, l);
-            Array.Clear(keep, 0, keep.Length);
-            for (int i = 0; i < chunks; i++)
-            {
-                int lo = i < first ? 0 : Math.Max(0, i - plan.KvChunks), hi = i < first ? first - 1 : i;
-                int visible = (hi - lo + 1) * spatial;
-                var probabilities = new double[spatial * visible];
-                for (int s = 0; s < spatial; s++)
                 {
-                    int qb = i * spatial + s;
-                    double max = double.NegativeInfinity;
-                    var row = new double[visible];
-                    for (int v = 0; v < visible; v++)
-                    {
-                        int kb = lo * spatial + v;
-                        if (!local[s, kb % spatial]) { row[v] = double.NegativeInfinity; continue; }
-                        double dot = 0;
-                        for (int d = 0; d < hd; d++) dot += qMean[qb, d] * kMean[kb, d];
-                        row[v] = dot / Math.Sqrt(hd);
-                        max = Math.Max(max, row[v]);
-                    }
-                    double sum = 0;
-                    for (int v = 0; v < visible; v++) sum += row[v] = double.IsNegativeInfinity(row[v]) ? 0 : Math.Exp(row[v] - max);
-                    for (int v = 0; v < visible; v++) probabilities[s * visible + v] = row[v] / sum;
+                    int token = (t * h + y) * w + x;
+                    int block = blockOf[token] = (t / 2) * spatial + (y / 8) * bw + x / 8;
+                    tokenOrder[block * window + (t % 2) * 64 + (y % 8) * 8 + x % 8] = token;
                 }
-                int count = probabilities.Length, apply = Math.Min(count - 1, plan.TopK);
-                if (apply < 0) continue;
-                var sorted = (double[])probabilities.Clone();
-                Array.Sort(sorted);
-                double threshold = sorted[count - 1 - apply];
-                for (int s = 0; s < spatial; s++)
-                    for (int v = 0; v < visible; v++)
-                        if (probabilities[s * visible + v] > threshold) keep[i * spatial + s, lo * spatial + v] = true;
-            }
-            int baseIndex = n * l * l;
-            for (int a = 0; a < l; a++)
-                for (int b = 0; b < l; b++)
-                    if (keep[blockOf[a], blockOf[b]]) maskValues[baseIndex + a * l + b] = one;
-        }
-        return new Tensor<T>(maskValues, new[] { bh, l, l });
-    }
 
-    private static double[,] Means(double[] x, int n, int[] blockOf, int blocks, int hd, int l)
-    {
-        var sums = new double[blocks, hd];
-        var counts = new int[blocks];
-        for (int a = 0; a < l; a++)
+        var order = new Tensor<int>(tokenOrder, [length]);
+        Tensor<T> Means(Tensor<T> x) => engine.ReduceMean(
+            engine.Reshape(engine.TensorIndexSelect(x, order, 1), [bh, blocks, window, hd]), [2], false);
+        var logits = engine.TensorDivideScalar(
+            engine.TensorBatchMatMul(Means(q), engine.TensorPermute(Means(k), [0, 2, 1])), ops.FromDouble(Math.Sqrt(hd)));
+
+        var negativeInfinity = ops.FromDouble(double.NegativeInfinity);
+        var selections = new Tensor<T>[chunks];
+        for (int i = 0; i < chunks; i++)
         {
-            int b = blockOf[a];
-            counts[b]++;
-            for (int d = 0; d < hd; d++) sums[b, d] += x[(n * l + a) * hd + d];
+            int lo = i < first ? 0 : Math.Max(0, i - plan.KvChunks), hi = i < first ? first - 1 : i;
+            int visible = (hi - lo + 1) * spatial;
+            var bias = new T[spatial * visible];
+            for (int s = 0; s < spatial; s++)
+                for (int v = 0; v < visible; v++)
+                {
+                    int dy = v % spatial / bw - s / bw + half, dx = v % bw - s % bw + half;
+                    if (dy < 0 || dy >= plan.LocalRange || dx < 0 || dx >= plan.LocalRange)
+                        bias[s * visible + v] = negativeInfinity;
+                }
+
+            int count = spatial * visible;
+            var scores = engine.TensorNarrow(engine.TensorNarrow(logits, 1, i * spatial, spatial), 2, lo * spatial, visible);
+            var local = engine.TensorBroadcastTo(new Tensor<T>(bias, [1, spatial, visible]), [bh, spatial, visible]);
+            var probabilities = engine.Reshape(engine.TensorSoftmax(engine.TensorAdd(scores, local), 2), [bh, count]);
+
+            // The order statistic belongs to each head's entire chunk, not each spatial row.
+            // Strict comparison discards every tie at the threshold, including masked zeros.
+            int rank = Math.Min(count - 1, Math.Max(0, plan.TopK));
+            var top = engine.TensorTopK(probabilities, rank + 1, 1, out _);
+            var threshold = engine.TensorNarrow(top, 1, rank, 1);
+            var selected = engine.TensorGreaterThan(probabilities, engine.TensorBroadcastTo(threshold, [bh, count]));
+            var kept = engine.Reshape(selected, [bh, spatial, visible]);
+            selections[i] = visible == blocks ? kept : engine.PadNd(kept,
+                [lo * spatial, blocks - (hi + 1) * spatial], PadMode.Constant, ops.Zero);
         }
-        for (int b = 0; b < blocks; b++)
-            for (int d = 0; d < hd; d++) sums[b, d] /= Math.Max(1, counts[b]);
-        return sums;
+
+        var blockMask = chunks == 1 ? selections[0] : engine.TensorConcatenate(selections, 1);
+        var index = new Tensor<int>(blockOf, [length]);
+        return engine.TensorIndexSelect(engine.TensorIndexSelect(blockMask, index, 1), index, 2);
     }
 }
 
@@ -381,7 +358,7 @@ internal sealed class WanDiTBlock<T>
         k = CogVideoXRope.Apply(engine, k, cos, sin);
         Tensor<T>? mask = null;
         if (sparse is not null)
-            using (new NoGradScope<T>()) mask = WanSparseMask.Build(q, k, sparse);
+            using (new NoGradScope<T>()) mask = WanSparseMask.Build(q, k, sparse, engine);
         var attended = WanOps.Merge(engine, WanOps.Attend(engine, q, k, v, mask), _heads);
         var update = _so.Forward(engine, layers, attended, set);
         x = engine.TensorAdd(x, engine.TensorMultiply(update, engine.TensorBroadcastTo(Chunk(engine, mod, 2), update.Shape.ToArray())));
@@ -713,6 +690,16 @@ internal sealed class FlashVsrTcDecoder<T> : LazyWeightModule<T>
         var s = x.Shape;
         var wide = Engine.TensorBroadcastTo(Engine.Reshape(x, new[] { s[0], s[1], s[2], 1, s[3], 1 }), new[] { s[0], s[1], s[2], 2, s[3], 2 });
         return Engine.Reshape(wide, new[] { s[0], s[1], 2 * s[2], 2 * s[3] });
+    }
+
+    // The stem and head convolve spatially. Each memory block sees only the current and previous frames.
+    // Temporal expansion by four drops three leading frames, so n latents give the first 4n - 3 frames.
+    // Retain at least two latent frames for the first memory block's nonempty history slice.
+    internal Tensor<T> ForwardPrefix(Tensor<T> latents, Tensor<T> cond, int frames)
+    {
+        int n = Math.Max(2, (frames + 6) / 4);
+        var prefix = n == latents.Shape[2] ? latents : Engine.TensorNarrow(latents, 2, 0, n);
+        return Forward(prefix, Engine.TensorNarrow(cond, 2, 0, 4 * n - 3));
     }
 
     /// <summary>Latents [B, C, n, h, w] and the LR clip [B, 3, 4n − 3, 8h, 8w] in [-1, 1] to frames [B, 3, 4n − 3, 8h, 8w] in about [0, 1].</summary>

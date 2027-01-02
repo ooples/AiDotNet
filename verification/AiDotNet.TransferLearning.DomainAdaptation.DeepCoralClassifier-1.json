@@ -35,6 +35,8 @@
         "DecisionThreshold: not measured"
       ],
       "exempt": [
+        "EmaDecay",
+        "EvalWithEmaWeights",
         "TaskType"
       ]
     },

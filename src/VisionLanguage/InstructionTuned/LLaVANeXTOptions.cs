@@ -81,7 +81,7 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
     /// <summary>The feed-forward width of the vision tower.</summary>
     public int VisionFfnDim { get; set; } = 4096;
 
-    /// <summary>The key and value heads of the language model; <see cref="GenerativeVLMOptions.NumHeads"/> are its query heads.</summary>
+    /// <summary>The key and value heads of the language model; <see cref="GenerativeVLMCoreOptions.NumHeads"/> are its query heads.</summary>
     public int DecoderNumKeyValueHeads { get; set; } = 8;
 
     /// <summary>The feed-forward width of the language model.</summary>
@@ -97,7 +97,7 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
     /// <summary>
     /// The resolutions, as height and width, that an image can be tiled at. The one that keeps the most of the image is used;
     /// more tiles show finer detail and cost more tokens. Each side must be a multiple of
-    /// <see cref="GenerativeVLMOptions.ImageSize"/>, the size of a tile.
+    /// <see cref="GenerativeVLMCoreOptions.ImageSize"/>, the size of a tile.
     /// </summary>
     public int[][] ImageGridPinpoints { get; set; } =
         { new[] { 336, 672 }, new[] { 672, 336 }, new[] { 672, 672 }, new[] { 1008, 336 }, new[] { 336, 1008 } };

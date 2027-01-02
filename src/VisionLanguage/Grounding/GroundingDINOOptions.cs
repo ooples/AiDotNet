@@ -10,10 +10,10 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// <para>The defaults are Grounding DINO-T as released (the official GroundingDINO_SwinT_OGC configuration): a Swin-T image
 /// backbone, a BERT-base-uncased text backbone, a 256-wide feature enhancer and decoder of six layers each with eight
 /// heads, four feature levels, four sampling points, 900 queries and a 256-token text head. The shared vision-language
-/// options map as follows: <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VisionDim"/> is the Swin embedding width,
-/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DecoderDim"/> the model width, <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumVisionLayers"/> the
-/// feature-enhancer layers, <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumHeads"/> the encoder and decoder heads,
-/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxSequenceLength"/> the scored text tokens, <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.VocabSize"/>
+/// options map as follows: <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VisionDim"/> is the Swin embedding width,
+/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.DecoderDim"/> the model width, <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumVisionLayers"/> the
+/// feature-enhancer layers, <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.NumHeads"/> the encoder and decoder heads,
+/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.MaxSequenceLength"/> the scored text tokens, <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMCoreOptions.VocabSize"/>
 /// the BERT vocabulary and <see cref="GroundingVLMOptions.ConfidenceThreshold"/> the box threshold.</para>
 /// <para><b>For Beginners:</b> These options configure the GroundingDINO model. Default values follow the released
 /// model.</para>

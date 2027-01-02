@@ -108,7 +108,6 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
     private bool _disposed;
     private GlammNetwork<T>? _network;
     private GlammTokenizer? _tokenizer;
-    private HashSet<Tensor<T>>? _trainable;
 
     internal GlammNetwork<T> Network => _network ?? throw new InvalidOperationException("The network is not initialized.");
 
@@ -209,11 +208,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
 
     /// <summary>Only the modules the official training updates.</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
-    {
-        _trainable ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
-            Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        return candidates.Where(_trainable.Contains).ToList();
-    }
+        => SelectModuleParameters(candidates, Network.TrainableLayers());
 
     private static Tensor<T> Single(Tensor<T> image)
     {

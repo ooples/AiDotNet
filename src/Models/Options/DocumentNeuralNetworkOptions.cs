@@ -29,8 +29,8 @@ namespace AiDotNet.Models.Options;
 /// </para>
 /// <para>
 /// This class already sits at the root of every options class under
-/// <c>src/Document/Options</c> — all 29 of them derive from it — so adding the shared
-/// knobs here reaches the whole area without touching the leaves.
+/// <c>src/Document/Options</c> — all but <c>SVTROptions</c>, whose per-stage settings leave none of
+/// these knobs a meaning — so adding the shared knobs here reaches the area without touching the leaves.
 /// </para>
 /// <para>
 /// <b>Not to be confused with <c>DocumentModelOptions&lt;T&gt;</c>,</b> an earlier and now

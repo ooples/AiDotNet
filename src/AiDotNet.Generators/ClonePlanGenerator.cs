@@ -543,7 +543,8 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
                 // the whole constructor. Falling back to the unrestricted search makes this strictly
                 // additive -- it can only resolve parameters that were unresolvable before.
                 var member = FindUniqueByType(type, parameter, claimed)
-                    ?? FindUniqueByType(type, parameter, NothingClaimed);
+                    ?? FindUniqueByType(type, parameter, NothingClaimed)
+                    ?? FollowBaseInitializer(type, constructor, parameter);
 
                 if (member is null)
                 {
@@ -877,6 +878,78 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
                 var resolved = FindDirectConstructorAssignment(type, target, targetParameter, depth + 1);
                 // The forwarded value must still be carried as THIS parameter's type: an overload is
                 // free to widen or substitute what it passes on.
+                ITypeSymbol? storedType = resolved switch
+                {
+                    IPropertySymbol property => property.Type,
+                    IFieldSymbol field => field.Type,
+                    _ => null,
+                };
+                return storedType is not null && IsCarriedAs(storedType, parameter.Type) ? resolved : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves a parameter this constructor hands to its base constructor with <c>: base(...)</c>, which stores it under a
+    /// name of its own.
+    /// </summary>
+    /// <remarks>
+    /// Tried only for a parameter that nothing else resolves, which would otherwise take its declared default in a copy.
+    /// CosyVoice 3 passes the caller's optimizer to CosyVoiceBase, which keeps it in <c>_suppliedOptimizer</c>: no name
+    /// matched it, so a copy was built without the caller's optimizer and trained with the paper's, where the source and a
+    /// loaded model trained with the caller's.
+    /// </remarks>
+    private static ISymbol? FollowBaseInitializer(INamedTypeSymbol type, IMethodSymbol constructor, IParameterSymbol parameter)
+    {
+        if (type.BaseType is not { } baseType) return null;
+        foreach (var syntaxReference in constructor.DeclaringSyntaxReferences)
+        {
+            if (syntaxReference.GetSyntax() is not ConstructorDeclarationSyntax declaration
+                || declaration.Initializer is not ConstructorInitializerSyntax initializer
+                || !initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.BaseKeyword))
+                continue;
+
+            var arguments = initializer.ArgumentList.Arguments;
+            for (int i = 0; i < arguments.Count; i++)
+            {
+                // Only the bare parameter: a base given something computed from it stores that, not the caller's value.
+                if (arguments[i].Expression is not IdentifierNameSyntax identifier
+                    || !string.Equals(identifier.Identifier.ValueText, parameter.Name, System.StringComparison.Ordinal))
+                    continue;
+
+                IMethodSymbol? target = null;
+                foreach (var candidate in baseType.InstanceConstructors)
+                {
+                    if (candidate.Parameters.Length < arguments.Count
+                        || candidate.Parameters.Count(p => !p.IsOptional) > arguments.Count)
+                        continue;
+                    bool compatible = true;
+                    for (int j = 0; compatible && j < arguments.Count; j++)
+                    {
+                        if (arguments[j].NameColon is not null
+                            || arguments[j].Expression is not IdentifierNameSyntax passed) continue;
+                        var source = constructor.Parameters.FirstOrDefault(
+                            p => string.Equals(p.Name, passed.Identifier.ValueText, System.StringComparison.Ordinal));
+                        if (source is null) continue;
+                        compatible = IsCarriedAs(source.Type, candidate.Parameters[j].Type)
+                            || IsCarriedAs(candidate.Parameters[j].Type, source.Type);
+                    }
+
+                    if (!compatible) continue;
+                    if (target is not null) return null;
+                    target = candidate;
+                }
+
+                if (target is null) return null;
+                var targetParameter = arguments[i].NameColon is NameColonSyntax nameColon
+                    ? target.Parameters.FirstOrDefault(candidate => string.Equals(
+                        candidate.Name, nameColon.Name.Identifier.ValueText, System.StringComparison.Ordinal))
+                    : i < target.Parameters.Length ? target.Parameters[i] : null;
+                if (targetParameter is null || !IsCarriedAs(targetParameter.Type, parameter.Type)) return null;
+
+                var resolved = FindDirectConstructorAssignment(baseType, target, targetParameter);
                 ITypeSymbol? storedType = resolved switch
                 {
                     IPropertySymbol property => property.Type,

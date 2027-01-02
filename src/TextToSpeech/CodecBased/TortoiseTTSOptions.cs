@@ -21,7 +21,7 @@ public enum TortoiseTrainingComponent
 /// the topology is unchanged: VQ-VAE codes, a GPT-2 prior, CLVP candidate ranking, a latent-conditioned diffusion
 /// decoder, and the 24 kHz UnivNet-c32 vocoder.
 /// </remarks>
-public class TortoiseTTSOptions : CodecTtsOptions
+public class TortoiseTTSOptions : CodebookTtsOptions
 {
     /// <summary>UnivNet's original auxiliary STFT, discriminator and pretraining settings, used only by the vocoder stage.</summary>
     public AiDotNet.TextToSpeech.Vocoders.UnivNetOptions VocoderTraining { get; set; } = new();

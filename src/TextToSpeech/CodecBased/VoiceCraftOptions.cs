@@ -9,7 +9,7 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// The released 330M model is not
 /// Table 9's 120M ablation: it is 1024-wide, 24 layers and 16 heads, exposed by <see cref="Official330M"/>.
 /// </remarks>
-public class VoiceCraftOptions : CodecTtsOptions
+public class VoiceCraftOptions : CodebookTtsOptions
 {
     /// <summary>The causal Transformer width, forwarded to <see cref="CodecTtsOptions.LLMDim"/>.</summary>
     public override int HiddenDim { get => LLMDim; set => LLMDim = value; }

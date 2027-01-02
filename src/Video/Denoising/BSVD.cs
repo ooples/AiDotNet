@@ -197,7 +197,13 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
         // computation tape, unlike a manually populated output tensor, so
         // gradients still flow through the decoder when its native output is
         // a few pixels short of the requested frame size.
-        return RestoreSpatialResolution(modelOutput);
+        var restored = RestoreSpatialResolution(modelOutput);
+
+        // A batch of clips [B, T, C, H, W] ran as B*T frames; hand it back as clips, the shape Denoise returns and the
+        // training target has. Returned flat, the loss compared [B*T, C, H, W] with [B, T, C, H, W] and refused.
+        return input.Rank == 5 && restored.Rank == 4 && restored.Shape[0] == input.Shape[0] * input.Shape[1]
+            ? Engine.Reshape(restored, new[] { input.Shape[0], input.Shape[1], restored.Shape[1], restored.Shape[2], restored.Shape[3] })
+            : restored;
     }
 
     /// <inheritdoc/>

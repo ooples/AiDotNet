@@ -230,9 +230,9 @@ public sealed class GOTOCR2PaperTests : IDisposable
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
         Refused(o => o.DropoutRate = 1);
-        Refused(o => o.MaxOutputTokens = 7);
-        Refused(o => o.MaxPages = 7);
-        Refused(o => o.IsOcrFree = !o.IsOcrFree);
+        // Settings GOT-OCR2 has no use for are not offered.
+        foreach (var unused in new[] { "MaxOutputTokens", "MaxPages", "IsOcrFree" })
+            Assert.Null(typeof(GOTOCR2Options).GetProperty(unused));
         Refused(o => o.ImageStd = new double[] { 1, 0, 1 });
         Refused(o => o.ImageStd = new[] { 1, double.PositiveInfinity, 1 });
         Refused(o => o.ImageMean = new[] { 0, double.NaN, 0 });

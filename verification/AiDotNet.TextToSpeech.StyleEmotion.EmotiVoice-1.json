@@ -38,6 +38,8 @@
         "ResBlockDilations: not measured"
       ],
       "exempt": [
+        "EmaDecay",
+        "EvalWithEmaWeights",
         "HopSize",
         "MaxMelLength",
         "MaxTextLength",

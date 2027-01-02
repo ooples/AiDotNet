@@ -81,7 +81,7 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
     public VGG16BNBackbone(VGG16BNBackboneOptions? options = null)
         : base(DetectionBackboneArchitecture<T>.Create(VGG16BNBackboneOptions.OrDefault(options).InChannels,
                   VGG16BNBackboneOptions.OrDefault(options).Seed),
-              new MeanSquaredErrorLoss<T>())
+              new MeanSquaredErrorLoss<T>(), maxGradNorm: VGG16BNBackboneOptions.OrDefault(options).MaxGradNorm)
     {
         var resolved = VGG16BNBackboneOptions.OrDefault(options);
         Options = resolved;

@@ -360,7 +360,9 @@ public sealed class BestEpochScoreTests
         var predictions = network.Predict(x);
         Assert.Equal(new[] { Rows, Classes }, predictions.Shape.ToArray());
 
-        var refusal = Assert.Throws<InvalidOperationException>(() => Optimizer().ScorePredictions(
+        // The refusal is an InvalidOperationException; its exact type is the internal UnavailableScoreException that
+        // held-out scoring catches to tell a score that cannot exist from a failure.
+        var refusal = Assert.ThrowsAny<InvalidOperationException>(() => Optimizer().ScorePredictions(
             new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(), network, x, y, predictions));
 
         Assert.Contains("do not match the targets", refusal.Message);

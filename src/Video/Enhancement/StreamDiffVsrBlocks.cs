@@ -16,19 +16,33 @@ internal static class StreamDiffVsrOps
     /// </summary>
     internal static Tensor<T> FlowWarp<T>(IEngine engine, Tensor<T> image, Tensor<T> flow)
     {
+        // Engine operations only, so a compiled plan recomputes the grid from each new flow: coordinate p + flow maps to
+        // 2 (p + flow) / (extent − 1) − 1 = flow · 2 / (extent − 1) + (2p / (extent − 1) − 1).
+        var ops = MathHelper.GetNumericOperations<T>();
         int n = image.Shape[0], h = image.Shape[2], w = image.Shape[3];
-        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());               // [n, 2, h, w]
-        var grid = new double[n * h * w * 2];
-        for (int b = 0; b < n; b++)
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    double px = x + flowValues[((b * 2) * h + y) * w + x], py = y + flowValues[((b * 2 + 1) * h + y) * w + x];
-                    int at = ((b * h + y) * w + x) * 2;
-                    grid[at] = 2.0 * px / Math.Max(w - 1, 1) - 1.0;
-                    grid[at + 1] = 2.0 * py / Math.Max(h - 1, 1) - 1.0;
-                }
-        return engine.GridSample(image, new Tensor<T>(ConversionsHelper.FromDoubles<T>(grid), new[] { n, h, w, 2 }), GridSampleMode.Bilinear, GridSamplePadding.Zeros, false);
+        double scaleX = 2.0 / Math.Max(w - 1, 1), scaleY = 2.0 / Math.Max(h - 1, 1);
+        var offsetsX = new double[h * w];
+        var offsetsY = new double[h * w];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                offsetsX[y * w + x] = x * scaleX - 1.0;
+                offsetsY[y * w + x] = y * scaleY - 1.0;
+            }
+        var baseX = ConversionsHelper.FromDoubles<T>(offsetsX);
+        var baseY = ConversionsHelper.FromDoubles<T>(offsetsY);
+        var plane = new[] { n, 1, h, w };
+        // The grid carries no gradient to the flow, as before.
+        flow = engine.StopGradient(flow);
+        Tensor<T> Coordinate(int axis, double scale, T[] offsets) => engine.TensorAdd(
+            engine.TensorMultiplyScalar(engine.TensorNarrow(flow, 1, axis, 1), ops.FromDouble(scale)),
+            engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, 1, h, w }, new Vector<T>(offsets)), plane));
+        var grid = engine.TensorConcatenate(new[]
+        {
+            engine.Reshape(Coordinate(0, scaleX, baseX), new[] { n, h, w, 1 }),
+            engine.Reshape(Coordinate(1, scaleY, baseY), new[] { n, h, w, 1 }),
+        }, 3);
+        return engine.GridSample(image, grid, GridSampleMode.Bilinear, GridSamplePadding.Zeros, false);
     }
 }
 

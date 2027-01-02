@@ -28,6 +28,8 @@
         "PolyphoneModelPath: not measured"
       ],
       "exempt": [
+        "EmaDecay",
+        "EvalWithEmaWeights",
         "HopSize",
         "NumQuantizers"
       ]
