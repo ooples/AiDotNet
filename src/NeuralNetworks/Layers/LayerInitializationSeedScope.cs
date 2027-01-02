@@ -262,6 +262,13 @@ internal static class LayerInitializationSeedScope
     /// </summary>
     internal static IDisposable EnterDefaultAmbientFallbackSeedScope() => new AmbientFallbackSeedGuard(1337);
 
+    /// <summary>
+    /// Pins <see cref="AmbientFallbackSeed"/> to <paramref name="seed"/> when no outer ambient seed is active, as
+    /// <see cref="EnterDefaultAmbientFallbackSeedScope"/> does with the harness seed, and restores it on dispose.
+    /// </summary>
+    /// <param name="seed">The seed a model's own construction scope was armed with.</param>
+    internal static IDisposable EnterAmbientFallbackSeedScope(int seed) => new AmbientFallbackSeedGuard(seed);
+
     private sealed class AmbientFallbackSeedGuard : IDisposable
     {
         private readonly int? _prevSeed;

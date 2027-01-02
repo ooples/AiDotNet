@@ -27766,7 +27766,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // per-step TensorArena. Under an active arena every parameter install also scanned the arena for the
         // tensor it was given, which made cloning a large convolutional model inside a training scope take minutes.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        var copy = DeepCopyRestoredInInferenceMode();
+        // The copy is constructed under the seed this model's construction scope was armed with. A network the constructor
+        // builds and keeps outside the layer list (NaturalSpeech 2's codec, with its noise layers and its own random stream)
+        // otherwise took a seed of its own in the copy: weights are copied afterwards, those streams are not, so a copy
+        // trained differently from its source and from a loaded model.
+        IFullModel<T, Tensor<T>, Tensor<T>> copy;
+        using (_componentSeedBase is int armedWith
+            ? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.EnterAmbientFallbackSeedScope(armedWith)
+            : null)
+        {
+            copy = DeepCopyRestoredInInferenceMode();
+        }
         if (copy is NeuralNetworkBase<T> network && network.IsTrainingMode != IsTrainingMode)
         {
             network.SetTrainingMode(IsTrainingMode);
