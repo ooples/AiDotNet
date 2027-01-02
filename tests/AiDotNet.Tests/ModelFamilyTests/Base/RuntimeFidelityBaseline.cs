@@ -1265,7 +1265,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::NumWorkers", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::ReplayBufferSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::TMax", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::TargetUpdateFrequency", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::UsePrioritizedReplay", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ReinforcementLearning.Agents.A3C.A3CAgent`1::WarmupSteps", OptionSensitivityOutcome.Insensitive },

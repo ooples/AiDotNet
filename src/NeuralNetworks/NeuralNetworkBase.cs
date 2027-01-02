@@ -29267,7 +29267,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private static void CollectLayerRandomSeeds(ILayer<T> layer, List<string> seeds)
     {
         if (layer is not Layers.LayerBase<T> baseLayer) return;
-        seeds.Add(baseLayer.RandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+        if (baseLayer.RandomSeed is int seed)
+        {
+            string formatted = seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            seeds.Add(baseLayer.RandomSeedCameFromConstructionScope ? formatted + "m" : formatted);
+        }
+        else
+        {
+            seeds.Add(string.Empty);
+        }
         foreach (var sub in baseLayer.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
     }
 
@@ -29293,8 +29301,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (layer is not Layers.LayerBase<T> baseLayer || index >= seeds.Length) return;
         string entry = seeds[index++];
-        baseLayer.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out int seed) ? seed : null;
+        bool fromModelScope = entry.EndsWith("m", StringComparison.Ordinal);
+        string number = fromModelScope ? entry.Substring(0, entry.Length - 1) : entry;
+        int? seed = int.TryParse(number, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int parsed) ? parsed : null;
+        if (fromModelScope)
+            baseLayer.AssignModelSeed(seed);
+        else
+            baseLayer.RandomSeed = seed;
         foreach (var sub in baseLayer.GetSubLayers()) ApplyLayerRandomSeeds(sub, seeds, ref index);
     }
 
