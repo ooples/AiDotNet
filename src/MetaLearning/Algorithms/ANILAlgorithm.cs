@@ -466,14 +466,14 @@ public partial class ANILAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     private Vector<T> InitializeHeadWeights()
     {
         int size = _anilOptions.FeatureDimension * _anilOptions.NumClasses;
-        var weights = new Vector<T>(size);
         double scale = Math.Sqrt(2.0 / _anilOptions.FeatureDimension);
+        var raw = new double[size];
         for (int i = 0; i < size; i++)
         {
-            weights[i] = NumOps.FromDouble((RandomGenerator.NextDouble() * 2 - 1) * scale);
+            raw[i] = (RandomGenerator.NextDouble() * 2.0 - 1.0) * scale;
         }
 
-        return weights;
+        return new Tensor<double>(raw, new[] { size }).Cast<T>().ToVector();
     }
 
     #endregion

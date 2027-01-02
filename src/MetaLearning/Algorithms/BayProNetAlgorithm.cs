@@ -113,7 +113,8 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
 
-        var losses = new List<T>();
+        var ensembleLosses = new List<T>();
+        var klPenalties = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
         T klWeight = NumOps.FromDouble(_algoOptions.KLWeight);
@@ -144,13 +145,10 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
                 sampleGrads.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
             }
 
-            var ensembleLoss = ComputeMean(sampleLosses);
+            ensembleLosses.Add(ComputeMean(sampleLosses));
 
             // KL regularization: KL(N(θ_adapted, σ²) || N(θ_0, I))
-            T klPenalty = ComputeAdaptedKL(adaptedParams, initParams);
-            var totalLoss = NumOps.Add(ensembleLoss, NumOps.Multiply(klWeight, klPenalty));
-
-            losses.Add(totalLoss);
+            klPenalties.Add(ComputeAdaptedKL(adaptedParams, initParams));
 
             // Include KL gradient so outer update matches totalLoss objective:
             // dKL/dmu = (mu_adapted - mu_prior), scaled by the KL weight
@@ -166,7 +164,10 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _posteriorLogVar, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeBayProNetLoss);
         ClampPosteriorLogVar();
 
-        return ComputeMean(losses);
+        var totalLosses = Engine.Add(
+            new Vector<T>(ensembleLosses),
+            Engine.Multiply(new Vector<T>(klPenalties), klWeight));
+        return totalLosses.Length == 0 ? NumOps.Zero : Engine.Mean(totalLosses);
     }
 
     /// <inheritdoc/>
@@ -208,17 +209,24 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
     /// </summary>
     private Vector<T> SamplePosterior(Vector<T> mean)
     {
-        var sample = new Vector<T>(_paramDim);
+        if (_paramDim == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var logVarDouble = _posteriorLogVar.AsTensor().Cast<double>().Data.Span;
+        var deltaRaw = new double[_paramDim];
         for (int d = 0; d < _paramDim; d++)
         {
-            double lv = NumOps.ToDouble(_posteriorLogVar[d]);
+            double lv = logVarDouble[d];
             if (double.IsNaN(lv) || double.IsInfinity(lv)) lv = _algoOptions.InitialPrototypeLogVar;
             if (lv < MinPosteriorLogVar) lv = MinPosteriorLogVar;
             else if (lv > MaxPosteriorLogVar) lv = MaxPosteriorLogVar;
-            double std = Math.Sqrt(Math.Exp(lv));
-            sample[d] = NumOps.Add(mean[d], NumOps.FromDouble(std * SampleNormal()));
+            deltaRaw[d] = Math.Sqrt(Math.Exp(lv)) * SampleNormal();
         }
-        return sample;
+
+        var delta = new Tensor<double>(deltaRaw, new[] { _paramDim }).Cast<T>().ToVector();
+        return Engine.Add(mean, delta);
     }
 
     /// <summary>
