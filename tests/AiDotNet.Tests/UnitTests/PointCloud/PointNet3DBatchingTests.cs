@@ -78,7 +78,7 @@ public class PointNet3DBatchingTests
         Assert.Equal(new[] { 3, 12, numFeatures }, batchedOut.Shape.ToArray());
         Assert.NotNull(reg);
         Assert.Equal(new[] { 1 }, reg.Shape.ToArray());
-        Assert.True(double.IsFinite(reg[0]) && reg[0] >= 0.0);
+        Assert.True(!double.IsNaN(reg[0]) && !double.IsInfinity(reg[0]) && reg[0] >= 0.0);
 
         for (int b = 0; b < 3; b++)
         {
@@ -216,7 +216,7 @@ public class PointNet3DBatchingTests
         Assert.Equal(new[] { 2, 3 }, preds.Shape.ToArray());
         foreach (double v in preds.ToArray())
         {
-            Assert.True(double.IsFinite(v));
+            Assert.True(!double.IsNaN(v) && !double.IsInfinity(v));
         }
     }
 
@@ -249,7 +249,7 @@ public class PointNet3DBatchingTests
         Assert.Equal(new[] { 2, 3 }, preds.Shape.ToArray());
         foreach (double v in preds.ToArray())
         {
-            Assert.True(double.IsFinite(v));
+            Assert.True(!double.IsNaN(v) && !double.IsInfinity(v));
         }
     }
 
@@ -283,6 +283,10 @@ public class PointNet3DBatchingTests
 
     private static void AssertSliceMatches2D(Tensor<double> batched, int batchIndex, Tensor<double> single, double tolerance)
     {
+        Assert.Equal(3, batched.Shape.Length);
+        Assert.Equal(2, single.Shape.Length);
+        Assert.Equal(batched.Shape[1], single.Shape[0]);
+        Assert.Equal(batched.Shape[2], single.Shape[1]);
         int rows = single.Shape[0];
         int cols = single.Shape[1];
         for (int r = 0; r < rows; r++)

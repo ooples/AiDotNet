@@ -1419,25 +1419,33 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         {
             int batchSize = input.Shape[0];
             int pointsPerCloud = input.Shape[1];
+            int numCentroidsPerCloud = Math.Min(_numPoints, pointsPerCloud);
             if (batchSize == 0 || pointsPerCloud == 0)
             {
                 _inputCoordinates = null;
                 _centroidCoordinates = null;
                 _centroidIndices = null;
                 _lastCentroidPositions = null;
-                return new Tensor<T>([], [batchSize, 0, _outputChannels]);
+                return new Tensor<T>([], [batchSize, numCentroidsPerCloud, _outputChannels]);
             }
 
-            int numCentroidsPerCloud = Math.Min(_numPoints, pointsPerCloud);
             var batchOutputs = new Tensor<T>[batchSize];
+            var batchCentroids = new Tensor<T>[batchSize];
             for (int b = 0; b < batchSize; b++)
             {
                 var cloudSlice = Engine.TensorSlice(input, [b, 0, 0], [1, pointsPerCloud, _inputChannels]);
                 var cloud2D = Engine.Reshape(cloudSlice, [pointsPerCloud, _inputChannels]);
                 var abstracted = ForwardSingleCloud(cloud2D);
                 batchOutputs[b] = Engine.Reshape(abstracted, [1, numCentroidsPerCloud, _outputChannels]);
+                if (_lastCentroidPositions is not null)
+                {
+                    batchCentroids[b] = Engine.Reshape(_lastCentroidPositions, [1, numCentroidsPerCloud, 3]);
+                }
             }
 
+            _lastCentroidPositions = Array.TrueForAll(batchCentroids, c => c is not null)
+                ? Engine.Concat(batchCentroids, 0)
+                : null;
             return Engine.Concat(batchOutputs, 0);
         }
 
