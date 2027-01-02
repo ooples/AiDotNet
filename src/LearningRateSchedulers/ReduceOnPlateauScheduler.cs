@@ -282,13 +282,13 @@ public class ReduceOnPlateauScheduler : LearningRateSchedulerBase
     {
         base.LoadState(state);
         if (state.TryGetValue("best_value", out var best))
-            _bestValue = Convert.ToDouble(best);
+            _bestValue = StateDouble(best);
         if (state.TryGetValue("bad_epochs", out var bad))
-            _badEpochs = Convert.ToInt32(bad);
+            _badEpochs = StateInt32(bad);
         if (state.TryGetValue("cooldown_counter", out var cool))
-            _cooldownCounter = Convert.ToInt32(cool);
+            _cooldownCounter = StateInt32(cool);
         if (state.TryGetValue("num_bad_epochs", out var numBad))
-            _numBadEpochs = Convert.ToInt32(numBad);
+            _numBadEpochs = StateInt32(numBad);
     }
 
     private static bool IsFiniteValue(double v) => !double.IsNaN(v) && !double.IsInfinity(v);

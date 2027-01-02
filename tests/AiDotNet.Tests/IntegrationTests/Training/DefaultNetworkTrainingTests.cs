@@ -609,6 +609,71 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         }
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task HyperparameterSearch_ReportsFailedCopiesWithoutAMonitor()
+    {
+        var space = new HyperparameterSearchSpace();
+        space.AddContinuous("learning_rate", 1e-3, 2e-2);
+        var (x, y) = Data();
+        using var network = new UncopyableNetwork();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder()
+            .ConfigureModel(network)
+            .ConfigureHyperparameterOptimizer(
+                new RandomSearchOptimizer<float, Tensor<float>, Tensor<float>>(maximize: false, seed: 4), space, nTrials: 2)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync());
+
+        Assert.Equal(2, network.CopyAttempts);
+        Assert.Contains("No trials completed successfully", error.Message);
+    }
+
+    private sealed class UncopyableNetwork : FeedForwardNeuralNetwork<float>
+    {
+        internal int CopyAttempts { get; private set; }
+
+        internal UncopyableNetwork()
+            : base(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+                NeuralNetworkTaskType.Regression, inputSize: Inputs, outputSize: 1),
+                optimizer: DefaultNetworkTrainingTests.Optimizer(), lossFunction: new MeanSquaredErrorLoss<float>()) { }
+
+        public override IFullModel<float, Tensor<float>, Tensor<float>> DeepCopy()
+        {
+            CopyAttempts++;
+            throw new FormatException("The trial could not load the saved schedule.");
+        }
+    }
+
+    [Fact]
+    public void SchedulerCheckpoint_ReadsInvariantMetricAndRatesUnderAnotherCulture()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        var local = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        local.NumberFormat.NegativeInfinitySymbol = "-∞";
+        local.NumberFormat.PositiveInfinitySymbol = "∞";
+        local.NumberFormat.NumberDecimalSeparator = ",";
+        local.NumberFormat.NumberGroupSeparator = ".";
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = local;
+            Check(new AdaptiveFitnessScheduler(Rate, higherIsBetter: true), "best_metric", double.NegativeInfinity);
+            Check(new ReduceOnPlateauScheduler(Rate), "best_value", double.PositiveInfinity);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = saved;
+        }
+
+        static void Check(LearningRateSchedulerBase scheduler, string key, double sentinel)
+        {
+            var checkpoint = scheduler.GetState();
+            checkpoint[key] = sentinel.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            checkpoint["current_lr"] = "0.125";
+            scheduler.LoadState(checkpoint);
+            var restored = scheduler.GetState();
+            Assert.Equal(sentinel, Assert.IsType<double>(restored[key]));
+            Assert.Equal(0.125, Assert.IsType<double>(restored["current_lr"]));
+        }
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData(false)]
     [InlineData(true)]
