@@ -3350,13 +3350,19 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             for (int i = 0; i < steps; i++)
             {
                 if (excess[i] is not { } gap) continue;
-                double moved = rounding[i]?.Worst ?? 0;
-                // A control that diverged says nothing about rounding, so it allows nothing.
-                double allowed = double.IsNaN(moved) || double.IsInfinity(moved) ? 0 : Math.Min(2 * moved, gap.UpdateScale / 2);
-                Assert.True(gap.Worst <= allowed,
-                    $"Step {i + 1}, parameter {gap.Index}: the uncompiled and the compiled run update the weights differently, by "
-                    + $"{gap.Worst:G6} (largest update {gap.UpdateScale:G6}; about one rounding step in the starting weights moves an update "
-                    + $"by {moved:G6}). Compiled route: {gap.Route}.");
+                // Tensor by tensor, so that one tensor's rounding does not excuse an update another one misses.
+                for (int k = 0; k < gap.Tensors.Length; k++)
+                {
+                    var (worst, index, scale) = gap.Tensors[k];
+                    if (worst <= gap.Tolerance) continue;
+                    double moved = rounding[i] is { } control && k < control.Tensors.Length ? control.Tensors[k].Worst : 0;
+                    // A control that diverged says nothing about rounding, so it allows nothing.
+                    double allowed = double.IsNaN(moved) || double.IsInfinity(moved) ? 0 : Math.Min(2 * moved, scale / 2);
+                    Assert.True(worst <= allowed,
+                        $"Step {i + 1}, parameter {index}: the uncompiled and the compiled run update the weights differently, by "
+                        + $"{worst:G6} (largest update of its tensor {scale:G6}; about one rounding step in the starting weights moves "
+                        + $"an update of this tensor by {moved:G6}). Compiled route: {gap.Route}.");
+                }
             }
         }
 
@@ -3409,6 +3415,9 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             var changes = new float[part];
             double updateScale = 0, worst = 0;
             long worstIndex = -1, done = 0;
+            var ends = TensorEnds(network, count);
+            var tensors = new TensorGap[ends.Length];
+            int at = 0;
             foreach (var block in WeightBlocks(network, byTensor))
             {
                 Assert.True(done + block.Length <= count, $"Step {step + 1}: the network has more than the {count} weights it started with.");
@@ -3431,11 +3440,16 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         }
 
                         double wanted = changes[i];
-                        updateScale = Math.Max(updateScale, Math.Abs(wanted));
                         double difference = Math.Abs(update - wanted);
-                        if (double.IsNaN(difference) || difference > worst)
+                        if (double.IsNaN(difference)) difference = double.PositiveInfinity;
+                        while (done + i >= ends[at]) at++;
+                        var tensor = tensors[at];
+                        tensors[at] = new TensorGap(Math.Max(tensor.Worst, difference),
+                            difference > tensor.Worst ? done + i : tensor.Index, Math.Max(tensor.UpdateScale, Math.Abs(wanted)));
+                        updateScale = Math.Max(updateScale, Math.Abs(wanted));
+                        if (difference > worst)
                         {
-                            worst = double.IsNaN(difference) ? double.PositiveInfinity : difference;
+                            worst = difference;
                             worstIndex = done + i;
                         }
                     }
@@ -3463,7 +3477,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         $"Step {step + 1}, parameter {worstIndex}: two uncompiled runs update the weights differently, by {worst:G6} "
                         + $"(largest update {updateScale:G6}).");
                 else if (everyGap || !(worst <= tolerance))
-                    excess[step] = new StepGap(worst, worstIndex, updateScale, route);
+                    excess[step] = new StepGap(tensors, tolerance, route);
             }
         }
 
@@ -3544,7 +3558,25 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
     }
 
-    private sealed record StepGap(double Worst, long Index, double UpdateScale, string Route);
+    private readonly record struct TensorGap(double Worst, long Index, double UpdateScale);
+
+    private sealed record StepGap(TensorGap[] Tensors, double Tolerance, string Route);
+
+    /// <summary>Where each weight tensor ends in the network's weights; one end for all when the network does not list them.</summary>
+    private static long[] TensorEnds(INeuralNetworkModel<T> network, long count)
+    {
+        if (network is not NeuralNetworkBase<T> layered) return new[] { count };
+        long end = 0;
+        var ends = new List<long>();
+        foreach (var tensor in layered.GetParameterChunks())
+        {
+            if (tensor.Length == 0) continue;
+            end += tensor.Length;
+            ends.Add(end);
+        }
+
+        return end == count ? ends.ToArray() : new[] { count };
+    }
 
     private sealed record CompiledTrainingRun(long ParameterCount, ulong StartFingerprint, double[] Losses);
 
