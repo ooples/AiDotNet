@@ -545,9 +545,9 @@ internal sealed class SegmentationClassifier<T>
     {
         int classes = Conv.OutputDepth, inputs = Conv.InputDepth;
         var v = TorchParameters.Gaussian<T>(random, classes * inputs, 0.01);
-        var full = new Vector<T>(classes * inputs + classes);
-        for (int i = 0; i < v.Length; i++) full[i] = v[i];
-        Conv.SetParameters(full);
+        var fullData = new T[classes * inputs + classes];
+        v.AsSpan().CopyTo(fullData);
+        Conv.SetParameters(new Vector<T>(fullData));
     }
 
     public void Load(AiDotNet.ModelLoading.TorchTensorSource source, string name)

@@ -1059,12 +1059,15 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         var newInput = new Tensor<T>(input._shape);
 
         int keepLen = seqLen - stepsUsed;
-        if (input.Rank == 3 && stepsUsed >= 0 && keepLen >= 0 && batchSize > 0 && features > 0
+        if (batchSize <= 0 || seqLen <= 0 || features <= 0)
+            return newInput;
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        if (input.Rank == 3 && stepsUsed >= 0 && keepLen >= 0
             && prediction.Rank == 3 && prediction.Shape[0] >= batchSize && prediction.Shape[1] >= stepsUsed
             && prediction.Shape[2] >= features)
         {
             // Window = the last keepLen input steps followed by the first stepsUsed predictions (detached).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             var parts = new List<Tensor<T>>(2);
             if (keepLen > 0)
                 parts.Add(Engine.TensorSlice(input, new[] { 0, stepsUsed, 0 }, new[] { batchSize, keepLen, features }));
@@ -1075,24 +1078,27 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             return parts.Count == 1 ? parts[0].Contiguous() : Engine.TensorConcatenate(parts.ToArray(), 1);
         }
 
+        // General fallback using flat contiguous span copies (no per-element tensor indexing).
+        var srcIn = input.Contiguous().Data.Span;
+        var srcPred = prediction.Contiguous().Data.Span;
+        var dst = newInput.AsWritableSpan();
+        int inBatchStride = seqLen * features;
+        int predStepsDim = prediction.Shape[1];
+        int predFeatDim = prediction.Shape[2];
+        int predBatchStride = predStepsDim * predFeatDim;
+
         for (int b = 0; b < batchSize; b++)
         {
-            // Shift old data
-            for (int t = 0; t < seqLen - stepsUsed; t++)
+            if (keepLen > 0)
             {
-                for (int f = 0; f < features; f++)
-                {
-                    newInput[b, t, f] = input[b, t + stepsUsed, f];
-                }
+                srcIn.Slice(b * inBatchStride + stepsUsed * features, keepLen * features)
+                    .CopyTo(dst.Slice(b * inBatchStride, keepLen * features));
             }
 
-            // Append predictions
             for (int t = 0; t < stepsUsed; t++)
             {
-                for (int f = 0; f < features; f++)
-                {
-                    newInput[b, seqLen - stepsUsed + t, f] = prediction[b, t, f];
-                }
+                srcPred.Slice(b * predBatchStride + t * predFeatDim, features)
+                    .CopyTo(dst.Slice(b * inBatchStride + (keepLen + t) * features, features));
             }
         }
 
@@ -1137,19 +1143,28 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         }
 
         var result = new Tensor<T>(new[] { batchSize, steps, _numFeatures });
+        if (batchSize <= 0 || steps <= 0 || _numFeatures <= 0)
+            return result;
 
+        var dstSpan = result.AsWritableSpan();
+        int dstBatchStride = steps * _numFeatures;
         int currentStep = 0;
         foreach (var pred in predictions)
         {
             int predSteps = Math.Min(pred.Shape[1], steps - currentStep);
+            if (predSteps <= 0)
+                continue;
+            var srcSpan = pred.Contiguous().Data.Span;
+            int predStepsDim = pred.Shape[1];
+            int predFeatDim = pred.Shape[2];
+            int predBatchStride = predStepsDim * predFeatDim;
+
             for (int b = 0; b < batchSize; b++)
             {
                 for (int t = 0; t < predSteps; t++)
                 {
-                    for (int f = 0; f < _numFeatures; f++)
-                    {
-                        result[b, currentStep + t, f] = pred[b, t, f];
-                    }
+                    srcSpan.Slice(b * predBatchStride + t * predFeatDim, _numFeatures)
+                        .CopyTo(dstSpan.Slice(b * dstBatchStride + (currentStep + t) * _numFeatures, _numFeatures));
                 }
             }
             currentStep += predSteps;

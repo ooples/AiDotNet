@@ -1153,19 +1153,28 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
         {
             // NaN sorts first under the default double comparer; keep that exact ordering.
-            var result = new T[len * quantiles.Length];
+            using var gridDoubles = Engine.TensorCast<T, double>(grid);
+            var gridSpan = gridDoubles.Data.Span;
+            int n = samples.Count;
+            var outDoubles = new double[quantiles.Length * len];
+            var col = new double[n];
+
             for (int pos = 0; pos < len; pos++)
             {
-                var values = samples.Select(s => NumOps.ToDouble(s.ToVector()[pos])).OrderBy(v => v).ToList();
+                for (int s = 0; s < n; s++)
+                    col[s] = gridSpan[s * len + pos];
+                Array.Sort(col);
 
                 for (int q = 0; q < quantiles.Length; q++)
                 {
-                    int idx = (int)(quantiles[q] * (values.Count - 1));
-                    result[q * len + pos] = NumOps.FromDouble(values[idx]);
+                    int idx = (int)(quantiles[q] * (n - 1));
+                    outDoubles[q * len + pos] = col[idx];
                 }
             }
 
-            return new Tensor<T>(new[] { quantiles.Length, len }, new Vector<T>(result));
+            return quantiles.Length == 0 || len == 0
+                ? new Tensor<T>(new[] { quantiles.Length, len })
+                : Engine.TensorCast<double, T>(new Tensor<double>(outDoubles, new[] { quantiles.Length, len }));
         }
 
         var sorted = Engine.TensorSort(grid, 0, false).Values;

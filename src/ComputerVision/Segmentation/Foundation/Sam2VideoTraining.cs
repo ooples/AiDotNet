@@ -290,7 +290,10 @@ internal sealed class Sam2VideoTraining<T>
                 (conditioning ? tracker.Conditioning : tracker.Tracked)[position] = output;
                 // The bank keeps detached memories, as the official code stores them.
                 if (tracker.Bank is not null)
-                    tracker.Bank.Add(Detached(output.Memory), Detached(conditioned), NumOps.ToDouble(heads.Iou[0, 0]));
+                {
+                    using var iouDouble = _engine.TensorCast<T, double>(heads.Iou);
+                    tracker.Bank.Add(Detached(output.Memory), Detached(conditioned), iouDouble.Data.Span[0]);
+                }
             }
             foreach (var prediction in predictions)
             {

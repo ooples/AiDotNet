@@ -345,7 +345,8 @@ internal sealed class Sam2VideoTracker<T>
             var (heads, conditioned) = Step(t, prompt is not null, frameFeatures, prompt, reverse: false);
             var output = new Sam2FrameOutput<T> { LowRes = heads.Low, HighRes = heads.High, Pointer = heads.Pointer, ObjectScore = heads.Score(NumOps) };
             output.Memory = EncodeMemory(frameFeatures.Features, heads.High, output.ObjectScore, prompt?.Points is not null);
-            Bank.Add(output.Memory, conditioned, NumOps.ToDouble(heads.Iou[0, 0]));
+            using var iouDouble = _engine.TensorCast<T, double>(heads.Iou);
+            Bank.Add(output.Memory, conditioned, iouDouble.Data.Span[0]);
             outputs[t] = output;
         }
         return outputs;

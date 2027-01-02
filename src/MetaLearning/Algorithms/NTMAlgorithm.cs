@@ -1724,15 +1724,22 @@ public class NTMMemory<T>
     /// </summary>
     public void InitializeRandom()
     {
-        var values = new Tensor<T>(new int[] { _size, _width });
-        for (int i = 0; i < values.Length; i++)
+        int total = _size * _width;
+        if (total == 0)
+        {
+            _contents = new Tensor<T>(new int[] { _size, _width });
+            return;
+        }
+
+        var raw = new double[total];
+        for (int i = 0; i < total; i++)
         {
             // (u - 0.5) * 0.1, uniform in [-0.05, 0.05): one draw per element in row-major order, scaled in double
             // and rounded to T once, so a seeded memory is unchanged in every T.
-            values[i] = NumOps.FromDouble((_random.NextDouble() - 0.5) * 0.1);
+            raw[i] = (_random.NextDouble() - 0.5) * 0.1;
         }
 
-        _contents = values;
+        _contents = Engine.TensorCast<double, T>(new Tensor<double>(raw, new int[] { _size, _width }));
     }
 
     /// <summary>
@@ -2558,15 +2565,26 @@ public class MLPNTMController<T, TInput, TOutput> : INTMController<T>, INTMContr
 
     private Tensor<T> InitializeTensor(int[] shape, double scale)
     {
-        var weights = new Tensor<T>(shape);
-        for (int i = 0; i < weights.Length; i++)
+        int total = 1;
+        for (int d = 0; d < shape.Length; d++)
+        {
+            total *= shape[d];
+        }
+
+        if (total == 0)
+        {
+            return new Tensor<T>(shape);
+        }
+
+        var raw = new double[total];
+        for (int i = 0; i < total; i++)
         {
             // He initialization, uniform in [-scale, scale]: one draw per weight in the same order as
             // always, scaled in double and rounded to T once, so a seeded controller is unchanged in every T.
-            weights[i] = NumOps.FromDouble((_random.NextDouble() * 2.0 - 1.0) * scale);
+            raw[i] = (_random.NextDouble() * 2.0 - 1.0) * scale;
         }
 
-        return weights;
+        return Engine.TensorCast<double, T>(new Tensor<double>(raw, shape));
     }
 
     /// <inheritdoc/>

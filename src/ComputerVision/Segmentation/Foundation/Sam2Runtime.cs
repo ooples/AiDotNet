@@ -317,16 +317,18 @@ internal sealed class Sam2Runtime<T>
     public static Tensor<T> FillHoles(Tensor<T> logits, int maxArea)
     {
         int h = logits.Shape[^2], w = logits.Shape[^1];
-        var values = logits.ToArray();
+        using var logitsDouble = AiDotNetEngine.Current.TensorCast<T, double>(logits);
+        var valuesDouble = logitsDouble.ToArray();
+        var filled = logits.ToArray();
+        T fillValue = NumOps.FromDouble(0.1);
         var label = new int[h * w];
-        var filled = (T[])values.Clone();
         bool changed = false;
         int next = 0;
         var stack = new Stack<int>();
         var members = new List<int>();
         for (int start = 0; start < h * w; start++)
         {
-            if (label[start] != 0 || NumOps.ToDouble(values[start]) > 0) continue;
+            if (label[start] != 0 || valuesDouble[start] > 0) continue;
             label[start] = ++next;
             stack.Push(start);
             members.Clear();
@@ -341,13 +343,13 @@ internal sealed class Sam2Runtime<T>
                         int ny = y + dy, nx = x + dx;
                         if (ny < 0 || ny >= h || nx < 0 || nx >= w) continue;
                         int j = ny * w + nx;
-                        if (label[j] != 0 || NumOps.ToDouble(values[j]) > 0) continue;
+                        if (label[j] != 0 || valuesDouble[j] > 0) continue;
                         label[j] = next;
                         stack.Push(j);
                     }
             }
             if (members.Count > maxArea) continue;
-            foreach (int i in members) filled[i] = NumOps.FromDouble(0.1);
+            foreach (int i in members) filled[i] = fillValue;
             changed = true;
         }
         return changed ? new Tensor<T>(logits.Shape.ToArray(), new Vector<T>(filled)) : logits;
@@ -618,10 +620,19 @@ internal sealed class Sam2Runtime<T>
         try
         {
             using var _ = new NoGradScope<T>();
-            double total = 0;
+            if (prepared.Count == 0)
+                return NumOps.FromDouble(double.NaN);
+
+            var lossTerms = new List<Tensor<T>>(prepared.Count * draws);
             foreach (var (images, masks) in prepared)
                 for (int i = 0; i < draws; i++)
-                    total += NumOps.ToDouble(trainer.Loss(images, masks, trainer.Draw(masks, random), random)[0]);
+                    lossTerms.Add(_engine.Reshape(trainer.Loss(images, masks, trainer.Draw(masks, random), random), new[] { 1 }));
+
+            var stacked = _engine.TensorConcatenate(lossTerms.ToArray(), 0);
+            using var doubles = _engine.TensorCast<T, double>(stacked);
+            double total = 0;
+            var span = doubles.Data.Span;
+            for (int i = 0; i < span.Length; i++) total += span[i];
             return NumOps.FromDouble(total / ((double)draws * prepared.Count));
         }
         finally

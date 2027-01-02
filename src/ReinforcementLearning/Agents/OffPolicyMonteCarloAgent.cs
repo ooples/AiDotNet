@@ -125,30 +125,104 @@ public partial class OffPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBas
 
     private void UpdateFromEpisode()
     {
-        T G = NumOps.Zero;
-        T W = NumOps.One;
+        int episodeCount = _episode.Count;
+        int actionSize = _options.ActionSize;
+        if (episodeCount == 0 || actionSize <= 0)
+        {
+            return;
+        }
+
+        // Collect state keys and episode rewards, then bulk-cast rewards and visited Q/C rows via Engine.
+        var episodeKeys = new string[episodeCount];
+        var rewardValues = new T[episodeCount];
+        var uniqueKeys = new List<string>();
+        var keyToRow = new Dictionary<string, int>();
+
+        for (int t = 0; t < episodeCount; t++)
+        {
+            var (state, _, reward) = _episode[t];
+            EnsureStateExists(state);
+            string stateKey = GetStateKey(state);
+            episodeKeys[t] = stateKey;
+            rewardValues[t] = reward;
+            if (!keyToRow.ContainsKey(stateKey))
+            {
+                keyToRow[stateKey] = uniqueKeys.Count;
+                uniqueKeys.Add(stateKey);
+            }
+        }
+
+        int uniqueCount = uniqueKeys.Count;
+        int tableElements = uniqueCount * actionSize;
+        var qRaw = new T[tableElements];
+        var cRaw = new T[tableElements];
+        for (int u = 0; u < uniqueCount; u++)
+        {
+            var qRow = _qTable[uniqueKeys[u]];
+            var cRow = _cTable[uniqueKeys[u]];
+            int rowBase = u * actionSize;
+            for (int a = 0; a < actionSize; a++)
+            {
+                qRaw[rowBase + a] = qRow[a];
+                cRaw[rowBase + a] = cRow[a];
+            }
+        }
+
+        var engine = AiDotNetEngine.Current;
+        using var rewardsTensor = engine.TensorCast<T, double>(new Tensor<T>(rewardValues, new[] { episodeCount }));
+        using var qDoubleTensor = engine.TensorCast<T, double>(new Tensor<T>(qRaw, new[] { tableElements }));
+        using var cDoubleTensor = engine.TensorCast<T, double>(new Tensor<T>(cRaw, new[] { tableElements }));
+
+        var rewardsDouble = rewardsTensor.ToArray();
+        var qDouble = qDoubleTensor.ToArray();
+        var cDouble = cDoubleTensor.ToArray();
+
+        double gamma = NumOps.ToDouble(DiscountFactor);
+        double behaviorProb = (1.0 - _options.BehaviorEpsilon) + (_options.BehaviorEpsilon / actionSize);
+        double gReturn = 0.0;
+        double weight = 1.0;
 
         // Process episode backward for weighted importance sampling
-        for (int t = _episode.Count - 1; t >= 0; t--)
+        for (int t = episodeCount - 1; t >= 0; t--)
         {
-            var (state, action, reward) = _episode[t];
-            G = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, G));
+            gReturn = rewardsDouble[t] + gamma * gReturn;
 
-            string stateKey = GetStateKey(state);
-            EnsureStateExists(state);
+            string stateKey = episodeKeys[t];
+            int row = keyToRow[stateKey];
+            int action = _episode[t].action;
+            int rowBase = row * actionSize;
+            int cell = rowBase + action;
 
             // Update cumulative weight
-            _cTable[stateKey][action] = NumOps.Add(_cTable[stateKey][action], W);
+            cDouble[cell] += weight;
 
             // Weighted importance sampling update: Q(S,A) ← Q(S,A) + (W/C(S,A)) * (G - Q(S,A))
-            var currentQ = _qTable[stateKey][action];
-            var error = NumOps.Subtract(G, currentQ);
-            var weightRatio = NumOps.Divide(W, _cTable[stateKey][action]);
-            var increment = NumOps.Multiply(weightRatio, error);
-            _qTable[stateKey][action] = NumOps.Add(currentQ, increment);
+            double currentQ = qDouble[cell];
+            qDouble[cell] = currentQ + (weight / cDouble[cell]) * (gReturn - currentQ);
 
-            // Get greedy action according to target policy
-            int greedyAction = GetGreedyAction(state);
+            // Greedy action according to target policy (exact Sutton & Barto §2.3 tie-break)
+            int greedyAction = 0;
+            double bestVal = qDouble[rowBase];
+            bool allEqual = true;
+            for (int a = 1; a < actionSize; a++)
+            {
+                double val = qDouble[rowBase + a];
+                if (val != bestVal)
+                {
+                    allEqual = false;
+                }
+
+                if (val > bestVal)
+                {
+                    bestVal = val;
+                    greedyAction = a;
+                }
+            }
+
+            if (allEqual)
+            {
+                greedyAction = (StableFnv1aHash(stateKey) & int.MaxValue) % actionSize;
+            }
 
             // If behavior action != target action, break (importance sampling ratio becomes 0)
             if (action != greedyAction)
@@ -156,10 +230,26 @@ public partial class OffPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBas
                 break;
             }
 
-            // Update importance sampling ratio
-            // π(a|s) / b(a|s) where π is greedy (prob=1) and b is epsilon-greedy
-            double behaviorProb = (1.0 - _options.BehaviorEpsilon) + (_options.BehaviorEpsilon / _options.ActionSize);
-            W = NumOps.Divide(W, NumOps.FromDouble(behaviorProb));
+            // Update importance sampling ratio: π(a|s) / b(a|s)
+            weight /= behaviorProb;
+        }
+
+        // Bulk-cast updated Q and C rows back to T once.
+        using var qUpdatedTensor = engine.TensorCast<double, T>(new Tensor<double>(qDouble, new[] { tableElements }));
+        using var cUpdatedTensor = engine.TensorCast<double, T>(new Tensor<double>(cDouble, new[] { tableElements }));
+        var qUpdated = qUpdatedTensor.ToArray();
+        var cUpdated = cUpdatedTensor.ToArray();
+
+        for (int u = 0; u < uniqueCount; u++)
+        {
+            var qRow = _qTable[uniqueKeys[u]];
+            var cRow = _cTable[uniqueKeys[u]];
+            int rowBase = u * actionSize;
+            for (int a = 0; a < actionSize; a++)
+            {
+                qRow[a] = qUpdated[rowBase + a];
+                cRow[a] = cUpdated[rowBase + a];
+            }
         }
     }
 

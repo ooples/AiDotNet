@@ -324,10 +324,15 @@ public static class SegmentationTensorOps
             }
         }
 
-        var numOps = MathHelper.GetNumericOperations<T>();
         int h = classMap.Shape[0], w = classMap.Shape[1];
-        var labelMap = new Tensor<T>([h, w]);
-        var visited = new bool[h * w];
+        int totalPixels = h * w;
+        if (totalPixels == 0)
+            return (new Tensor<T>([h, w]), 0);
+
+        using var classDouble = AiDotNetEngine.Current.TensorCast<T, double>(classMap);
+        var srcVals = classDouble.Data.Span;
+        var outLabels = new double[totalPixels];
+        var visited = new bool[totalPixels];
         int componentCount = 0;
         double targetVal = targetClass;
 
@@ -337,10 +342,10 @@ public static class SegmentationTensorOps
             {
                 int idx = row * w + col;
                 if (visited[idx]) continue;
-                if (Math.Abs(numOps.ToDouble(classMap[row, col]) - targetVal) > 0.5) continue;
+                if (Math.Abs(srcVals[idx] - targetVal) > 0.5) continue;
 
                 componentCount++;
-                var label = numOps.FromDouble(componentCount);
+                double label = componentCount;
                 var queue = new Queue<int>();
                 queue.Enqueue(idx);
                 visited[idx] = true;
@@ -349,25 +354,26 @@ public static class SegmentationTensorOps
                 {
                     int cur = queue.Dequeue();
                     int r = cur / w, c = cur % w;
-                    labelMap[r, c] = label;
+                    outLabels[cur] = label;
 
                     // 4-connected neighbors
                     if (r > 0 && !visited[(r - 1) * w + c] &&
-                        Math.Abs(numOps.ToDouble(classMap[r - 1, c]) - targetVal) < 0.5)
+                        Math.Abs(srcVals[(r - 1) * w + c] - targetVal) < 0.5)
                     { visited[(r - 1) * w + c] = true; queue.Enqueue((r - 1) * w + c); }
                     if (r < h - 1 && !visited[(r + 1) * w + c] &&
-                        Math.Abs(numOps.ToDouble(classMap[r + 1, c]) - targetVal) < 0.5)
+                        Math.Abs(srcVals[(r + 1) * w + c] - targetVal) < 0.5)
                     { visited[(r + 1) * w + c] = true; queue.Enqueue((r + 1) * w + c); }
                     if (c > 0 && !visited[r * w + c - 1] &&
-                        Math.Abs(numOps.ToDouble(classMap[r, c - 1]) - targetVal) < 0.5)
+                        Math.Abs(srcVals[r * w + c - 1] - targetVal) < 0.5)
                     { visited[r * w + c - 1] = true; queue.Enqueue(r * w + c - 1); }
                     if (c < w - 1 && !visited[r * w + c + 1] &&
-                        Math.Abs(numOps.ToDouble(classMap[r, c + 1]) - targetVal) < 0.5)
+                        Math.Abs(srcVals[r * w + c + 1] - targetVal) < 0.5)
                     { visited[r * w + c + 1] = true; queue.Enqueue(r * w + c + 1); }
                 }
             }
         }
 
+        var labelMap = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(outLabels, new[] { h, w }));
         return (labelMap, componentCount);
     }
 

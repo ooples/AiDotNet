@@ -703,8 +703,20 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         if (instances.Count <= 1)
             return instances;
 
-        // Sort by confidence descending
-        var sorted = instances.OrderByDescending(i => NumOps.ToDouble(i.Confidence)).ToList();
+        // Bulk-convert confidences to double once, then sort descending.
+        var confValues = new T[instances.Count];
+        for (int i = 0; i < instances.Count; i++)
+        {
+            confValues[i] = instances[i].Confidence;
+        }
+
+        using var confTensor = AiDotNetEngine.Current.TensorCast<T, double>(new Tensor<T>(confValues, new[] { confValues.Length }));
+        var confDoubles = confTensor.ToArray();
+
+        var sorted = Enumerable.Range(0, instances.Count)
+            .OrderByDescending(idx => confDoubles[idx])
+            .Select(idx => instances[idx])
+            .ToList();
         var keep = new List<InstanceMask<T>>();
 
         while (sorted.Count > 0)

@@ -119,14 +119,29 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
 
         // Assemble instance masks
         var instances = new List<InstanceMask<T>>();
+        double confidenceThreshold = NumOps.ToDouble(Options.ConfidenceThreshold);
+        int count = Math.Min(bboxes.Count, Options.MaxDetections);
+        T[] scoresT = Array.Empty<T>();
+        if (count > 0)
+        {
+            var scoreSlice = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                scoreSlice[i] = scores[i];
+            }
 
-        for (int i = 0; i < bboxes.Count && i < Options.MaxDetections; i++)
+            using var scoreTensor = AiDotNetEngine.Current.TensorCast<double, T>(
+                new Tensor<double>(scoreSlice, new[] { count }));
+            scoresT = scoreTensor.ToArray();
+        }
+
+        for (int i = 0; i < count; i++)
         {
             var box = bboxes[i];
             int classId = labels[i];
             double confidence = scores[i];
 
-            if (confidence < NumOps.ToDouble(Options.ConfidenceThreshold))
+            if (confidence < confidenceThreshold)
                 continue;
 
             // Get RoI features for coefficient prediction
@@ -149,7 +164,7 @@ public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
             // Binarize
             var binaryMask = BinarizeMask(fullMask, Options.MaskThreshold);
 
-            instances.Add(new InstanceMask<T>(box, binaryMask, classId, NumOps.FromDouble(confidence)));
+            instances.Add(new InstanceMask<T>(box, binaryMask, classId, scoresT[i]));
         }
 
         // Apply mask NMS

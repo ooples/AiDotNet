@@ -1400,20 +1400,29 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
         if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
         {
             // NaN sorts first under the default double comparer; keep that exact ordering.
-            var result = new Tensor<T>(new[] { quantiles.Length, size });
+            using var gridDoubles = Engine.TensorCast<T, double>(grid);
+            var gridSpan = gridDoubles.Data.Span;
+            int n = samples.Count;
+            var outDoubles = new double[quantiles.Length * size];
+            var col = new double[n];
+
             for (int i = 0; i < size; i++)
             {
-                var values = samples.Select(s => NumOps.ToDouble(s.Data.Span[i])).OrderBy(v => v).ToList();
+                for (int s = 0; s < n; s++)
+                    col[s] = gridSpan[s * size + i];
+                Array.Sort(col);
 
                 for (int q = 0; q < quantiles.Length; q++)
                 {
-                    int idx = (int)(quantiles[q] * (values.Count - 1));
-                    idx = Math.Max(0, Math.Min(values.Count - 1, idx));
-                    result.Data.Span[q * size + i] = NumOps.FromDouble(values[idx]);
+                    int idx = (int)(quantiles[q] * (n - 1));
+                    idx = Math.Max(0, Math.Min(n - 1, idx));
+                    outDoubles[q * size + i] = col[idx];
                 }
             }
 
-            return result;
+            return quantiles.Length == 0 || size == 0
+                ? new Tensor<T>(new[] { quantiles.Length, size })
+                : Engine.TensorCast<double, T>(new Tensor<double>(outDoubles, new[] { quantiles.Length, size }));
         }
 
         var sorted = Engine.TensorSort(grid, 0, false).Values;
