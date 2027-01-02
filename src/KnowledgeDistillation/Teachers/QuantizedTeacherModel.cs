@@ -41,6 +41,8 @@ public class QuantizedTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T
     private readonly T _zeroPoint;
     private readonly bool _symmetric;
 
+    private static IEngine Engine => AiDotNetEngine.Current;
+
     /// <summary>
     /// Gets the output dimension of the teacher model.
     /// </summary>
@@ -92,31 +94,19 @@ public class QuantizedTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T
     /// </summary>
     private Vector<T> QuantizeFixedScale(Vector<T> vector)
     {
-        int n = vector.Length;
-        var result = new Vector<T>(n);
+        if (vector.Length == 0)
+            return new Vector<T>(0);
 
-        for (int i = 0; i < n; i++)
-        {
-            // Apply fake quantization: round(x / scale) * scale
-            double value = Convert.ToDouble(vector[i]);
-            double scaleVal = Convert.ToDouble(_scale);
-            double zpVal = Convert.ToDouble(_zeroPoint);
+        double scaleVal = Convert.ToDouble(_scale);
+        double zpVal = Convert.ToDouble(_zeroPoint);
+        double qmin = _symmetric ? -(1 << (_quantizationBits - 1)) : 0;
+        double qmax = _symmetric ? (1 << (_quantizationBits - 1)) - 1 : (1 << _quantizationBits) - 1;
 
-            // Quantize: clamp(round((x - zp) / scale))
-            double scaled = (value - zpVal) / scaleVal;
-            double quantized = Math.Round(scaled);
-
-            // Clamp to quantization range
-            double qmin = _symmetric ? -(1 << (_quantizationBits - 1)) : 0;
-            double qmax = _symmetric ? (1 << (_quantizationBits - 1)) - 1 : (1 << _quantizationBits) - 1;
-            quantized = Math.Max(qmin, Math.Min(qmax, quantized));
-
-            // Dequantize
-            double dequantized = quantized * scaleVal + zpVal;
-            result[i] = NumOps.FromDouble(dequantized);
-        }
-
-        return result;
+        var x = Tensor<T>.FromVector(vector).Cast<double>();
+        var scaled = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(x, zpVal), scaleVal);
+        var quantized = Engine.TensorClamp(Engine.TensorRound(scaled), qmin, qmax);
+        var dequantized = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(quantized, scaleVal), zpVal);
+        return dequantized.Cast<T>().ToVector();
     }
 
     /// <summary>
@@ -124,28 +114,22 @@ public class QuantizedTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T
     /// </summary>
     private Vector<T> QuantizeDynamic(Vector<T> vector)
     {
-        int n = vector.Length;
-        var result = new Vector<T>(n);
+        if (vector.Length == 0)
+            return new Vector<T>(0);
+
         double scale = (1 << _quantizationBits) - 1;
+        var x = Tensor<T>.FromVector(vector).Cast<double>();
+        double minVal = Engine.TensorMinValue(x);
+        double maxVal = Engine.TensorMaxValue(x);
+        double range = maxVal - minVal;
+        if (range < 1e-10)
+            return vector;
 
-        T minVal = vector[0], maxVal = vector[0];
-        for (int i = 1; i < n; i++)
-        {
-            if (NumOps.LessThan(vector[i], minVal)) minVal = vector[i];
-            if (NumOps.GreaterThan(vector[i], maxVal)) maxVal = vector[i];
-        }
-
-        double range = Convert.ToDouble(NumOps.Subtract(maxVal, minVal));
-        if (range < 1e-10) return vector;
-
-        for (int i = 0; i < n; i++)
-        {
-            double normalized = (Convert.ToDouble(vector[i]) - Convert.ToDouble(minVal)) / range;
-            int quantized = (int)(normalized * scale);
-            double dequantized = Convert.ToDouble(minVal) + (quantized / scale) * range;
-            result[i] = NumOps.FromDouble(dequantized);
-        }
-
-        return result;
+        var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(x, minVal), range);
+        var quantized = Engine.TensorFloor(Engine.TensorMultiplyScalar(normalized, scale));
+        var dequantized = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(Engine.TensorDivideScalar(quantized, scale), range),
+            minVal);
+        return dequantized.Cast<T>().ToVector();
     }
 }

@@ -42,6 +42,8 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
     /// </summary>
     protected readonly INumericOperations<T> NumOps;
 
+    private static IEngine Engine => AiDotNetEngine.Current;
+
     /// <summary>
     /// Gets the random number generator for data shuffling.
     /// </summary>
@@ -172,10 +174,11 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         // Collect all outputs into matrices using ConversionsHelper for generic TOutput support
         var studentOutputsList = new List<Vector<T>>(batchSize);
         var teacherOutputsList = new List<Vector<T>>(batchSize);
+        var inputSpan = inputs.AsSpan();
 
         for (int i = 0; i < batchSize; i++)
         {
-            var input = inputs[i];
+            var input = inputSpan[i];
 
             // Student forward pass - use ConversionsHelper to convert any TOutput to Vector<T>
             var studentOutput = studentForward(input);
@@ -200,14 +203,13 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         int outputDim = studentOutputsList[0].Length;
         var studentBatchMatrix = new Matrix<T>(batchSize, outputDim);
         var teacherBatchMatrix = new Matrix<T>(batchSize, outputDim);
+        var studentBatchSpan = studentBatchMatrix.AsWritableSpan();
+        var teacherBatchSpan = teacherBatchMatrix.AsWritableSpan();
 
         for (int r = 0; r < batchSize; r++)
         {
-            for (int c = 0; c < outputDim; c++)
-            {
-                studentBatchMatrix[r, c] = studentOutputsList[r][c];
-                teacherBatchMatrix[r, c] = teacherOutputsList[r][c];
-            }
+            studentOutputsList[r].AsSpan().CopyTo(studentBatchSpan.Slice(r * outputDim, outputDim));
+            teacherOutputsList[r].AsSpan().CopyTo(teacherBatchSpan.Slice(r * outputDim, outputDim));
         }
 
         // Convert labels to matrix if provided - use ConversionsHelper for generic TOutput support
@@ -215,18 +217,17 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         if (trueLabels != null && trueLabels.Length > 0)
         {
             labelsBatchMatrix = new Matrix<T>(batchSize, outputDim);
+            var labelSpan = trueLabels.AsSpan();
+            var labelsBatchSpan = labelsBatchMatrix.AsWritableSpan();
             for (int r = 0; r < batchSize; r++)
             {
-                if (trueLabels[r] == null)
+                if (labelSpan[r] == null)
                 {
                     throw new InvalidOperationException(
                         $"Label at index {r} is null");
                 }
-                var labelVec = ConversionsHelper.ConvertToVector<T, TOutput>(trueLabels[r]);
-                for (int c = 0; c < outputDim; c++)
-                {
-                    labelsBatchMatrix[r, c] = labelVec[c];
-                }
+                var labelVec = ConversionsHelper.ConvertToVector<T, TOutput>(labelSpan[r]);
+                labelVec.AsSpan().CopyTo(labelsBatchSpan.Slice(r * outputDim, outputDim));
             }
         }
 
@@ -354,10 +355,12 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                     int valSize = validationInputs.Length;
                     var valStudentOutputs = new List<Vector<T>>(valSize);
                     var valTeacherOutputs = new List<Vector<T>>(valSize);
+                    var valInputSpan = validationInputs.AsSpan();
 
                     for (int i = 0; i < valSize; i++)
                     {
-                        var studentOutput = studentForward(validationInputs[i]);
+                        var valInput = valInputSpan[i];
+                        var studentOutput = studentForward(valInput);
                         if (studentOutput == null)
                         {
                             throw new InvalidOperationException(
@@ -365,7 +368,7 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                         }
                         valStudentOutputs.Add(ConversionsHelper.ConvertToVector<T, TOutput>(studentOutput));
 
-                        var teacherOutput = GetTeacherPredictions(validationInputs[i], i);
+                        var teacherOutput = GetTeacherPredictions(valInput, i);
                         if (teacherOutput == null)
                         {
                             throw new InvalidOperationException(
@@ -378,14 +381,13 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                     int valOutputDim = valStudentOutputs[0].Length;
                     var valStudentMatrix = new Matrix<T>(valSize, valOutputDim);
                     var valTeacherMatrix = new Matrix<T>(valSize, valOutputDim);
+                    var valStudentSpan = valStudentMatrix.AsWritableSpan();
+                    var valTeacherSpan = valTeacherMatrix.AsWritableSpan();
 
                     for (int r = 0; r < valSize; r++)
                     {
-                        for (int c = 0; c < valOutputDim; c++)
-                        {
-                            valStudentMatrix[r, c] = valStudentOutputs[r][c];
-                            valTeacherMatrix[r, c] = valTeacherOutputs[r][c];
-                        }
+                        valStudentOutputs[r].AsSpan().CopyTo(valStudentSpan.Slice(r * valOutputDim, valOutputDim));
+                        valTeacherOutputs[r].AsSpan().CopyTo(valTeacherSpan.Slice(r * valOutputDim, valOutputDim));
                     }
 
                     // Convert labels to matrix using ConversionsHelper
@@ -393,18 +395,17 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                     if (validationLabels != null && validationLabels.Length > 0)
                     {
                         valLabelsMatrix = new Matrix<T>(valSize, valOutputDim);
+                        var valLabelSpan = validationLabels.AsSpan();
+                        var valLabelsMatrixSpan = valLabelsMatrix.AsWritableSpan();
                         for (int r = 0; r < valSize; r++)
                         {
-                            if (validationLabels[r] == null)
+                            if (valLabelSpan[r] == null)
                             {
                                 throw new InvalidOperationException(
                                     $"Validation label at index {r} is null");
                             }
-                            var labelVec = ConversionsHelper.ConvertToVector<T, TOutput>(validationLabels[r]);
-                            for (int c = 0; c < valOutputDim; c++)
-                            {
-                                valLabelsMatrix[r, c] = labelVec[c];
-                            }
+                            var labelVec = ConversionsHelper.ConvertToVector<T, TOutput>(valLabelSpan[r]);
+                            labelVec.AsSpan().CopyTo(valLabelsMatrixSpan.Slice(r * valOutputDim, valOutputDim));
                         }
                     }
 
@@ -514,11 +515,13 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
             return 0.0;
 
         int correct = 0;
+        var inputSpan = inputs.AsSpan();
+        var labelSpan = trueLabels.AsSpan();
 
-        for (int i = 0; i < inputs.Length; i++)
+        for (int i = 0; i < inputSpan.Length; i++)
         {
-            var prediction = studentForward(inputs[i]);
-            if (IsCorrectPrediction(prediction, trueLabels[i]))
+            var prediction = studentForward(inputSpan[i]);
+            if (IsCorrectPrediction(prediction, labelSpan[i]))
                 correct++;
         }
 
@@ -544,12 +547,24 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         Vector<TOutput>? labels)
     {
         var indices = FisherYatesShuffle(inputs.Length);
-        var shuffledInputs = new Vector<TInput>(indices.Select(i => inputs[i]));
-        Vector<TOutput>? shuffledLabels = null;
+        var inputSpan = inputs.AsSpan();
+        var shuffledInputs = new Vector<TInput>(indices.Length);
+        var shuffledInputSpan = shuffledInputs.AsWritableSpan();
+        for (int i = 0; i < indices.Length; i++)
+        {
+            shuffledInputSpan[i] = inputSpan[indices[i]];
+        }
 
+        Vector<TOutput>? shuffledLabels = null;
         if (labels != null)
         {
-            shuffledLabels = new Vector<TOutput>(indices.Select(i => labels[i]));
+            var labelSpan = labels.AsSpan();
+            shuffledLabels = new Vector<TOutput>(indices.Length);
+            var shuffledLabelSpan = shuffledLabels.AsWritableSpan();
+            for (int i = 0; i < indices.Length; i++)
+            {
+                shuffledLabelSpan[i] = labelSpan[indices[i]];
+            }
         }
 
         return (shuffledInputs, shuffledLabels);
@@ -617,19 +632,7 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         if (vector.Length == 0)
             throw new ArgumentException("Vector cannot be empty");
 
-        int maxIndex = 0;
-        T maxValue = vector[0];
-
-        for (int i = 1; i < vector.Length; i++)
-        {
-            if (NumOps.GreaterThan(vector[i], maxValue))
-            {
-                maxValue = vector[i];
-                maxIndex = i;
-            }
-        }
-
-        return maxIndex;
+        return Strategies.DistillationHelper<T>.ArgMax(vector);
     }
 
     /// <summary>
@@ -854,15 +857,7 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
                 int features = current.Length / batchSize;
 
                 var matrix = new Matrix<T>(batchSize, features);
-                var flatData = current.ToVector();
-
-                for (int b = 0; b < batchSize; b++)
-                {
-                    for (int f = 0; f < features; f++)
-                    {
-                        matrix[b, f] = flatData[b * features + f];
-                    }
-                }
+                current.ToVector().AsSpan().CopyTo(matrix.AsWritableSpan());
 
                 activations.Add(info.Name, matrix);
             }
@@ -894,8 +889,7 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
         }
 
         // Default: compute MSE loss between matched layers
-        T totalLoss = NumOps.Zero;
-        int matchedLayers = 0;
+        var layerLosses = new List<T>();
 
         foreach (var layerName in studentActivations.LayerNames)
         {
@@ -919,36 +913,19 @@ public abstract class KnowledgeDistillationTrainerBase<T, TInput, TOutput> : IKn
             }
 
             // Compute per-element MSE between student and teacher activations
-            int rows = studentMatrix.Rows;
-            int cols = studentMatrix.Columns;
+            T layerLoss = studentMatrix.Rows > 0 && studentMatrix.Columns > 0
+                ? Engine.TensorMean(Engine.TensorSquare(Tensor<T>.FromMatrix(Engine.MatrixSubtract(studentMatrix, teacherMatrix))))
+                : NumOps.Zero;
 
-            T layerLoss = NumOps.Zero;
-            int elementCount = rows * cols;
-
-            for (int r = 0; r < rows; r++)
-            {
-                for (int c = 0; c < cols; c++)
-                {
-                    T diff = NumOps.Subtract(studentMatrix[r, c], teacherMatrix[r, c]);
-                    layerLoss = NumOps.Add(layerLoss, NumOps.Multiply(diff, diff));
-                }
-            }
-
-            if (elementCount > 0)
-            {
-                layerLoss = NumOps.Divide(layerLoss, NumOps.FromDouble(elementCount));
-            }
-
-            totalLoss = NumOps.Add(totalLoss, layerLoss);
-            matchedLayers++;
+            layerLosses.Add(layerLoss);
         }
 
         // Average across matched layers
-        if (matchedLayers > 0)
+        if (layerLosses.Count == 0)
         {
-            totalLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(matchedLayers));
+            return NumOps.Zero;
         }
 
-        return totalLoss;
+        return Engine.TensorMean(Tensor<T>.FromVector(new Vector<T>(layerLosses)));
     }
 }

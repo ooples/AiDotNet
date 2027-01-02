@@ -171,26 +171,15 @@ public partial class KNNEvaluator<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
         for (int i = 0; i < numTest; i++)
         {
-            // Compute distances to all training samples
-            var distances = ComputeDistanceRow(testFeatures, i, _trainFeatures, dim)
-                .Select((distance, index) => (index, distance))
-                .ToArray();
-
-            // Sort by distance (ascending for L2, descending for cosine similarity)
-            if (_useCosine)
-            {
-                distances = [.. distances.OrderByDescending(d => NumOps.ToDouble(d.distance))];
-            }
-            else
-            {
-                distances = [.. distances.OrderBy(d => NumOps.ToDouble(d.distance))];
-            }
+            // Compute distances to all training samples and sort by similarity/distance
+            var row = ComputeDistanceRow(testFeatures, i, _trainFeatures, dim);
+            var order = SortByDistance(row);
+            var rowSpan = row.AsSpan();
 
             // Evaluate for each k value
             for (int ki = 0; ki < kValues.Length; ki++)
             {
-                var k = kValues[ki];
-                var neighbors = distances.Take(k).ToArray();
+                var neighbors = TakeTopNeighbors(order, rowSpan, kValues[ki]);
                 var predicted = VotePrediction(neighbors);
 
                 if (predicted == testLabels[i])
@@ -238,27 +227,46 @@ public partial class KNNEvaluator<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         var trainFeatures = _trainFeatures ?? throw new InvalidOperationException("Training features have not been initialized. Call Fit() first.");
         var dim = testFeatures.Shape[1];
 
-        // Compute distances to all training samples
-        var distances = ComputeDistanceRow(testFeatures, testIdx, trainFeatures, dim)
-            .Select((distance, index) => (index, distance))
-            .ToArray();
-
-        // Sort by distance
-        if (_useCosine)
-        {
-            // For cosine similarity, larger is better
-            distances = [.. distances.OrderByDescending(d => NumOps.ToDouble(d.distance))];
-        }
-        else
-        {
-            // For L2 distance, smaller is better
-            distances = [.. distances.OrderBy(d => NumOps.ToDouble(d.distance))];
-        }
-
-        // Get k nearest neighbors
-        var neighbors = distances.Take(_k).ToArray();
+        // Compute distances to all training samples and take k nearest neighbors
+        var row = ComputeDistanceRow(testFeatures, testIdx, trainFeatures, dim);
+        var order = SortByDistance(row);
+        var neighbors = TakeTopNeighbors(order, row.AsSpan(), _k);
 
         return VotePrediction(neighbors);
+    }
+
+    private int[] SortByDistance(Vector<T> row)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var values = row.AsTensor().Cast<double>().ToArray();
+        var order = new int[values.Length];
+        for (int idx = 0; idx < order.Length; idx++)
+        {
+            order[idx] = idx;
+        }
+
+        // Preserve stable tie-breaking (lower index first)
+        bool useCosine = _useCosine;
+        Array.Sort(order, (a, b) =>
+        {
+            int cmp = useCosine ? values[b].CompareTo(values[a]) : values[a].CompareTo(values[b]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        });
+
+        return order;
+    }
+
+    private static (int index, T distance)[] TakeTopNeighbors(int[] order, ReadOnlySpan<T> distances, int k)
+    {
+        int take = Math.Min(k, order.Length);
+        var neighbors = new (int index, T distance)[take];
+        for (int j = 0; j < take; j++)
+        {
+            int idx = order[j];
+            neighbors[j] = (idx, distances[idx]);
+        }
+
+        return neighbors;
     }
 
     private int VotePrediction((int index, T distance)[] neighbors)

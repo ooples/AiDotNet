@@ -768,11 +768,9 @@ public class GradientEpisodicMemory<T, TInput, TOutput>
             foreach (var gradElement in gradientsElement.EnumerateArray())
             {
                 var arr = gradElement.EnumerateArray().Select(e => e.GetDouble()).ToArray();
-                var grad = new Vector<T>(arr.Length);
-                for (int i = 0; i < arr.Length; i++)
-                {
-                    grad[i] = NumOps.FromDouble(arr[i]);
-                }
+                var grad = arr.Length == 0
+                    ? new Vector<T>(0)
+                    : new Tensor<double>(arr, new[] { arr.Length }).Cast<T>().AsVector();
                 _taskGradients.Add(grad);
             }
         }

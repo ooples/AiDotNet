@@ -269,9 +269,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         }
 
         // Store training series BEFORE training loop for cancellation safety
-        _trainingSeries = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            _trainingSeries[i] = y[i];
+        _trainingSeries = y.Clone();
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(y.Length);
 
@@ -343,13 +341,12 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
                 int effectiveBatch = Math.Min(_options.BatchSize, order.Count - batchStart);
                 var inputData = new T[effectiveBatch * lookback];
                 var targetData = new T[effectiveBatch * horizon];
+                var yNormSpan = yNorm.AsSpan();
                 for (int bi = 0; bi < effectiveBatch; bi++)
                 {
                     int idx = order[batchStart + bi];
-                    for (int j = 0; j < lookback; j++)
-                        inputData[bi * lookback + j] = yNorm[idx - lookback + j];
-                    for (int h = 0; h < horizon; h++)
-                        targetData[bi * horizon + h] = yNorm[idx + h];
+                    yNormSpan.Slice(idx - lookback, lookback).CopyTo(inputData.AsSpan(bi * lookback, lookback));
+                    yNormSpan.Slice(idx, horizon).CopyTo(targetData.AsSpan(bi * horizon, horizon));
                 }
                 var batchInput = new Tensor<T>(new[] { effectiveBatch, lookback }, new Vector<T>(inputData));
                 var batchTarget = new Tensor<T>(new[] { effectiveBatch, horizon }, new Vector<T>(targetData));
@@ -441,20 +438,23 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         if (m == 0) return double.NaN;
         var inputData = new T[m * L];
         var targetData = new T[m * H];
+        var yNormSpan = yNorm.AsSpan();
         for (int bi = 0; bi < m; bi++)
         {
             int idx = valid[bi];
-            for (int j = 0; j < L; j++) inputData[bi * L + j] = yNorm[idx - L + j];
-            for (int h = 0; h < H; h++) targetData[bi * H + h] = yNorm[idx + h];
+            yNormSpan.Slice(idx - L, L).CopyTo(inputData.AsSpan(bi * L, L));
+            yNormSpan.Slice(idx, H).CopyTo(targetData.AsSpan(bi * H, H));
         }
         var input = new Tensor<T>(new[] { m, L }, new Vector<T>(inputData));
         var pred = RunForwardBatched(input);
         if (pred is null) return double.NaN;
+        var predD = ConversionsHelper.ToDoubles<T>(pred.AsSpan());
+        var targetD = ConversionsHelper.ToDoubles<T>(targetData);
         double sum = 0.0;
-        int n = pred.Length;
+        int n = predD.Length;
         for (int i = 0; i < n; i++)
         {
-            double d = NumOps.ToDouble(pred[i]) - NumOps.ToDouble(targetData[i]);
+            double d = predD[i] - targetD[i];
             sum += d * d;
         }
         return sum / n;

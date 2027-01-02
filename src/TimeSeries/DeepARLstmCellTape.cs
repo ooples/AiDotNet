@@ -159,8 +159,8 @@ internal partial class DeepARLstmCellTape<T> : NeuralNetworks.Layers.LayerBase<T
         writer.Write(tensor.Shape.Length);
         foreach (var dim in tensor._shape)
             writer.Write(dim);
-        for (int i = 0; i < tensor.Length; i++)
-            writer.Write(Convert.ToDouble(tensor[i]));
+        foreach (double v in ConversionsHelper.ToDoubles<T>(tensor.AsSpan()))
+            writer.Write(v);
     }
 
     private void ReadTensorInto(BinaryReader reader, Tensor<T> tensor)
@@ -170,11 +170,14 @@ internal partial class DeepARLstmCellTape<T> : NeuralNetworks.Layers.LayerBase<T
         for (int d = 0; d < rank; d++)
             shape[d] = reader.ReadInt32();
         int total = shape.Aggregate(1, (a, bb) => a * bb);
+        int copyLen = Math.Min(total, tensor.Length);
+        var raw = new double[copyLen];
         for (int i = 0; i < total; i++)
         {
             double v = reader.ReadDouble();
-            if (i < tensor.Length)
-                tensor[i] = NumOps.FromDouble(v);
+            if (i < copyLen)
+                raw[i] = v;
         }
+        ConversionsHelper.FromDoubles<T>(raw).AsSpan().CopyTo(tensor.AsWritableSpan());
     }
 }

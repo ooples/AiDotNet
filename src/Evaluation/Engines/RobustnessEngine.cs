@@ -139,32 +139,45 @@ public class RobustnessEngine<T>
         int rows = features.GetLength(0);
         int cols = features.GetLength(1);
         var result = new T[rows, cols];
+        if (rows == 0 || cols == 0) return result;
 
-        // Compute feature standard deviations
-        var stds = new double[cols];
-        for (int j = 0; j < cols; j++)
+        int total = rows * cols;
+        var flat = new T[total];
+        for (int i = 0; i < rows; i++)
         {
-            double sum = 0, sumSq = 0;
-            for (int i = 0; i < rows; i++)
+            int rowOffset = i * cols;
+            for (int j = 0; j < cols; j++)
             {
-                double val = NumOps.ToDouble(features[i, j]);
-                sum += val;
-                sumSq += val * val;
+                flat[rowOffset + j] = features[i, j];
             }
-            double mean = sum / rows;
-            double variance = (sumSq / rows) - (mean * mean);
-            stds[j] = Math.Sqrt(Math.Max(0, variance));
         }
+
+        var engine = AiDotNetEngine.Current;
+        var orig = new Tensor<T>(flat, new[] { rows, cols }).Cast<double>();
+        var mean = engine.ReduceMean(orig, new[] { 0 }, keepDims: true);
+        var centered = engine.TensorSubtract(orig, engine.TensorBroadcastTo(mean, new[] { rows, cols }));
+        var variance = engine.TensorMax(engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: true), 0.0);
+        var scaledStds = engine.TensorMultiplyScalar(engine.TensorSqrt(variance), noiseLevel);
+
+        var noiseDraws = new double[total];
+        for (int k = 0; k < total; k++)
+        {
+            noiseDraws[k] = SeededNoiseTensors.NextStandardNormal(random);
+        }
+
+        var noiseTensor = new Tensor<double>(noiseDraws, new[] { rows, cols });
+        var noisy = engine.TensorAdd(
+            orig,
+            engine.TensorMultiply(noiseTensor, engine.TensorBroadcastTo(scaledStds, new[] { rows, cols })))
+            .Cast<T>()
+            .AsSpan();
 
         for (int i = 0; i < rows; i++)
         {
+            int rowOffset = i * cols;
             for (int j = 0; j < cols; j++)
             {
-                double originalValue = NumOps.ToDouble(features[i, j]);
-                // Box-Muller transform for Gaussian noise
-                double noise = SeededNoiseTensors.NextStandardNormal(random);
-                double noisyValue = originalValue + noise * noiseLevel * stds[j];
-                result[i, j] = NumOps.FromDouble(noisyValue);
+                result[i, j] = noisy[rowOffset + j];
             }
         }
 

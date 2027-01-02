@@ -208,15 +208,15 @@ internal sealed class InformerNetwork<T>
     private Tensor<T> Positions(int length)
     {
         int d = Configuration.ModelDim;
-        var table = new Tensor<T>(new[] { 1, length, d });
+        var raw = new double[length * d];
         for (int p = 0; p < length; p++)
             for (int i = 0; i < d; i += 2)
             {
                 double angle = p * Math.Exp(i * -(Math.Log(10000.0) / d));
-                table[0, p, i] = NumOps.FromDouble(Math.Sin(angle));
-                table[0, p, i + 1] = NumOps.FromDouble(Math.Cos(angle));
+                raw[p * d + i] = Math.Sin(angle);
+                raw[p * d + i + 1] = Math.Cos(angle);
             }
-        return table;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { 1, length, d });
     }
 
     // Each embedding retains its most recent immutable table. A forward or traced plan may still
@@ -316,11 +316,10 @@ internal sealed class InformerNetwork<T>
 
     private static Tensor<T> CausalMask(int rows, int columns, Func<int, int> position)
     {
-        var mask = new Tensor<T>(new[] { 1, rows, columns });
-        var blocked = NumOps.FromDouble(double.NegativeInfinity);
+        var raw = new double[rows * columns];
         for (int i = 0; i < rows; i++)
-            for (int j = position(i) + 1; j < columns; j++) mask[0, i, j] = blocked;
-        return mask;
+            for (int j = position(i) + 1; j < columns; j++) raw[i * columns + j] = double.NegativeInfinity;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { 1, rows, columns });
     }
 
     // FullAttention: softmax(scale · Q Kᵀ), causal when masked, with attention dropout.
@@ -626,9 +625,10 @@ internal sealed class InformerNetwork<T>
             Conv(Distilling[i].Conv, $"{p}.downConv", d, d);
             // The layer's vector is gamma, beta, then the running mean and variance buffers.
             var parts = new[] { "weight", "bias", "running_mean", "running_var" }.Select(n => source.Read($"{p}.norm.{n}", new[] { d })).ToArray();
-            var parameters = new Vector<T>(4 * d);
+            var rawParams = new double[4 * d];
             for (int part = 0; part < 4; part++)
-                for (int j = 0; j < d; j++) parameters[part * d + j] = NumOps.FromDouble(parts[part][j]);
+                Array.Copy(parts[part], 0, rawParams, part * d, d);
+            var parameters = new Vector<T>(ConversionsHelper.FromDoubles<T>(rawParams));
             Distilling[i].Norm.SetParameters(parameters);
         }
         Norm(EncoderNorm, "encoder.norm");

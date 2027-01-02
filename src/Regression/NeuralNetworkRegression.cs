@@ -209,23 +209,26 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             // Glorot and Bengio (2010) uniform: U(-a, a) with a = sqrt(6 / (fan_in + fan_out)), variance 2 / (fan_in + fan_out).
             double scaleValue = Math.Sqrt(6.0 / (inputSize + outputSize));
 
-            var weight = new Matrix<T>(outputSize, inputSize);
+            var weightDoubles = new double[outputSize * inputSize];
             for (int row = 0; row < outputSize; row++)
             {
+                int rowOffset = row * inputSize;
                 for (int col = 0; col < inputSize; col++)
                 {
                     // Centre the uniform draw on zero before scaling, as Glorot prescribes.
-                    weight[row, col] = NumOps.FromDouble(
-                        (_initializationRandom.NextDouble() - 0.5) * 2.0 * scaleValue);
+                    weightDoubles[rowOffset + col] = (_initializationRandom.NextDouble() - 0.5) * 2.0 * scaleValue;
                 }
             }
+            var weight = RegressionEngineOps2.FromRowMajor(
+                Vector<T>.Wrap(Array.ConvertAll(weightDoubles, NumOps.FromDouble)),
+                outputSize, inputSize);
 
-            var bias = new Vector<T>(outputSize);
+            var biasDoubles = new double[outputSize];
             for (int row = 0; row < outputSize; row++)
             {
-                bias[row] = NumOps.FromDouble(
-                    (_initializationRandom.NextDouble() - 0.5) * 2.0 * scaleValue);
+                biasDoubles[row] = (_initializationRandom.NextDouble() - 0.5) * 2.0 * scaleValue;
             }
+            var bias = Vector<T>.Wrap(Array.ConvertAll(biasDoubles, NumOps.FromDouble));
 
             _weights.Add(weight);
             _biases.Add(bias);
@@ -855,6 +858,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             return;
         }
 
+        T learningRate = NumOps.FromDouble(_options.LearningRate);
         for (int i = 0; i < _weights.Count; i++)
         {
             var weights = RegressionEngineOps.FlattenRowMajor(_weights[i]);
@@ -863,9 +867,9 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
 
             // For non-gradient-based optimizers, we'll use a simple update rule
             _weights[i] = RegressionEngineOps2.FromRowMajor(
-                Engine.Subtract(weights, Engine.Multiply(weightGradient, NumOps.FromDouble(_options.LearningRate))),
+                Engine.Subtract(weights, Engine.Multiply(weightGradient, learningRate)),
                 _weights[i].Rows, _weights[i].Columns);
-            _biases[i] = _biases[i].Subtract(avgBiasGradient.Multiply(NumOps.FromDouble(_options.LearningRate)));
+            _biases[i] = Engine.Subtract(_biases[i], Engine.Multiply(avgBiasGradient, learningRate));
         }
     }
 
@@ -1165,8 +1169,9 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         if (_useOLS && _olsCoefficients is not null)
         {
             writer.Write(_olsCoefficients.Length);
-            for (int j = 0; j < _olsCoefficients.Length; j++)
-                writer.Write(NumOps.ToDouble(_olsCoefficients[j]));
+            double[] olsDoubles = Array.ConvertAll(_olsCoefficients.ToArray(), NumOps.ToDouble);
+            for (int j = 0; j < olsDoubles.Length; j++)
+                writer.Write(olsDoubles[j]);
             writer.Write(NumOps.ToDouble(_olsIntercept));
         }
         else { writer.Write(0); }
@@ -1224,15 +1229,14 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         {
             int rows = reader.ReadInt32();
             int cols = reader.ReadInt32();
-            var weightData = new T[rows, cols];
-            for (int r = 0; r < rows; r++)
+            var weightDoubles = new double[rows * cols];
+            for (int k = 0; k < weightDoubles.Length; k++)
             {
-                for (int c = 0; c < cols; c++)
-                {
-                    weightData[r, c] = NumOps.FromDouble(reader.ReadDouble());
-                }
+                weightDoubles[k] = reader.ReadDouble();
             }
-            _weights.Add(new Matrix<T>(weightData));
+            _weights.Add(RegressionEngineOps2.FromRowMajor(
+                Vector<T>.Wrap(Array.ConvertAll(weightDoubles, NumOps.FromDouble)),
+                rows, cols));
         }
 
         int biasCount = reader.ReadInt32();
@@ -1240,12 +1244,12 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         for (int i = 0; i < biasCount; i++)
         {
             int length = reader.ReadInt32();
-            var biasData = new T[length];
+            var biasDoubles = new double[length];
             for (int j = 0; j < length; j++)
             {
-                biasData[j] = NumOps.FromDouble(reader.ReadDouble());
+                biasDoubles[j] = reader.ReadDouble();
             }
-            _biases.Add(new Vector<T>(biasData));
+            _biases.Add(Vector<T>.Wrap(Array.ConvertAll(biasDoubles, NumOps.FromDouble)));
         }
 
         // OLS state
@@ -1253,9 +1257,10 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         int olsCount = reader.ReadInt32();
         if (olsCount > 0)
         {
-            _olsCoefficients = new Vector<T>(olsCount);
+            var olsDoubles = new double[olsCount];
             for (int j = 0; j < olsCount; j++)
-                _olsCoefficients[j] = NumOps.FromDouble(reader.ReadDouble());
+                olsDoubles[j] = reader.ReadDouble();
+            _olsCoefficients = Vector<T>.Wrap(Array.ConvertAll(olsDoubles, NumOps.FromDouble));
             _olsIntercept = NumOps.FromDouble(reader.ReadDouble());
         }
 

@@ -186,12 +186,15 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         _ageStd = Math.Max(Math.Sqrt((n * (double)n - 1) / 12.0), 1e-10);
         _covariateMean = new double[cov];
         _covariateStd = new double[cov];
+        double[][]? covCols = cov > 0 ? new double[cov][] : null;
         for (int c = 0; c < cov; c++)
         {
+            var col = ConversionsHelper.ToDoubles<T>(covariateSource.GetColumn(c).AsSpan());
+            if (covCols is not null) covCols[c] = col;
             double mean = 0, variance = 0;
-            for (int i = 0; i < n; i++) mean += NumOps.ToDouble(x![i, c]);
+            for (int i = 0; i < n; i++) mean += col[i];
             mean /= n;
-            for (int i = 0; i < n; i++) variance += Math.Pow(NumOps.ToDouble(x![i, c]) - mean, 2);
+            for (int i = 0; i < n; i++) variance += Math.Pow(col[i] - mean, 2);
             _covariateMean[c] = mean;
             _covariateStd[c] = Math.Max(Math.Sqrt(variance / n), 1e-10);
         }
@@ -212,8 +215,8 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
             if (timeBounded && TrainingCancellationToken.IsCancellationRequested) break;
             TrainingCancellationToken.ThrowIfCancellationRequested();
             var order = Enumerable.Range(0, windows).OrderBy(_ => _random.Next()).ToArray();
-            double lossSum = 0;
-            int batches = 0;
+            var batchLosses = new List<T>();
+            double logScaleSum = 0;
             for (int start = 0; start < windows; start += _options.BatchSize)
             {
                 if (timeBounded && TrainingCancellationToken.IsCancellationRequested) break;
@@ -226,32 +229,37 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
                 if (Covariates > 0)
                 {
                     var covariates = new double[1, steps, Covariates];
-                    var features = new Tensor<T>(new[] { batch, steps + 1, Covariates });
+                    var featuresRaw = new double[batch * (steps + 1) * Covariates];
                     for (int b = 0; b < batch; b++)
                     {
                         int s = order[start + b];
                         for (int t = 0; t < steps; t++)
                         {
                             int index = s + t;
-                            FillCovariates(covariates, 0, t, index, c => NumOps.ToDouble(covariateSource[index, c]));
-                            for (int k = 0; k < Covariates; k++) features[b, t + 1, k] = NumOps.FromDouble(covariates[0, t, k]);
+                            FillCovariates(covariates, 0, t, index, covCols is not null ? c => covCols[c][index] : null);
+                            int baseIdx = (b * (steps + 1) + (t + 1)) * Covariates;
+                            for (int k = 0; k < Covariates; k++) featuresRaw[baseIdx + k] = covariates[0, t, k];
                         }
                     }
+                    var features = new Tensor<T>(ConversionsHelper.FromDoubles<T>(featuresRaw), new[] { batch, steps + 1, Covariates });
                     data = Engine.TensorConcatenate(new[] { data, features }, 2);
                 }
                 // The window's likelihood, the backward and the Adam update: one fused compiled plan when it applies
                 // (CPU or GPU), the eager tape otherwise.
                 T loss = TrainTapeBatch(Array.Empty<ITrainableLayer<T>>(), data, data,
                     step => WindowLoss(step, conditioning, scaled), static (value, _) => value, optimizer, extraParameters: parameters);
-                lossSum += NumOps.ToDouble(loss) + new ArraySegment<int>(order, start, batch).Average(s => logScales[s]);
-                batches++;
+                batchLosses.Add(loss);
+                logScaleSum += new ArraySegment<int>(order, start, batch).Average(s => logScales[s]);
             }
-            if (batches == 0) continue;
-            double epochLoss = lossSum / batches;
+            if (batchLosses.Count == 0) continue;
+            double epochLoss = (ConversionsHelper.ToDoubles<T>(batchLosses.ToArray()).Sum() + logScaleSum) / batchLosses.Count;
             _epochLosses.Add(epochLoss);
-            if (!ReportEpoch(epoch, timeBounded ? 0 : _options.Epochs, NumOps.FromDouble(epochLoss))) break;
+            if (!ReportEpochDouble(epoch, timeBounded ? 0 : _options.Epochs, epochLoss)) break;
         }
     }
+
+    private bool ReportEpochDouble(int epoch, int totalEpochs, double loss)
+        => ReportEpoch(epoch, totalEpochs, NumOps.FromDouble(loss));
 
     // The mean negative log-likelihood of packed windows [B, T + 1, 1 + C] (see TrainCore).
     private Tensor<T> WindowLoss(Tensor<T> data, int conditioning, bool scaled)
@@ -327,13 +335,13 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         var result = new Dictionary<double, Vector<T>>();
         foreach (var q in quantiles)
         {
-            var forecast = new Vector<T>(horizon);
+            var raw = new double[horizon];
             for (int h = 0; h < horizon; h++)
             {
                 var step = paths.Select(p => p[h]).OrderBy(v => v).ToArray();
-                forecast[h] = NumOps.FromDouble(Quantile(step, q));
+                raw[h] = Quantile(step, q);
             }
-            result[q] = forecast;
+            result[q] = new Vector<T>(ConversionsHelper.FromDoubles<T>(raw));
         }
         return result;
     }
@@ -451,19 +459,21 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         var randoms = new Random[count];
         for (int r = 0; r < count; r++)
         {
-            history[r, 0] = first > 0 ? NumOps.ToDouble(rows[r, first - 1]) - TrendOffsetAt(end - width + first - 1) : 0.0;
+            var rowDoubles = ConversionsHelper.ToDoubles<T>(rows.GetRowSpan(r));
+            history[r, 0] = first > 0 ? rowDoubles[first - 1] - TrendOffsetAt(end - width + first - 1) : 0.0;
             for (int t = 0; t < length; t++)
             {
-                history[r, t + 1] = NumOps.ToDouble(rows[r, first + t]) - TrendOffsetAt(end - width + first + t);
+                history[r, t + 1] = rowDoubles[first + t] - TrendOffsetAt(end - width + first + t);
                 if (covariates is not null) FillCovariates(covariates, r, t, end - width + first + t, null);
             }
             if (future is not null) FillCovariates(future, r, 0, end, null);
             randoms[r] = InferenceRandom();
         }
         var paths = _network.Sample(history, covariates, future, 1, _options.NumSamples, InferenceRandom(), rowRandoms: randoms);
+        var rawMedians = new double[count];
         for (int r = 0; r < count; r++)
-            predictions[r] = GuardPrediction(NumOps.FromDouble(Quantile(paths[r].Select(p => p[0]).OrderBy(v => v).ToArray(), 0.5) + TrendOffsetAt(end)));
-        return predictions;
+            rawMedians[r] = Quantile(paths[r].Select(p => p[0]).OrderBy(v => v).ToArray(), 0.5) + TrendOffsetAt(end);
+        return GuardPredictions(Tensor<T>.FromVector(new Vector<T>(ConversionsHelper.FromDoubles<T>(rawMedians))));
     }
 
     private T FirstStepMedian()
@@ -483,7 +493,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     {
         if (_options.CovariateSize > 0)
             throw new InvalidOperationException("This DeepAR model has covariates; use PredictNextWithCovariates(...).");
-        var series = input.Select(v => NumOps.ToDouble(v)).ToArray();
+        var series = ConversionsHelper.ToDoubles<T>(input.AsSpan());
         return NextMedian(series, Math.Max(_trainingSeries.Length, series.Length), null, null);
     }
 
@@ -496,7 +506,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         Guard.NotNull(history);
         if (_options.CovariateSize > 0)
             throw new InvalidOperationException("This DeepAR model has covariates; use ForecastWithCovariates(...).");
-        var series = history.Select(v => NumOps.ToDouble(v)).ToArray();
+        var series = ConversionsHelper.ToDoubles<T>(history.AsSpan());
         int end = Math.Max(_trainingSeries.Length, series.Length);
         return Quantiles(Paths(series, end, null, null, _options.ForecastHorizon), quantiles);
     }
@@ -519,7 +529,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException($"historyCovariates must be [{length}, >={cov}]; got [{historyCovariates.Rows}, {historyCovariates.Columns}].");
         if (futureCovariates.Rows < horizon || futureCovariates.Columns < cov)
             throw new ArgumentException($"futureCovariates must be [>={horizon}, >={cov}]; got [{futureCovariates.Rows}, {futureCovariates.Columns}].");
-        var series = history.Select(v => NumOps.ToDouble(v)).ToArray();
+        var series = ConversionsHelper.ToDoubles<T>(history.AsSpan());
         int end = Math.Max(_trainingSeries.Length, series.Length);
         return Quantiles(Paths(series, end, (t, c) => NumOps.ToDouble(historyCovariates[t, c]),
             (h, c) => NumOps.ToDouble(futureCovariates[h, c]), horizon), quantiles);
@@ -539,7 +549,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         int length = historyWindow.Length;
         if (historyCovariates.Rows != length || historyCovariates.Columns < cov)
             throw new ArgumentException($"historyCovariates must be [{length}, >={cov}]; got [{historyCovariates.Rows}, {historyCovariates.Columns}].");
-        var series = historyWindow.Select(v => NumOps.ToDouble(v)).ToArray();
+        var series = ConversionsHelper.ToDoubles<T>(historyWindow.AsSpan());
         int end = Math.Max(_trainingSeries.Length, series.Length);
         return NextMedian(series, end, (t, c) => NumOps.ToDouble(historyCovariates[t, c]),
             (_, c) => NumOps.ToDouble(historyCovariates[length - 1, c]));
@@ -576,7 +586,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     protected override void SerializeCore(BinaryWriter writer)
     {
         writer.Write(_trainingSeries.Length);
-        for (int i = 0; i < _trainingSeries.Length; i++) writer.Write(NumOps.ToDouble(_trainingSeries[i]));
+        foreach (double v in ConversionsHelper.ToDoubles<T>(_trainingSeries.AsSpan())) writer.Write(v);
         writer.Write(_covariateMean.Length);
         for (int c = 0; c < _covariateMean.Length; c++)
         {
@@ -598,8 +608,9 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     protected override void DeserializeCore(BinaryReader reader)
     {
         int length = reader.ReadInt32();
-        _trainingSeries = new Vector<T>(length);
-        for (int i = 0; i < length; i++) _trainingSeries[i] = NumOps.FromDouble(reader.ReadDouble());
+        var raw = new double[length];
+        for (int i = 0; i < length; i++) raw[i] = reader.ReadDouble();
+        _trainingSeries = new Vector<T>(ConversionsHelper.FromDoubles<T>(raw));
         int cov = reader.ReadInt32();
         _covariateMean = new double[cov];
         _covariateStd = new double[cov];

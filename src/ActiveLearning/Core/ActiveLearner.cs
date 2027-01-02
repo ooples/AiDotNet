@@ -623,17 +623,20 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
             return curve.Accuracies.FirstOrDefault() ?? NumOps.Zero;
         }
 
-        // Trapezoidal integration
-        double auc = 0.0;
-        for (int i = 1; i < curve.SampleCounts.Length; i++)
-        {
-            double x1 = (double)(curve.SampleCounts[i - 1] - minSamples) / range;
-            double x2 = (double)(curve.SampleCounts[i] - minSamples) / range;
-            double y1 = NumOps.ToDouble(curve.Accuracies[i - 1]);
-            double y2 = NumOps.ToDouble(curve.Accuracies[i]);
-
-            auc += (x2 - x1) * (y1 + y2) / 2.0;
-        }
+        // Vectorized trapezoidal integration over normalized [0, 1] sample-count intervals
+        int n = curve.SampleCounts.Length;
+        var engine = AiDotNetEngine.Current;
+        var x = new Tensor<int>(curve.SampleCounts, new[] { n }).Cast<double>();
+        var y = new Tensor<T>(curve.Accuracies, new[] { curve.Accuracies.Length }).Cast<double>();
+        var dx = engine.TensorDivideScalar(
+            engine.TensorSubtract(
+                engine.TensorSlice(x, new[] { 1 }, new[] { n - 1 }),
+                engine.TensorSlice(x, new[] { 0 }, new[] { n - 1 })),
+            (double)range);
+        var ySum = engine.TensorAdd(
+            engine.TensorSlice(y, new[] { 0 }, new[] { n - 1 }),
+            engine.TensorSlice(y, new[] { 1 }, new[] { n - 1 }));
+        double auc = engine.TensorSum(engine.TensorMultiplyScalar(engine.TensorMultiply(dx, ySum), 0.5));
 
         return NumOps.FromDouble(auc);
     }

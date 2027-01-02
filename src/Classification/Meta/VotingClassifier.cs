@@ -208,13 +208,15 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
         var samples = LeadingColumns(input, NumFeatures);
         var votes = new Tensor<T>(new[] { input.Rows, NumClasses });
 
+        var weightsT = Array.ConvertAll(_weights, NumOps.FromDouble);
+
         // Each classifier adds its weight to the class it predicts. Predict returns the original class labels
         // (issue #2886), so the predictions are matched against ClassLabels directly.
         for (int e = 0; e < _estimators.Count; e++)
         {
             var pred = _estimators[e].Predict(samples);
             votes = engine.TensorAdd(votes,
-                engine.TensorMultiplyScalar(ClassMembership(pred), NumOps.FromDouble(_weights[e])));
+                engine.TensorMultiplyScalar(ClassMembership(pred), weightsT[e]));
         }
 
         // Class with most weighted votes (first class wins ties)
@@ -231,6 +233,7 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
 
         var engine = Engine;
         var probs = new Tensor<T>(new[] { input.Rows, NumClasses });
+        var weightsT = Array.ConvertAll(_weights, NumOps.FromDouble);
 
         // Weighted average of probabilities from all classifiers
         for (int e = 0; e < _estimators.Count; e++)
@@ -257,7 +260,7 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
             }
 
             // Weighted accumulation
-            probs = engine.TensorAdd(probs, engine.TensorMultiplyScalar(estProbs, NumOps.FromDouble(_weights[e])));
+            probs = engine.TensorAdd(probs, engine.TensorMultiplyScalar(estProbs, weightsT[e]));
         }
 
         return probs.ToMatrix();

@@ -1434,12 +1434,13 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
 
         // Per sample, one uniform draw (component choice) followed by d standard normal draws, consumed
         // from the caller's Random in that order so seeded sampling stays reproducible.
-        var noise = new Matrix<T>(numSamples, d + 1);
+        var rawNoise = new double[numSamples * (d + 1)];
+        int idx = 0;
         for (int i = 0; i < numSamples; i++)
         {
             for (int j = 0; j <= d; j++)
             {
-                noise[i, j] = NumOps.FromDouble(j == 0 ? rand.NextDouble() : rand.NextGaussian());
+                rawNoise[idx++] = j == 0 ? rand.NextDouble() : rand.NextGaussian();
             }
         }
 
@@ -1449,7 +1450,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         }
 
         // Component: first c with u < cumulative weight c (k - 1 when none), i.e. k - #{c : u < cumulative_c}
-        var noiseDraws = Tensor<T>.FromMatrix(noise);
+        var noiseDraws = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rawNoise), new[] { numSamples, d + 1 });
         var cumulative = Engine.TensorCumSum(Engine.TensorSlice(FittedWeights.AsTensor(), new[] { 0 }, new[] { k }), 0);
         var shape = new[] { numSamples, k };
         var above = Engine.TensorGreaterThan(

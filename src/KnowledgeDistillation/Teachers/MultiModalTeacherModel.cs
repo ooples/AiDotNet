@@ -26,6 +26,9 @@ public class MultiModalTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, 
 {
     private readonly ITeacherModel<Vector<T>, Vector<T>>[] _modalityTeachers;
     private readonly double[] _modalityWeights;
+    private readonly Vector<T> _modalityWeightVector;
+
+    private static IEngine Engine => AiDotNetEngine.Current;
 
     /// <inheritdoc />
     public override int OutputDimension => _modalityTeachers[0].OutputDimension;
@@ -73,6 +76,8 @@ public class MultiModalTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, 
                     nameof(modalityWeights));
             _modalityWeights = modalityWeights;
         }
+
+        _modalityWeightVector = Tensor<double>.FromVector(new Vector<double>(_modalityWeights)).Cast<T>().ToVector();
     }
 
     /// <summary>
@@ -86,28 +91,16 @@ public class MultiModalTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, 
     /// </remarks>
     public override Vector<T> GetLogits(Vector<T> input)
     {
-        int n = _modalityTeachers[0].OutputDimension;
-        var combined = new Vector<T>(n);
+        var weightSpan = _modalityWeightVector.AsSpan();
+        Vector<T>? combined = null;
 
-        // Cache logits from each teacher to avoid repeated calls
-        var teacherLogits = new Vector<T>[_modalityTeachers.Length];
         for (int i = 0; i < _modalityTeachers.Length; i++)
         {
-            teacherLogits[i] = _modalityTeachers[i].GetLogits(input);
+            var logits = _modalityTeachers[i].GetLogits(input);
+            var weighted = Engine.Multiply(logits, weightSpan[i]);
+            combined = combined is null ? weighted : Engine.Add(combined, weighted);
         }
 
-        // Combine weighted logits
-        for (int j = 0; j < n; j++)
-        {
-            T sum = NumOps.Zero;
-            for (int i = 0; i < _modalityTeachers.Length; i++)
-            {
-                var weighted = NumOps.Multiply(teacherLogits[i][j], NumOps.FromDouble(_modalityWeights[i]));
-                sum = NumOps.Add(sum, weighted);
-            }
-            combined[j] = sum;
-        }
-
-        return combined;
+        return combined ?? new Vector<T>(_modalityTeachers[0].OutputDimension);
     }
 }

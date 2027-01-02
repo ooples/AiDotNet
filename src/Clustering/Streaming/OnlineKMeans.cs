@@ -266,15 +266,25 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        for (int c = 0; c < k; c++)
+        var raw = new double[k * d];
+        for (int idx = 0; idx < raw.Length; idx++)
         {
-            for (int j = 0; j < d; j++)
-            {
-                T min = minValues is not null ? minValues[j] : NumOps.Zero;
-                T max = maxValues is not null ? maxValues[j] : NumOps.One;
-                T range = NumOps.Subtract(max, min);
-                _centers[c, j] = NumOps.Add(min, NumOps.Multiply(NumOps.FromDouble(rand.NextDouble()), range));
-            }
+            raw[idx] = rand.NextDouble();
+        }
+
+        if (k > 0 && d > 0)
+        {
+            var uniform = new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { k, d });
+            var minRow = minValues is not null
+                ? new Tensor<T>(minValues.AsSpan(0, d).ToArray(), new[] { 1, d })
+                : Tensor<T>.CreateZeros(new[] { 1, d });
+            var maxRow = maxValues is not null
+                ? new Tensor<T>(maxValues.AsSpan(0, d).ToArray(), new[] { 1, d })
+                : Engine.TensorOnesLike(minRow);
+            var range = Engine.TensorSubtract(maxRow, minRow);
+            _centers = Engine.TensorAdd(
+                Engine.TensorBroadcastTo(minRow, new[] { k, d }),
+                Engine.TensorMultiply(uniform, Engine.TensorBroadcastTo(range, new[] { k, d }))).ToMatrix();
         }
 
         IsTrained = true;

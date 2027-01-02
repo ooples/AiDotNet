@@ -358,9 +358,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
         // Store training series BEFORE training loop for cancellation safety
-        _trainingSeries = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            _trainingSeries[i] = y[i];
+        _trainingSeries = y.Clone();
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(y.Length);
 
@@ -471,8 +469,8 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
             // separate compiled plan.
             var order = validWindows.OrderBy(_ => random.Next()).ToList();
 
-            double epochLossSum = 0.0;
-            int epochStepCount = 0;
+            var batchLosses = new List<T>();
+            var yNormSpan = yNorm.AsSpan();
 
             for (int batchStart = 0; batchStart < order.Count; batchStart += _options.BatchSize)
             {
@@ -486,10 +484,8 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 for (int bi = 0; bi < effectiveBatch; bi++)
                 {
                     int idx = order[batchStart + bi];
-                    for (int j = 0; j < lookback; j++)
-                        inputData[bi * lookback + j] = yNorm[idx - lookback + j];
-                    for (int h = 0; h < horizon; h++)
-                        targetData[bi * horizon + h] = yNorm[idx + h];
+                    yNormSpan.Slice(idx - lookback, lookback).CopyTo(inputData.AsSpan(bi * lookback, lookback));
+                    yNormSpan.Slice(idx, horizon).CopyTo(targetData.AsSpan(bi * horizon, horizon));
                 }
 
                 var batchInput = new Tensor<T>(new[] { effectiveBatch, lookback }, new Vector<T>(inputData));
@@ -499,13 +495,12 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 // compiled plan when it applies (CPU or GPU), the eager tape otherwise (TrainTapeBatch).
                 T batchLoss = TrainTapeBatch(
                     trainableLayers, batchInput, batchTarget, RunForwardStack, trainingLoss.ComputeTapeLoss, optimizer);
-                epochLossSum += NumOps.ToDouble(batchLoss);
-                epochStepCount++;
+                batchLosses.Add(batchLoss);
             }
 
-            if (epochStepCount > 0)
+            if (batchLosses.Count > 0)
             {
-                double epochLoss = epochLossSum / epochStepCount;
+                double epochLoss = ConversionsHelper.ToDoubles<T>(batchLosses.ToArray()).Average();
                 _lastRunEpochLosses.Add(epochLoss);
 
                 // Snapshot the weights whenever this epoch improved on the best loss so far, on their own device.
@@ -517,7 +512,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
 
                 // Report after snapshotting so an early stop still leaves the best weights to
                 // restore below.
-                if (!ReportEpoch(epoch, timeBounded ? 0 : _options.Epochs, NumOps.FromDouble(epochLoss)))
+                if (!ReportEpochDouble(epoch, timeBounded ? 0 : _options.Epochs, epochLoss))
                 {
                     break;
                 }
@@ -573,10 +568,12 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     }
 
     /// <inheritdoc />
+    private bool ReportEpochDouble(int epoch, int totalEpochs, double loss)
+        => ReportEpoch(epoch, totalEpochs, NumOps.FromDouble(loss));
+
     public override Vector<T> Predict(Matrix<T> input)
     {
         int n = input.Rows;
-        int trainN = _trainingSeries.Length;
         var predictions = new Vector<T>(n);
 
         // If the input has enough columns to serve as a lookback window, use rows directly. A row of exactly
@@ -588,9 +585,10 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         {
             if (input.Columns != _options.LookbackWindow)
             {
+                var rowPreds = new T[n];
                 for (int i = 0; i < n; i++)
-                    predictions[i] = PredictSingle(input.GetRow(i));
-                return predictions;
+                    rowPreds[i] = PredictSingle(input.GetRow(i));
+                return new Vector<T>(rowPreds);
             }
 
             PredictWindows(input, _ => EndOf(_options.LookbackWindow), predictions);
@@ -618,11 +616,11 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         // for out-of-range indices (i ≥ trainN) we fall back to
         // autoregressive prediction with the model's own outputs, matching
         // the paper's recursive-forecast semantics.
-        var series = new List<T>(trainN);
-        for (int i = 0; i < trainN; i++)
-            series.Add(_trainingSeries[i]);
+        var series = new List<T>(_trainingSeries.AsSpan().ToArray());
 
         double[]? times = input.Columns > 0 ? ArimaEstimation.ToDoubles(input.GetColumn(0)) : null;
+        T zero = NumOps.Zero;
+        var predSpan = predictions.AsWritableSpan();
 
         for (int i = 0; i < n; i++)
         {
@@ -641,18 +639,15 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 targetIdx = i;
             }
 
-            var lookback = new Vector<T>(_options.LookbackWindow);
+            var lookbackData = new T[_options.LookbackWindow];
             for (int j = 0; j < _options.LookbackWindow; j++)
             {
                 int idx = targetIdx - _options.LookbackWindow + j;
-                if (idx >= 0 && idx < series.Count)
-                    lookback[j] = series[idx];
-                else
-                    lookback[j] = NumOps.Zero;
+                lookbackData[j] = idx >= 0 && idx < series.Count ? series[idx] : zero;
             }
 
-            T predicted = NextAfter(lookback, targetIdx);
-            predictions[i] = predicted;
+            T predicted = NextAfter(new Vector<T>(lookbackData), targetIdx);
+            predSpan[i] = predicted;
 
             // Only extend the series when predicting out-of-sample —
             // for in-sample positions we already have observed values, so

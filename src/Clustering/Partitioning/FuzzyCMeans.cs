@@ -197,21 +197,20 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
 
     private void InitializeMembership(int n, int k, Random rand)
     {
-        for (int i = 0; i < n; i++)
+        if (n == 0 || k == 0)
         {
-            T sum = NumOps.Zero;
-            for (int c = 0; c < k; c++)
-            {
-                _membershipMatrix[i, c] = NumOps.FromDouble(rand.NextDouble());
-                sum = NumOps.Add(sum, _membershipMatrix[i, c]);
-            }
-
-            // Normalize to sum to 1
-            for (int c = 0; c < k; c++)
-            {
-                _membershipMatrix[i, c] = NumOps.Divide(_membershipMatrix[i, c], sum);
-            }
+            return;
         }
+
+        var raw = new double[n * k];
+        for (int idx = 0; idx < raw.Length; idx++)
+        {
+            raw[idx] = rand.NextDouble();
+        }
+
+        var memberships = new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { n, k });
+        var rowSums = Engine.ReduceSum(memberships, new[] { 1 }, keepDims: true);
+        _membershipMatrix = Engine.TensorDivide(memberships, Engine.TensorBroadcastTo(rowSums, new[] { n, k })).ToMatrix();
     }
 
     private Matrix<T> UpdateCenters(Matrix<T> x, double m)

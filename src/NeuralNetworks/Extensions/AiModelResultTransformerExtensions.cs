@@ -137,7 +137,7 @@ public static class AiModelResultTransformerExtensions
                     if (argmax)
                     {
                         // The first strictly largest logit
-                        picked = AiDotNetEngine.Current.TensorArgMax(Tensor<T>.FromVector(stepLogits), 0)[0];
+                        picked = AiDotNetEngine.Current.TensorArgMax(Tensor<T>.FromVector(stepLogits), 0).AsSpan()[0];
                     }
                     else
                     {

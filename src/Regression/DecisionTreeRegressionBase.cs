@@ -516,12 +516,12 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         RestoreSoftSettings(SoftTreeSettings.Read(reader));
         // Deserialize feature importances
         int featureCount = reader.ReadInt32();
-        var importances = new T[featureCount];
+        var importanceDoubles = new double[featureCount];
         for (int i = 0; i < featureCount; i++)
         {
-            importances[i] = NumOps.FromDouble(reader.ReadDouble());
+            importanceDoubles[i] = reader.ReadDouble();
         }
-        FeatureImportances = new Vector<T>(importances);
+        FeatureImportances = Vector<T>.Wrap(Array.ConvertAll(importanceDoubles, NumOps.FromDouble));
     }
 
     private void RestoreSoftSettings(SoftTreeSettings soft)

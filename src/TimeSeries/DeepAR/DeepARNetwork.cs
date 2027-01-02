@@ -120,13 +120,14 @@ internal sealed class DeepARNetwork<T>
         if (ItemEmbedding is null) return null;
         if (items is null || items.Length != rows)
             throw new ArgumentException($"This network embeds an item per series: supply {rows} item ids.");
-        var oneHot = new Tensor<T>(new[] { rows, Configuration.Items });
+        var raw = new double[rows * Configuration.Items];
         for (int r = 0; r < rows; r++)
         {
             if (items[r] < 0 || items[r] >= Configuration.Items)
                 throw new ArgumentOutOfRangeException(nameof(items), $"Item id {items[r]} is outside 0..{Configuration.Items - 1}.");
-            oneHot[r, items[r]] = NumOps.One;
+            raw[r * Configuration.Items + items[r]] = 1.0;
         }
+        var oneHot = new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { rows, Configuration.Items });
         return ItemEmbedding.Forward(oneHot);
     }
 
@@ -207,10 +208,10 @@ internal sealed class DeepARNetwork<T>
         // only; a compiled plan replays windows its first (checked) step already validated in shape and kind.
         if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
         {
-            var values = scale.GetCpuData();
+            var values = ConversionsHelper.ToDoubles<T>(scale.GetCpuData().AsSpan());
             for (int b = 0; b < batch; b++)
             {
-                double s = NumOps.ToDouble(values[b]);
+                double s = values[b];
                 if (s <= 0)
                     throw new ArgumentException(
                         $"The paper's scale 1 + mean(z) is {s} for a series with mean {s - 1}: it assumes non-negative data. Use DeepARScaleHandling.MeanAbsolute for signed series.");
@@ -283,12 +284,17 @@ internal sealed class DeepARNetwork<T>
     private Tensor<T> Input(double[] previous, double[] scale, double[,,]? covariates, int t, Tensor<T>? embedding)
     {
         int batch = previous.Length, c = Configuration.Covariates;
-        var input = new Tensor<T>(new[] { batch, 1 + c });
+        int width = 1 + c;
+        var raw = new double[batch * width];
         for (int b = 0; b < batch; b++)
         {
-            input[b, 0] = NumOps.FromDouble(previous[b] / scale[b]);
-            for (int k = 0; k < c; k++) input[b, 1 + k] = NumOps.FromDouble(covariates![b, t, k]);
+            raw[b * width] = previous[b] / scale[b];
+            if (covariates is not null)
+            {
+                for (int k = 0; k < c; k++) raw[b * width + 1 + k] = covariates[b, t, k];
+            }
         }
+        var input = new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { batch, width });
         return embedding is null ? input : _engine.TensorConcatenate(new[] { input, embedding }, 1);
     }
 
@@ -298,9 +304,9 @@ internal sealed class DeepARNetwork<T>
 
     private Tensor<T> ScaleColumn(double[] scale, Func<double, double> map)
     {
-        var t = new Tensor<T>(new[] { scale.Length, 1 });
-        for (int b = 0; b < scale.Length; b++) t[b, 0] = NumOps.FromDouble(map(scale[b]));
-        return t;
+        var raw = new double[scale.Length];
+        for (int b = 0; b < scale.Length; b++) raw[b] = map(scale[b]);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { scale.Length, 1 });
     }
 
     /// <summary>The likelihood parameters of one step, scale-adjusted (each <c>[B, 1]</c>).</summary>
@@ -392,17 +398,16 @@ internal sealed class DeepARNetwork<T>
     public Tensor<T> Loss(double[,] window, double[,,]? covariates, int conditioning, bool training, Random random, int[]? items = null)
     {
         int batch = window.GetLength(0), steps = window.GetLength(1) - 1;
-        var tensor = new Tensor<T>(new[] { batch, steps + 1 });
-        for (int b = 0; b < batch; b++)
-            for (int t = 0; t <= steps; t++) tensor[b, t] = NumOps.FromDouble(window[b, t]);
+        var rawWindow = new double[batch * (steps + 1)];
+        Buffer.BlockCopy(window, 0, rawWindow, 0, rawWindow.Length * sizeof(double));
+        var tensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rawWindow), new[] { batch, steps + 1 });
         Tensor<T>? covariateTensor = null;
         if (covariates is not null)
         {
             int c = covariates.GetLength(2);
-            covariateTensor = new Tensor<T>(new[] { batch, steps, c });
-            for (int b = 0; b < batch; b++)
-                for (int t = 0; t < steps; t++)
-                    for (int k = 0; k < c; k++) covariateTensor[b, t, k] = NumOps.FromDouble(covariates[b, t, k]);
+            var rawCov = new double[batch * steps * c];
+            Buffer.BlockCopy(covariates, 0, rawCov, 0, rawCov.Length * sizeof(double));
+            covariateTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rawCov), new[] { batch, steps, c });
         }
         return Loss(tensor, covariateTensor, conditioning, training, random, items);
     }
@@ -476,7 +481,7 @@ internal sealed class DeepARNetwork<T>
         {
             var top = Step(Input(previous, scale, futureCovariates, h, embedding), state, training, random);
             steps[h] = Location(Parameters(top, scale));
-            for (int b = 0; b < batch; b++) previous[b] = NumOps.ToDouble(steps[h][b, 0]);
+            previous = ConversionsHelper.ToDoubles<T>(steps[h].AsSpan());
         }
         return horizon == 1 ? steps[0] : _engine.TensorConcatenate(steps, 1);
     }

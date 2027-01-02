@@ -890,24 +890,13 @@ public partial class ExperienceReplayBuffer<T, TInput, TOutput> : ModelBase<T, T
         // Handle Tensor<T>
         if (input is Tensor<T> tensor)
         {
-            var data = tensor.Data.Span;
-            var features = new double[data.Length];
-            for (int i = 0; i < data.Length; i++)
-            {
-                features[i] = Convert.ToDouble(data[i]);
-            }
-            return features;
+            return tensor.Cast<double>().ToArray();
         }
 
         // Handle Vector<T>
         if (input is Vector<T> vector)
         {
-            var features = new double[vector.Length];
-            for (int i = 0; i < vector.Length; i++)
-            {
-                features[i] = Convert.ToDouble(vector[i]);
-            }
-            return features;
+            return vector.AsTensor().Cast<double>().ToArray();
         }
 
         // Handle double[]

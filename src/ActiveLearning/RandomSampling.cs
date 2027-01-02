@@ -109,33 +109,43 @@ public class RandomSampling<T> : IActiveLearningStrategy<T>
         Guard.NotNull(unlabeledPool);
 
         var numSamples = unlabeledPool.Shape[0];
-        var scores = new Vector<T>(numSamples);
+        if (numSamples == 0)
+        {
+            var empty = new Vector<T>(0);
+            UpdateStatistics(empty);
+            return empty;
+        }
 
         // Random sampling assigns pseudo-random scores derived from the pool data itself.
         // This ensures consistency: the same pool always produces the same scores,
         // so SelectSamples(k=1) result appears in SelectSamples(k=5) result.
         // The randomness comes from hashing each sample's data values.
+        var poolDoubles = unlabeledPool.Cast<double>().AsSpan();
+        var rawScores = new double[numSamples];
+        int featureDim = unlabeledPool.Length / numSamples;
+        int featuresToHash = Math.Min(featureDim, 8);
         for (int i = 0; i < numSamples; i++)
         {
             // Hash the sample's features, salted by this instance's seed, to produce a deterministic
             // pseudo-random score. The salt is what makes two seeds rank the pool differently.
             uint hash = unchecked((uint)(i * 2654435761L) ^ _salt); // Knuth multiplicative hash seed
             hash = unchecked((uint)(hash * 2654435761L));
-            int featureDim = unlabeledPool.Length / numSamples;
-            for (int f = 0; f < Math.Min(featureDim, 8); f++)
+            int rowOffset = i * featureDim;
+            for (int f = 0; f < featuresToHash; f++)
             {
-                int flatIdx = i * featureDim + f;
-                if (flatIdx < unlabeledPool.Length)
+                int flatIdx = rowOffset + f;
+                if (flatIdx < poolDoubles.Length)
                 {
-                    long bits = BitConverter.DoubleToInt64Bits(_numOps.ToDouble(unlabeledPool[flatIdx]));
+                    long bits = BitConverter.DoubleToInt64Bits(poolDoubles[flatIdx]);
                     hash ^= (uint)(bits >> 32) ^ (uint)bits;
                     hash = (uint)(hash * 2654435761L);
                 }
             }
             // Map hash to [0, 1] range
-            scores[i] = _numOps.FromDouble((uint)hash / (double)uint.MaxValue);
+            rawScores[i] = (uint)hash / (double)uint.MaxValue;
         }
 
+        var scores = new Tensor<double>(rawScores, new[] { numSamples }).Cast<T>().ToVector();
         UpdateStatistics(scores);
         return scores;
     }

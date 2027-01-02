@@ -1455,8 +1455,9 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         predictions = new Vector<T>(0);
         if (input.Columns != 1 || window <= 1) return false;
         var series = input.GetColumn(0).ToArray();
-        predictions = new Vector<T>(input.Rows);
-        for (int i = 0; i < input.Rows; i++) predictions[i] = score(new Vector<T>(WindowBefore(series, i + 1, window)));
+        var scored = new T[input.Rows];
+        for (int i = 0; i < input.Rows; i++) scored[i] = score(new Vector<T>(WindowBefore(series, i + 1, window)));
+        predictions = new Vector<T>(scored);
         return true;
     }
 
@@ -2136,11 +2137,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                     throw new InvalidDataException(
                         $"Time-series checkpoint declares invalid parameter count {parameterCount}.");
                 }
-                parameterSnapshot = new Vector<T>(parameterCount);
+                var rawParams = new double[parameterCount];
                 for (int i = 0; i < parameterCount; i++)
                 {
-                    parameterSnapshot[i] = NumOps.FromDouble(reader.ReadDouble());
+                    rawParams[i] = reader.ReadDouble();
                 }
+                parameterSnapshot = new Vector<T>(ConversionsHelper.FromDoubles<T>(rawParams));
                 if (serializationVersion >= 1)
                     checkpointLayout = ReadParameterCheckpointLayout(reader, parameterCount);
             }
@@ -2150,11 +2152,17 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                 // Deserialize evaluation metrics
                 int metricsCount = reader.ReadInt32();
                 LastEvaluationMetrics.Clear();
+                var metricKeys = new string[metricsCount];
+                var metricRaw = new double[metricsCount];
                 for (int i = 0; i < metricsCount; i++)
                 {
-                    string key = reader.ReadString();
-                    T value = NumOps.FromDouble(reader.ReadDouble());
-                    LastEvaluationMetrics[key] = value;
+                    metricKeys[i] = reader.ReadString();
+                    metricRaw[i] = reader.ReadDouble();
+                }
+                var metricValues = ConversionsHelper.FromDoubles<T>(metricRaw);
+                for (int i = 0; i < metricsCount; i++)
+                {
+                    LastEvaluationMetrics[metricKeys[i]] = metricValues[i];
                 }
             }
 
@@ -3500,10 +3508,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
 
             var gradients = GetLayerParameterGradients();
 
+            int checkLen = Math.Min(gradients.Length, 100);
+            var gradSample = ConversionsHelper.ToDoubles<T>(gradients.AsSpan().Slice(0, checkLen));
             bool hasValidGradients = false;
-            for (int i = 0; i < Math.Min(gradients.Length, 100); i++)
+            for (int i = 0; i < gradSample.Length; i++)
             {
-                if (!NumOps.Equals(gradients[i], NumOps.Zero))
+                if (gradSample[i] != 0.0)
                 {
                     hasValidGradients = true;
                     break;
@@ -3533,12 +3543,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         var rng = Tensors.Helpers.RandomHelper.CreateSeededRandom(SeedOr(42));
         int numSamples = 3;
 
-        var delta = new Vector<T>(parameters.Length);
-
         for (int s = 0; s < numSamples; s++)
         {
+            var deltaRaw = new double[parameters.Length];
             for (int i = 0; i < parameters.Length; i++)
-                delta[i] = rng.NextDouble() < 0.5 ? NumOps.FromDouble(-1.0) : NumOps.FromDouble(1.0);
+                deltaRaw[i] = rng.NextDouble() < 0.5 ? -1.0 : 1.0;
+            var delta = new Vector<T>(ConversionsHelper.FromDoubles<T>(deltaRaw));
 
             var eDelta = Engine.Multiply(delta, epsilon);
 

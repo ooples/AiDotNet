@@ -213,6 +213,7 @@ public class MASTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
         var outputSensitivities = new List<T>();
         var regWeightT = NumOps.FromDouble(regWeight);
         var replayLr = NumOps.Multiply(learningRate, NumOps.FromDouble(replayLrFactor));
+        var lossComparer = Comparer<T>.Default;
 
         for (int epoch = 0; epoch < epochsPerTask; epoch++)
         {
@@ -320,7 +321,7 @@ public class MASTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 epochRegLoss = Engine.Mean(Engine.Multiply(new Vector<T>(batchRegLosses), regWeightT));
             }
 
-            var totalEpochLoss = NumOps.Add(epochTaskLoss, epochRegLoss);
+            var totalEpochLoss = Engine.Sum(new Vector<T>(new[] { epochTaskLoss, epochRegLoss }));
             lossHistory.Add(totalEpochLoss);
             regLossHistory.Add(epochRegLoss);
 
@@ -332,7 +333,7 @@ public class MASTrainer<T, TInput, TOutput> : ContinualLearnerBase<T, TInput, TO
                 validationLoss = valResult.Loss;
 
                 // Early stopping check
-                if (NumOps.Compare(valResult.Loss, bestValidationLoss) < 0)
+                if (lossComparer.Compare(valResult.Loss, bestValidationLoss) < 0)
                 {
                     bestValidationLoss = valResult.Loss;
                     epochsWithoutImprovement = 0;

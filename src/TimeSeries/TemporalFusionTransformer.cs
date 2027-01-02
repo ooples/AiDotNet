@@ -209,8 +209,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        _trainingSeries = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++) _trainingSeries[i] = y[i];
+        _trainingSeries = y.Clone();
 
         // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
         // None leaves the series as it is): a window shows it a level and a short stretch of movement, and it
@@ -281,13 +280,12 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
                 var inputData = new T[b * lookback];
                 var targetData = new T[b * horizon];
+                var yNormSpan = yNorm.AsSpan();
                 for (int bi = 0; bi < b; bi++)
                 {
                     int idx = shuffled[start + bi];
-                    for (int j = 0; j < lookback; j++)
-                        inputData[bi * lookback + j] = yNorm[idx - lookback + j];
-                    for (int h = 0; h < horizon; h++)
-                        targetData[bi * horizon + h] = yNorm[idx + h];
+                    yNormSpan.Slice(idx - lookback, lookback).CopyTo(inputData.AsSpan(bi * lookback, lookback));
+                    yNormSpan.Slice(idx, horizon).CopyTo(targetData.AsSpan(bi * horizon, horizon));
                 }
                 var batchInput = new Tensor<T>([b, lookback], new Vector<T>(inputData));
                 var batchTarget = new Tensor<T>([b, horizon], new Vector<T>(targetData));
@@ -634,15 +632,14 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
     private Tensor<T> CreateSinusoidalPositionalEncoding(int maxLen, int embeddingDim)
     {
-        var encoding = new Tensor<T>([maxLen, embeddingDim]);
+        var raw = new double[maxLen * embeddingDim];
         for (int pos = 0; pos < maxLen; pos++)
             for (int i = 0; i < embeddingDim; i++)
             {
                 double angle = pos / Math.Pow(10000, (2.0 * (i / 2.0)) / embeddingDim);
-                double value = (i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle);
-                encoding[pos * embeddingDim + i] = NumOps.FromDouble(value);
+                raw[pos * embeddingDim + i] = (i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle);
             }
-        return encoding;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), [maxLen, embeddingDim]);
     }
 
     // ── Serialization ───────────────────────────────────────────────────────────────
@@ -663,8 +660,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         writer.Write(_options.NumLayers);
 
         writer.Write(_trainingSeries.Length);
-        for (int i = 0; i < _trainingSeries.Length; i++)
-            writer.Write(NumOps.ToDouble(_trainingSeries[i]));
+        foreach (double v in ConversionsHelper.ToDoubles<T>(_trainingSeries.AsSpan()))
+            writer.Write(v);
 
         writer.Write(_normMean);
         writer.Write(_normStd);
@@ -682,9 +679,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         _options.NumLayers = reader.ReadInt32();
 
         int seriesLen = reader.ReadInt32();
-        _trainingSeries = new Vector<T>(seriesLen);
+        var seriesRaw = new double[seriesLen];
         for (int i = 0; i < seriesLen; i++)
-            _trainingSeries[i] = NumOps.FromDouble(reader.ReadDouble());
+            seriesRaw[i] = reader.ReadDouble();
+        _trainingSeries = new Vector<T>(ConversionsHelper.FromDoubles<T>(seriesRaw));
 
         _normMean = reader.ReadDouble();
         _normStd = reader.ReadDouble();
@@ -695,7 +693,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         foreach (var p in CollectAllTrainableParameters())
         {
             var loaded = DeserializeTensor(reader);
-            for (int k = 0; k < Math.Min(loaded.Length, p.Length); k++) p[k] = loaded[k];
+            int copyLen = Math.Min(loaded.Length, p.Length);
+            loaded.AsSpan().Slice(0, copyLen).CopyTo(p.AsWritableSpan());
         }
     }
 
@@ -706,9 +705,9 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         for (int i = 0; i < rank; i++) shape[i] = reader.ReadInt32();
         int size = 1;
         foreach (var s in shape) size *= s;
-        var data = new T[size];
-        for (int i = 0; i < size; i++) data[i] = NumOps.FromDouble(reader.ReadDouble());
-        return new Tensor<T>(shape, new Vector<T>(data));
+        var raw = new double[size];
+        for (int i = 0; i < size; i++) raw[i] = reader.ReadDouble();
+        return new Tensor<T>(shape, new Vector<T>(ConversionsHelper.FromDoubles<T>(raw)));
     }
 
     // ── Metadata ──────────────────────────────────────────────────────────────────

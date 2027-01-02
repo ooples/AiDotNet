@@ -213,6 +213,8 @@ public class SubmodularBatchStrategy<T, TInput, TOutput> : ISubmodularBatchStrat
         // Lazy greedy (kept as-is for objectives/weights where cached gains are not upper bounds)
         var selected = new List<int>();
         var remaining = new HashSet<int>(Enumerable.Range(0, candidateIndices.Length));
+        var scoreValues = scores.AsSpan();
+        var comparer = Comparer<T>.Default;
 
         // Lazy evaluation: cache upper bounds for efficiency
         var upperBounds = Enumerable.Repeat(NumOps.MaxValue, candidateIndices.Length).ToArray();
@@ -226,7 +228,7 @@ public class SubmodularBatchStrategy<T, TInput, TOutput> : ISubmodularBatchStrat
             foreach (var idx in remaining)
             {
                 // Lazy evaluation: skip if upper bound is worse than current best
-                if (bestIdx >= 0 && NumOps.Compare(upperBounds[idx], maxGain) < 0)
+                if (bestIdx >= 0 && comparer.Compare(upperBounds[idx], maxGain) < 0)
                 {
                     continue;
                 }
@@ -235,12 +237,12 @@ public class SubmodularBatchStrategy<T, TInput, TOutput> : ISubmodularBatchStrat
                 var diversityGain = ComputeMarginalGainInternal(selected, idx);
 
                 // Combine with informativeness score
-                var informativenessGain = scores[idx];
+                var informativenessGain = scoreValues[idx];
                 var totalGain = ComputeCombinedGain(diversityGain, informativenessGain);
 
                 upperBounds[idx] = totalGain;
 
-                if (NumOps.Compare(totalGain, maxGain) > 0)
+                if (comparer.Compare(totalGain, maxGain) > 0)
                 {
                     maxGain = totalGain;
                     bestIdx = idx;

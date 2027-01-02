@@ -302,25 +302,30 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     /// </remarks>
     private void InitializeSquaredCosineBetaSchedule(int steps)
     {
-        var s = NumOps.FromDouble(0.008); // Small offset to prevent beta from being exactly 0 or 1
+        if (steps <= 0) return;
 
+        // Small offset to prevent beta from being exactly 0 or 1 (Nichol & Dhariwal 2021).
+        const double s = 0.008;
+        var engine = AiDotNetEngine.Current;
+        var angle1 = new double[steps];
+        var angle2 = new double[steps];
+        double invSteps = 1.0 / steps;
+        double scale = Math.PI / (2.0 * (1.0 + s));
         for (int i = 0; i < steps; i++)
         {
-            var t1 = NumOps.FromDouble((double)i / steps);
-            var t2 = NumOps.FromDouble((double)(i + 1) / steps);
-
-            var cos1 = NumOps.FromDouble(Math.Cos((NumOps.ToDouble(NumOps.Add(t1, s)) / (1.0 + NumOps.ToDouble(s))) * Math.PI / 2));
-            var cos2 = NumOps.FromDouble(Math.Cos((NumOps.ToDouble(NumOps.Add(t2, s)) / (1.0 + NumOps.ToDouble(s))) * Math.PI / 2));
-
-            var alphaCumprod1 = NumOps.Multiply(cos1, cos1);
-            var alphaCumprod2 = NumOps.Multiply(cos2, cos2);
-
-            var beta = NumOps.Subtract(NumOps.One, NumOps.Divide(alphaCumprod2, alphaCumprod1));
-            // Clip beta to [0, 0.999] for numerical stability
-            var maxBeta = NumOps.FromDouble(0.999);
-            Betas[i] = NumOps.LessThan(beta, NumOps.Zero) ? NumOps.Zero :
-                      (NumOps.GreaterThan(beta, maxBeta) ? maxBeta : beta);
+            angle1[i] = ((i * invSteps) + s) * scale;
+            angle2[i] = (((i + 1) * invSteps) + s) * scale;
         }
+
+        var cos1 = engine.TensorCos(new Tensor<double>(angle1, new[] { steps }));
+        var cos2 = engine.TensorCos(new Tensor<double>(angle2, new[] { steps }));
+        var alphaCumprod1 = engine.TensorMultiply(cos1, cos1);
+        var alphaCumprod2 = engine.TensorMultiply(cos2, cos2);
+        var betas = engine.TensorClamp(
+            engine.ScalarMinusTensor(1.0, engine.TensorDivide(alphaCumprod2, alphaCumprod1)),
+            0.0,
+            0.999);
+        betas.Cast<T>().AsSpan().CopyTo(Betas.AsWritableSpan().Slice(0, steps));
     }
 
     /// <summary>
@@ -329,14 +334,15 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     private void ComputeAlphas()
     {
         int steps = Config.TrainTimesteps;
-        var cumulativeProduct = NumOps.One;
+        if (steps <= 0) return;
 
-        for (int i = 0; i < steps; i++)
-        {
-            Alphas[i] = NumOps.Subtract(NumOps.One, Betas[i]);
-            cumulativeProduct = NumOps.Multiply(cumulativeProduct, Alphas[i]);
-            AlphasCumulativeProduct[i] = cumulativeProduct;
-        }
+        var engine = AiDotNetEngine.Current;
+        var betasTensor = engine.TensorSlice(Tensor<T>.FromVector(Betas), new[] { 0 }, new[] { steps });
+        var alphasTensor = engine.ScalarMinusTensor(NumOps.One, betasTensor);
+        alphasTensor.AsSpan().CopyTo(Alphas.AsWritableSpan().Slice(0, steps));
+
+        var cumProd = engine.TensorCumProd(alphasTensor, 0);
+        cumProd.AsSpan().CopyTo(AlphasCumulativeProduct.AsWritableSpan().Slice(0, steps));
     }
 
     /// <inheritdoc />
