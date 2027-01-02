@@ -625,13 +625,13 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         // Box-Muller from the seeded RNG keeps sampling reproducible for a given seed: per element the draws
         // u1 = 1 - U, then u2 = U, in master's order, filled interleaved; the transform runs on the engine.
         int count = mean.Length;
-        var raw = new double[2 * count];
-        for (int k = 0; k < 2 * count; k++)
-        {
-            raw[k] = k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble();
-        }
         var uniforms = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { 2 * count }, target =>
         {
+            var raw = new double[2 * count];
+            for (int k = 0; k < raw.Length; k++)
+            {
+                raw[k] = k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble();
+            }
             Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(target.AsWritableSpan());
         });
 

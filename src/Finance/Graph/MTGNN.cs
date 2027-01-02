@@ -1088,6 +1088,8 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> AddSmallPerturbation(Tensor<T> input)
     {
+        if (input.Length == 0)
+            return new Tensor<T>(input._shape);
         var rawNoise = new double[input.Length];
         for (int i = 0; i < rawNoise.Length; i++)
         {
