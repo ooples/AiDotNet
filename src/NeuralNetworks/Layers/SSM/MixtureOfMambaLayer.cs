@@ -241,14 +241,9 @@ public partial class MixtureOfMambaLayer<T> : LayerBase<T>, IShapeContract
 
         // Initialize A with negative values (exponential decay) in [-4, -1] range
         // This ensures stable state dynamics: exp(A) in [exp(-4), exp(-1)] ~ [0.018, 0.368]
-        for (int e = 0; e < _numExperts; e++)
-        {
-            for (int s = 0; s < _stateDimension; s++)
-            {
-                double aVal = -1.0 - 3.0 * Random.NextDouble(); // Range [-4, -1]
-                _expertA[new[] { e, s }] = NumOps.FromDouble(aVal);
-            }
-        }
+        Engine.TensorCopy(
+            Engine.TensorRandomUniformRange<T>(_expertA._shape, NumOps.FromDouble(-4.0), NumOps.FromDouble(-1.0), Random.Next()),
+            _expertA);
 
         // Initialize B and C with Xavier/Glorot
         InitializeTensor3D(_expertB, _stateDimension, _modelDimension);

@@ -182,13 +182,12 @@ public partial class RelativePositionTransformerBlock<T> : LayerBase<T>
         var values = _dropoutMasks(site, input.Shape.ToArray());
         if (values.Length != input.Length) throw new ArgumentException("Dropout mask dimensions differ.");
         double scale = 1 / (1 - _dropoutRate);
-        var mask = new Tensor<T>(input.Shape.ToArray());
         for (int i = 0; i < values.Length; i++)
         {
             if (values[i] != 0 && Math.Abs(values[i] - scale) > 1e-12)
                 throw new ArgumentException("Expected inverted Bernoulli dropout masks.");
-            mask[i] = NumOps.FromDouble(values[i]);
         }
+        var mask = new Tensor<double>(values, input.Shape.ToArray()).Cast<T>();
         return Engine.TensorMultiply(input, mask);
     }
 
@@ -234,27 +233,33 @@ public partial class RelativePositionTransformerBlock<T> : LayerBase<T>
         T scale = NumOps.FromDouble(1.0 / Math.Sqrt(dk));
 
         // Index maps between [length, span] relative tables and [length, length] absolute matrices; zero outside the window.
-        var relToAbs = new Tensor<int>(new[] { length * length });
-        var relToAbsMask = new Tensor<T>(new[] { length, length });
-        var absToRel = new Tensor<int>(new[] { length * span });
-        var absToRelMask = new Tensor<T>(new[] { length, span });
+        var relToAbsData = new int[length * length];
+        var relToAbsMaskData = new double[length * length];
+        var absToRelData = new int[length * span];
+        var absToRelMaskData = new double[length * span];
         for (int i = 0; i < length; i++)
         {
             for (int j = 0; j < length; j++)
             {
                 int r = j - i + _window;
                 bool inside = r >= 0 && r < span;
-                relToAbs[i * length + j] = inside ? i * span + r : 0;
-                relToAbsMask[i, j] = inside ? NumOps.One : NumOps.Zero;
+                int idx = i * length + j;
+                relToAbsData[idx] = inside ? i * span + r : 0;
+                relToAbsMaskData[idx] = inside ? 1.0 : 0.0;
             }
             for (int r = 0; r < span; r++)
             {
                 int j = i + r - _window;
                 bool inside = j >= 0 && j < length;
-                absToRel[i * span + r] = inside ? i * length + j : 0;
-                absToRelMask[i, r] = inside ? NumOps.One : NumOps.Zero;
+                int idx = i * span + r;
+                absToRelData[idx] = inside ? i * length + j : 0;
+                absToRelMaskData[idx] = inside ? 1.0 : 0.0;
             }
         }
+        var relToAbs = new Tensor<int>(relToAbsData, new[] { length * length });
+        var relToAbsMask = new Tensor<double>(relToAbsMaskData, new[] { length, length }).Cast<T>();
+        var absToRel = new Tensor<int>(absToRelData, new[] { length * span });
+        var absToRelMask = new Tensor<double>(absToRelMaskData, new[] { length, span }).Cast<T>();
 
         var heads = new Tensor<T>[_heads];
         for (int h = 0; h < _heads; h++)
@@ -302,15 +307,15 @@ public partial class RelativePositionTransformerBlock<T> : LayerBase<T>
     {
         int length = x.Shape[0], dk = x.Shape[1], d = dk / 2, half = d / 2;
         if (half == 0) return x;
-        var cos = new Tensor<T>(new[] { length, d });
-        var sin = new Tensor<T>(new[] { length, d });
-        for (int t = 0; t < length; t++)
-            for (int i = 0; i < d; i++)
-            {
-                double theta = Math.Pow(10000.0, -2.0 * (i % half) / d);
-                cos[t, i] = NumOps.FromDouble(Math.Cos(t * theta));
-                sin[t, i] = NumOps.FromDouble(Math.Sin(t * theta));
-            }
+        var positions = new double[length];
+        for (int t = 0; t < length; t++) positions[t] = t;
+        var freqs = new double[d];
+        for (int i = 0; i < d; i++) freqs[i] = Math.Pow(10000.0, -2.0 * (i % half) / d);
+        var angles = Engine.TensorMatMul(
+            new Tensor<double>(positions, new[] { length, 1 }).Cast<T>(),
+            new Tensor<double>(freqs, new[] { 1, d }).Cast<T>());
+        var cos = Engine.TensorCos(angles);
+        var sin = Engine.TensorSin(angles);
         var rope = Engine.TensorSlice(x, new[] { 0, 0 }, new[] { length, d });
         var rotatedHalf = Engine.TensorConcatenate(new[]
         {

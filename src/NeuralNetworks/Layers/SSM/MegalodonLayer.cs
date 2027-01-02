@@ -282,13 +282,17 @@ public partial class MegalodonLayer<T> : LayerBase<T>, IShapeContract
         // CEMA alpha: initialize magnitudes close to 1 (slow decay) with spread of frequencies.
         // alpha = magnitude * exp(i * theta), we store as (real, imag).
         // magnitude ~ 0.9-0.999 for long memory, theta spread across [0, pi].
+        var alphaRealData = new double[_emaDimension];
+        var alphaImagData = new double[_emaDimension];
         for (int i = 0; i < _emaDimension; i++)
         {
             double magnitude = 0.9 + 0.099 * Random.NextDouble(); // [0.9, 0.999]
             double theta = Math.PI * (i + 1) / (_emaDimension + 1);  // Spread frequencies
-            _emaAlphaReal[i] = NumOps.FromDouble(magnitude * Math.Cos(theta));
-            _emaAlphaImag[i] = NumOps.FromDouble(magnitude * Math.Sin(theta));
+            alphaRealData[i] = magnitude * Math.Cos(theta);
+            alphaImagData[i] = magnitude * Math.Sin(theta);
         }
+        Engine.TensorCopy(new Tensor<double>(alphaRealData, _emaAlphaReal._shape).Cast<T>(), _emaAlphaReal);
+        Engine.TensorCopy(new Tensor<double>(alphaImagData, _emaAlphaImag._shape).Cast<T>(), _emaAlphaImag);
 
         InitializeTensor2D(_emaInputWeights);
         _emaInputBias.Fill(NumOps.Zero);
