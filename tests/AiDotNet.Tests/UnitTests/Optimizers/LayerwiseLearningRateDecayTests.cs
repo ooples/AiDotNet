@@ -44,14 +44,18 @@ public class LayerwiseLearningRateDecayTests
                 new NeuralNetworkArchitecture<double>(
                     InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification, NetworkComplexity.Simple,
                     inputHeight: 8, inputWidth: 8, inputDepth: 3, outputSize: 8) { RandomSeed = 11 },
-                new DINOv3Options { ImageSize = 8, PatchSize = 4, EmbeddingDim = 8, NumLayers = Blocks, NumHeads = 2, Seed = 11 },
+                new DINOv3Options { ImageSize = 8, PatchSize = 4, EmbeddingDim = 8, NumLayers = Blocks, NumHeads = 2, Seed = 11, ImageMean = [0, 0, 0], ImageStd = [1, 1, 1] },
                 optimizer)
         {
+            SetLossFunction(new MeanSquaredErrorLoss<double>());
         }
 
         public override double MaxGradNormValue => 0.0;
         public bool CanCompile { get; set; } = true;
         protected override bool SupportsFusedCompiledTraining => CanCompile;
+
+        // These tests are about the optimizer, so the model trains on the squared error to the expected output, not on DINOv3's self-distillation.
+        protected override IReadOnlyList<TrainingObjective<double>>? DefineTrainingObjectives(Tensor<double> input, Tensor<double> expected) => null;
     }
 
     private static AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> Options(bool scheduled = true) => new()
