@@ -65,7 +65,7 @@ public abstract class ModelOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("The average alone changes no prediction of a model that does not read it: it "
         + "is seen through EvalWithEmaWeights or a self-distillation teacher. WeightEmaTests checks the update, "
         + "evaluation, save and reload.")]
-    public double EmaDecay { get; set; }
+    public virtual double EmaDecay { get; set; }
 
     /// <summary>
     /// Gets or sets whether predictions use the averaged weights that <see cref="EmaDecay"/> keeps, rather than the

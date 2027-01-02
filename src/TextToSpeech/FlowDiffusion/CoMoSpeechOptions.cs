@@ -141,7 +141,7 @@ public class CoMoSpeechOptions : EndToEndTtsOptions, IMelHistory, AiDotNet.Model
     /// <summary>Gets or sets the EMA momentum of the distillation target θ⁻ (0.95, Eq. 12).</summary>
     /// <remarks>The distillation target's own average, not the base weight average of
     /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/>, which it replaces for this model.</remarks>
-    public new double EmaDecay { get; set; } = 0.95;
+    public override double EmaDecay { get; set; } = 0.95;
 
     /// <summary>Gets or sets the training segment length in frames (2 seconds at 22.05 kHz / 256 = 172).</summary>
     public int SegmentFrames { get; set; } = 172;

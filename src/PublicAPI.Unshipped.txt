@@ -2001,8 +2001,8 @@ AiDotNet.Audio.MusicGen.MusicGenOptions.WarmupSteps.get -> int
 AiDotNet.Audio.MusicGen.MusicGenOptions.WarmupSteps.set -> void
 AiDotNet.Audio.MusicGen.MusicGenOptions.TrainingSteps.get -> int
 AiDotNet.Audio.MusicGen.MusicGenOptions.TrainingSteps.set -> void
-AiDotNet.Audio.MusicGen.MusicGenOptions.EmaDecay.set -> void
-AiDotNet.Audio.MusicGen.MusicGenOptions.EmaDecay.get -> double
+override AiDotNet.Audio.MusicGen.MusicGenOptions.EmaDecay.set -> void
+override AiDotNet.Audio.MusicGen.MusicGenOptions.EmaDecay.get -> double
 AiDotNet.Audio.MusicGen.MusicGenOptions.MelodyConditioning.get -> bool
 AiDotNet.Audio.MusicGen.MusicGenOptions.EmaEveryUpdates.set -> void
 AiDotNet.Audio.MusicGen.MusicGenOptions.EmaEveryUpdates.get -> int
@@ -11962,8 +11962,8 @@ AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.SpeechCodebookSize.get -> int
 AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.SpeechCodebookSize.set -> void
 AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.CausalBlockSize.get -> int
 AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.CausalBlockSize.set -> void
-AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.EmaDecay.get -> double
-AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.EmaDecay.set -> void
+override AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.EmaDecay.get -> double
+override AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.EmaDecay.set -> void
 AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.CommitCoefficient.get -> double
 AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.CommitCoefficient.set -> void
 AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.QuantizeLossScale.get -> double
@@ -13594,8 +13594,8 @@ AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TeacherSamplingSteps.get -
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TeacherSamplingSteps.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.DistillationSteps.get -> int
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.DistillationSteps.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.EmaDecay.get -> double
-AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.EmaDecay.set -> void
+override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.EmaDecay.get -> double
+override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.EmaDecay.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.SegmentFrames.get -> int
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.SegmentFrames.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.LengthScale.get -> double
@@ -37090,8 +37090,8 @@ override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.OnPa
 override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TabDDPMGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-AiDotNet.Models.Options.ModelOptions.EmaDecay.get -> double
-AiDotNet.Models.Options.ModelOptions.EmaDecay.set -> void
+virtual AiDotNet.Models.Options.ModelOptions.EmaDecay.get -> double
+virtual AiDotNet.Models.Options.ModelOptions.EmaDecay.set -> void
 AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights.get -> bool
 AiDotNet.Models.Options.ModelOptions.EvalWithEmaWeights.set -> void
 override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
@@ -37132,3 +37132,7 @@ override AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.DeclaredSu
 AiDotNet.LoRA.Adapters.LoRAAdapterBase<T>.Dropout.get -> double
 AiDotNet.LoRA.DefaultLoRAConfiguration<T>.Dropout.get -> double
 AiDotNet.LoRA.DefaultLoRAConfiguration<T>.Dropout.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.MetaDDPMOptions<T, TInput, TOutput>.EmaDecay.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.MetaDDPMOptions<T, TInput, TOutput>.EmaDecay.set -> void
+override AiDotNet.MetaLearning.Options.MetaDDPMOptions<T, TInput, TOutput>.EmaDecay.get -> double
+override AiDotNet.MetaLearning.Options.MetaDDPMOptions<T, TInput, TOutput>.EmaDecay.set -> void

@@ -153,7 +153,7 @@ public class GLM4VoiceOptions : TtsModelOptions
     /// <summary>The codebook's EMA decay (0.99).</summary>
     /// <remarks>The codebook's average, not the base weight average of
     /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/>, which it replaces for this model.</remarks>
-    public new double EmaDecay { get; set; } = 0.99;
+    public override double EmaDecay { get; set; } = 0.99;
 
     /// <summary>The commitment coefficient (0.25) and the quantize loss's scale (10): the release's
     /// <c>quantize_commit_coefficient</c> and <c>quantize_loss_scale</c>.</summary>
