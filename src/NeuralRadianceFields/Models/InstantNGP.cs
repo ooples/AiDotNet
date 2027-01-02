@@ -1093,7 +1093,8 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
                 var (_, density) = QueryField(posTensor, dirTensor);
 
                 var densityDouble = Engine.Reshape(density.Contiguous().Cast<double>(), new[] { count, samplesPerCell });
-                var clampedSigma = Engine.TensorMax(densityDouble, 0.0);
+                var finiteDensity = Engine.TensorMaskedFill(densityDouble, Engine.TensorIsNan(densityDouble), 0.0);
+                var clampedSigma = Engine.TensorMax(finiteDensity, 0.0);
                 var alphas = Engine.ScalarMinusTensor(
                     1.0,
                     Engine.TensorExp(Engine.TensorMultiplyScalar(clampedSigma, -cellSize)));
@@ -1102,7 +1103,9 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
                 for (int i = 0; i < count; i++)
                 {
                     int gridIndex = start + i;
-                    gridDouble[gridIndex] = Math.Max(gridDouble[gridIndex] * decay, maxAlphas[i]);
+                    double decayed = gridDouble[gridIndex] * decay;
+                    double maxAlpha = maxAlphas[i];
+                    gridDouble[gridIndex] = !double.IsNaN(maxAlpha) && maxAlpha > decayed ? maxAlpha : decayed;
                 }
             }
 

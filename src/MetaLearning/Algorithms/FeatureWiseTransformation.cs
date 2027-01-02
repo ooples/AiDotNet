@@ -91,8 +91,11 @@ public sealed class FeatureWiseTransformation<T>
 
         _random = random ?? throw new ArgumentNullException(nameof(random));
         var engine = AiDotNetEngine.Current;
-        ScaleHyperparameters = engine.Fill(featureDimension, Ops.FromDouble(initialScale));
-        BiasHyperparameters = engine.Fill(featureDimension, Ops.FromDouble(initialBias));
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            ScaleHyperparameters = engine.Fill(featureDimension, Ops.FromDouble(initialScale));
+            BiasHyperparameters = engine.Fill(featureDimension, Ops.FromDouble(initialBias));
+        }
     }
 
     /// <summary>
@@ -109,23 +112,26 @@ public sealed class FeatureWiseTransformation<T>
 
         if (channels > 0)
         {
-            var scaleSpan = ScaleHyperparameters.AsTensor().Cast<double>().Data.Span;
-            var biasSpan = BiasHyperparameters.AsTensor().Cast<double>().Data.Span;
-            var gammaRaw = new double[channels];
-            var betaRaw = new double[channels];
-            for (int c = 0; c < channels; c++)
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                gammaRaw[c] = 1.0 + SampleGaussian() * Softplus(scaleSpan[c]);
-                betaRaw[c] = SampleGaussian() * Softplus(biasSpan[c]);
-            }
+                var scaleSpan = ScaleHyperparameters.AsTensor().Cast<double>().Data.Span;
+                var biasSpan = BiasHyperparameters.AsTensor().Cast<double>().Data.Span;
+                var gammaRaw = new double[channels];
+                var betaRaw = new double[channels];
+                for (int c = 0; c < channels; c++)
+                {
+                    gammaRaw[c] = 1.0 + SampleGaussian() * Softplus(scaleSpan[c]);
+                    betaRaw[c] = SampleGaussian() * Softplus(biasSpan[c]);
+                }
 
-            var engine = AiDotNetEngine.Current;
-            var gamma = new Tensor<double>(gammaRaw, new[] { channels }).Cast<T>().ToVector();
-            var beta = new Tensor<double>(betaRaw, new[] { channels }).Cast<T>().ToVector();
-            var featHead = new Vector<T>(channels);
-            features.AsSpan().Slice(0, channels).CopyTo(featHead.AsWritableSpan());
-            var transformed = engine.Add(engine.Multiply(gamma, featHead), beta);
-            transformed.AsSpan().CopyTo(result.AsWritableSpan().Slice(0, channels));
+                var engine = AiDotNetEngine.Current;
+                var gamma = new Tensor<double>(gammaRaw, new[] { channels }).Cast<T>().ToVector();
+                var beta = new Tensor<double>(betaRaw, new[] { channels }).Cast<T>().ToVector();
+                var featHead = new Vector<T>(channels);
+                features.AsSpan().Slice(0, channels).CopyTo(featHead.AsWritableSpan());
+                var transformed = engine.Add(engine.Multiply(gamma, featHead), beta);
+                transformed.AsSpan().CopyTo(result.AsWritableSpan().Slice(0, channels));
+            }
         }
 
         // Channels past C are passed through untouched rather than dropped: the transformation is

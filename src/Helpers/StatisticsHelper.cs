@@ -3703,7 +3703,12 @@ public static class StatisticsHelper<T>
     public static (T Lower, T Upper) CalculateBootstrapInterval(Vector<T> actual, Vector<T> predicted, T confidenceLevel)
     {
         int n = actual.Length;
-        if (n == 0 || predicted.Length == 0)
+        if (n != predicted.Length)
+        {
+            throw new ArgumentException("Actual and predicted vectors must have the same length.", nameof(predicted));
+        }
+
+        if (n == 0)
         {
             return (_numOps.Zero, _numOps.Zero);
         }
@@ -5747,9 +5752,74 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static Vector<T> GenerateThresholds(Vector<T> predictedValues)
     {
+        if (predictedValues.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        if (typeof(T) == typeof(decimal))
+        {
+            return GenerateThresholdsDecimal(predictedValues);
+        }
+
+        if (typeof(T) == typeof(long))
+        {
+            return GenerateThresholdsLong(predictedValues);
+        }
+
         var uniqueValues = new HashSet<double>(ToDoubles(predictedValues));
         var sortedValues = uniqueValues.OrderByDescending(v => v).ToArray();
         return new Tensor<double>(sortedValues, new[] { sortedValues.Length }).Cast<T>().ToVector();
+    }
+
+    private static Vector<T> GenerateThresholdsDecimal(Vector<T> predictedValues)
+    {
+        int length = predictedValues.Length;
+        ref decimal srcRef = ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(predictedValues.AsSpan()));
+        var uniqueValues = new HashSet<decimal>();
+        for (int i = 0; i < length; i++)
+        {
+            uniqueValues.Add(Unsafe.Add(ref srcRef, i));
+        }
+
+        var sortedValues = new decimal[uniqueValues.Count];
+        uniqueValues.CopyTo(sortedValues);
+        Array.Sort(sortedValues);
+        Array.Reverse(sortedValues);
+
+        var result = new Vector<T>(sortedValues.Length);
+        ref decimal dstRef = ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        for (int i = 0; i < sortedValues.Length; i++)
+        {
+            Unsafe.Add(ref dstRef, i) = sortedValues[i];
+        }
+
+        return result;
+    }
+
+    private static Vector<T> GenerateThresholdsLong(Vector<T> predictedValues)
+    {
+        int length = predictedValues.Length;
+        ref long srcRef = ref Unsafe.As<T, long>(ref MemoryMarshal.GetReference(predictedValues.AsSpan()));
+        var uniqueValues = new HashSet<long>();
+        for (int i = 0; i < length; i++)
+        {
+            uniqueValues.Add(Unsafe.Add(ref srcRef, i));
+        }
+
+        var sortedValues = new long[uniqueValues.Count];
+        uniqueValues.CopyTo(sortedValues);
+        Array.Sort(sortedValues);
+        Array.Reverse(sortedValues);
+
+        var result = new Vector<T>(sortedValues.Length);
+        ref long dstRef = ref Unsafe.As<T, long>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        for (int i = 0; i < sortedValues.Length; i++)
+        {
+            Unsafe.Add(ref dstRef, i) = sortedValues[i];
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -6836,14 +6906,6 @@ public static class StatisticsHelper<T>
     /// different clustering algorithms or parameter settings.
     /// </para>
     /// </remarks>
-    private static double[] ComputeRowEuclideanDistances(Tensor<double> dataTensor, int index)
-    {
-        var row = Engine.TensorNarrow(dataTensor, 0, index, 1);
-        var diff = Engine.TensorSubtract(dataTensor, Engine.TensorBroadcastTo(row, dataTensor._shape));
-        var sqDist = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
-        return Engine.TensorSqrt(sqDist).ToArray();
-    }
-
     public static T CalculateSilhouetteScore(Matrix<T> data, Vector<T> labels)
     {
         int n = data.Rows;
@@ -6852,22 +6914,58 @@ public static class StatisticsHelper<T>
             return _numOps.Zero;
         }
 
-        var dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
-        var labelDoubles = ToDoubles(labels);
-        var uniqueLabels = labelDoubles.Distinct().ToArray();
+        var labelSpan = labels.AsSpan();
+#pragma warning disable CS8714
+        var labelToId = new Dictionary<T, int>(EqualityComparer<T>.Default);
+#pragma warning restore CS8714
+        var clusterIds = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            T label = labelSpan[i];
+            if (!labelToId.TryGetValue(label, out int id))
+            {
+                id = labelToId.Count;
+                labelToId[label] = id;
+            }
+
+            clusterIds[i] = id;
+        }
+
+        int clusterCount = labelToId.Count;
+        int cols = data.Columns;
+        bool useDecimalDistances = cols > 0 && typeof(T) == typeof(decimal);
+        Tensor<double>? dataTensor = null;
+        if (cols > 0 && !useDecimalDistances)
+        {
+            dataTensor = Tensor<T>.FromMatrix(data).Cast<double>();
+        }
+
         double totalSilhouette = 0.0;
 
         for (int i = 0; i < n; i++)
         {
-            var distances = ComputeRowEuclideanDistances(dataTensor, i);
-            double myLabel = labelDoubles[i];
+            double[] distances;
+            if (cols == 0)
+            {
+                distances = new double[n];
+            }
+            else if (dataTensor is not null)
+            {
+                distances = ComputeRowEuclideanDistances(dataTensor, i);
+            }
+            else
+            {
+                distances = ComputeRowEuclideanDistancesDecimal(data, i);
+            }
+
+            int myCluster = clusterIds[i];
 
             double intraSum = 0.0;
             int intraCount = 0;
             for (int j = 0; j < n; j++)
             {
                 if (j == i) continue;
-                if (labelDoubles[j] == myLabel)
+                if (clusterIds[j] == myCluster)
                 {
                     intraSum += distances[j];
                     intraCount++;
@@ -6876,15 +6974,14 @@ public static class StatisticsHelper<T>
             double a = intraCount > 0 ? intraSum / intraCount : 0.0;
 
             double b = double.MaxValue;
-            for (int u = 0; u < uniqueLabels.Length; u++)
+            for (int u = 0; u < clusterCount; u++)
             {
-                double otherLabel = uniqueLabels[u];
-                if (otherLabel == myLabel) continue;
+                if (u == myCluster) continue;
                 double interSum = 0.0;
                 int interCount = 0;
                 for (int j = 0; j < n; j++)
                 {
-                    if (labelDoubles[j] == otherLabel)
+                    if (clusterIds[j] == u)
                     {
                         interSum += distances[j];
                         interCount++;
@@ -6898,10 +6995,42 @@ public static class StatisticsHelper<T>
             }
 
             double denom = Math.Max(a, b);
-            totalSilhouette += (b - a) / denom;
+            totalSilhouette += denom > 0.0 ? (b - a) / denom : 0.0;
         }
 
         return _numOps.FromDouble(totalSilhouette / n);
+    }
+
+    private static double[] ComputeRowEuclideanDistances(Tensor<double> dataTensor, int index)
+    {
+        var row = Engine.TensorNarrow(dataTensor, 0, index, 1);
+        var diff = Engine.TensorSubtract(dataTensor, Engine.TensorBroadcastTo(row, dataTensor._shape));
+        var sqDist = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
+        return Engine.TensorSqrt(sqDist).ToArray();
+    }
+
+    private static double[] ComputeRowEuclideanDistancesDecimal(Matrix<T> data, int index)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        ref decimal dataRef = ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        var distances = new double[rows];
+        int rowOffset = index * cols;
+        for (int r = 0; r < rows; r++)
+        {
+            if (r == index) continue;
+            double sumSq = 0.0;
+            int otherOffset = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                double diff = (double)(Unsafe.Add(ref dataRef, rowOffset + c) - Unsafe.Add(ref dataRef, otherOffset + c));
+                sumSq += diff * diff;
+            }
+
+            distances[r] = Math.Sqrt(sumSq);
+        }
+
+        return distances;
     }
 
     /// <summary>
@@ -7653,6 +7782,18 @@ public static class StatisticsHelper<T>
         if (n == 0 && m == 0) return _numOps.Zero;
         if (n == 0 || m == 0) return _numOps.MaxValue;
 
+        if (typeof(T) == typeof(decimal))
+        {
+            decimal result = CalculateDynamicTimeWarpingDecimal(series1, series2);
+            return Unsafe.As<decimal, T>(ref result);
+        }
+
+        if (typeof(T) == typeof(long))
+        {
+            long result = CalculateDynamicTimeWarpingLong(series1, series2);
+            return Unsafe.As<long, T>(ref result);
+        }
+
         // Row i of the cost matrix depends only on row i - 1, so two rows of length m + 1 give the exact same
         // result as the full (n + 1) x (m + 1) matrix. The full matrix made memory O(n * m): PredictionStats
         // computes this over every actual/predicted pair, and serializing a model forces those statistics, so
@@ -7681,6 +7822,64 @@ public static class StatisticsHelper<T>
         }
 
         return _numOps.FromDouble(previous[m]);
+    }
+
+    private static decimal CalculateDynamicTimeWarpingDecimal(Vector<T> series1, Vector<T> series2)
+    {
+        int n = series1.Length;
+        int m = series2.Length;
+        ref decimal s1Ref = ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(series1.AsSpan()));
+        ref decimal s2Ref = ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(series2.AsSpan()));
+        var previous = new decimal[m + 1];
+        var current = new decimal[m + 1];
+        for (int j = 0; j <= m; j++)
+            previous[j] = decimal.MaxValue;
+
+        previous[0] = 0m;
+
+        for (int i = 1; i <= n; i++)
+        {
+            current[0] = decimal.MaxValue;
+            decimal x = Unsafe.Add(ref s1Ref, i - 1);
+            for (int j = 1; j <= m; j++)
+            {
+                decimal cost = Math.Abs(x - Unsafe.Add(ref s2Ref, j - 1));
+                current[j] = cost + Math.Min(previous[j], Math.Min(current[j - 1], previous[j - 1]));
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[m];
+    }
+
+    private static long CalculateDynamicTimeWarpingLong(Vector<T> series1, Vector<T> series2)
+    {
+        int n = series1.Length;
+        int m = series2.Length;
+        ref long s1Ref = ref Unsafe.As<T, long>(ref MemoryMarshal.GetReference(series1.AsSpan()));
+        ref long s2Ref = ref Unsafe.As<T, long>(ref MemoryMarshal.GetReference(series2.AsSpan()));
+        var previous = new long[m + 1];
+        var current = new long[m + 1];
+        for (int j = 0; j <= m; j++)
+            previous[j] = long.MaxValue;
+
+        previous[0] = 0L;
+
+        for (int i = 1; i <= n; i++)
+        {
+            current[0] = long.MaxValue;
+            long x = Unsafe.Add(ref s1Ref, i - 1);
+            for (int j = 1; j <= m; j++)
+            {
+                long cost = Math.Abs(x - Unsafe.Add(ref s2Ref, j - 1));
+                current[j] = cost + Math.Min(previous[j], Math.Min(current[j - 1], previous[j - 1]));
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[m];
     }
 
     /// <summary>

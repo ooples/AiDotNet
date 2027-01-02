@@ -149,9 +149,12 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
         // initialization; the noise draws are fixed for the whole SPSA estimate.
         var updatedParams = ParamModel.GetParameters();
         _spsaMeans = taskBatch.Tasks.Select(task => AdaptPosteriorMean(task, updatedParams, transductiveLR)).ToArray();
-        _spsaNoise = Enumerable.Range(0, _algoOptions.NumPosteriorSamples)
-            .Select(_ => Engine.GenerateGaussianNoise(_paramDim, NumOps.Zero, NumOps.One, RandomGenerator.Next()))
-            .ToArray();
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            _spsaNoise = Enumerable.Range(0, _algoOptions.NumPosteriorSamples)
+                .Select(_ => Engine.GenerateGaussianNoise(_paramDim, NumOps.Zero, NumOps.One, RandomGenerator.Next()))
+                .ToArray();
+        }
         ParamModel.SetParameters(updatedParams);
 
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _logVar, _algoOptions.OuterLearningRate * 0.01, ComputeBayTransLoss);
@@ -218,10 +221,13 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
             return new Vector<T>(0);
         }
 
-        var std = Engine.TensorExp(
-            Engine.TensorMultiplyScalar(Tensor<T>.FromVector(_logVar), NumOps.FromDouble(0.5))).ToVector();
-        var noise = Engine.GenerateGaussianNoise(_paramDim, NumOps.Zero, NumOps.One, RandomGenerator.Next());
-        return Engine.Add(mean, Engine.Multiply(std, noise));
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var std = Engine.TensorExp(
+                Engine.TensorMultiplyScalar(Tensor<T>.FromVector(_logVar), NumOps.FromDouble(0.5))).ToVector();
+            var noise = Engine.GenerateGaussianNoise(_paramDim, NumOps.Zero, NumOps.One, RandomGenerator.Next());
+            return Engine.Add(mean, Engine.Multiply(std, noise));
+        }
     }
 
     /// <summary>KL(N(mean, diag exp(logVar)) || N(prior, I)) = 0.5 * sum_d [v_d + (mean_d - prior_d)^2 - 1 - log v_d].</summary>

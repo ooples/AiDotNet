@@ -98,7 +98,7 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         }
 
         _correlationScores = FeatureSelectionEngineOps.ComputePearsonCorrelations(
-            Engine, NumOps, data, target, _useAbsoluteValue);
+            Engine, data, target, _useAbsoluteValue);
 
         // Select top features
         SelectTopFeatures(p);
@@ -257,7 +257,7 @@ public class PearsonCorrelation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             return outMat;
         }
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

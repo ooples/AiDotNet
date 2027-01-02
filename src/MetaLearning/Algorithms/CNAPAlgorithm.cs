@@ -582,7 +582,11 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         if (_encoderWeights.Length > 0)
         {
             var encSpan = _encoderWeights.AsWritableSpan();
-            var encPerturbed = Engine.TensorAddScalar(Tensor<T>.FromVector(_encoderWeights), epsT).ToVector();
+            Vector<T> encPerturbed;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                encPerturbed = Engine.TensorAddScalar(Tensor<T>.FromVector(_encoderWeights), epsT).ToVector();
+            }
             var encPerturbedSpan = encPerturbed.AsSpan();
             var encGradSpan = encoderGradients.AsWritableSpan();
             int encoderSampleCount = Math.Min(_encoderWeights.Length, 100);
@@ -615,7 +619,11 @@ public partial class CNAPAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         if (_adaptationNetworkWeights.Length > 0)
         {
             var adaptSpan = _adaptationNetworkWeights.AsWritableSpan();
-            var adaptPerturbed = Engine.TensorAddScalar(Tensor<T>.FromVector(_adaptationNetworkWeights), epsT).ToVector();
+            Vector<T> adaptPerturbed;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                adaptPerturbed = Engine.TensorAddScalar(Tensor<T>.FromVector(_adaptationNetworkWeights), epsT).ToVector();
+            }
             var adaptPerturbedSpan = adaptPerturbed.AsSpan();
             var adaptGradSpan = adaptationGradients.AsWritableSpan();
             int adaptSampleCount = Math.Min(_adaptationNetworkWeights.Length, 100);

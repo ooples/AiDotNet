@@ -494,7 +494,7 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (nSelected == 0) return double.NegativeInfinity;
 
         double avgCorr = FeatureSelectionEngineOps.ComputeAverageAbsolutePearsonCorrelation(
-            Engine, NumOps, data, target, selectedIndices.ToArray());
+            Engine, data, target, selectedIndices.ToArray());
 
         double penalty = nSelected > _nFeaturesToSelect ? 0.1 * (nSelected - _nFeaturesToSelect) : 0;
         return avgCorr - penalty;
@@ -538,7 +538,7 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             return result;
         }
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

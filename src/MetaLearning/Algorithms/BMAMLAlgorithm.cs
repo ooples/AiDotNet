@@ -184,15 +184,6 @@ public partial class BMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     private Vector<T>[] InitializeParticles(Vector<T> metaParams)
     {
         var particles = new Vector<T>[_algoOptions.NumParticles];
-        if (_paramDim == 0)
-        {
-            for (int i = 0; i < _algoOptions.NumParticles; i++)
-            {
-                particles[i] = new Vector<T>(0);
-            }
-            return particles;
-        }
-
         T scale = NumOps.FromDouble(_algoOptions.ParticleInitScale);
         for (int i = 0; i < _algoOptions.NumParticles; i++)
         {

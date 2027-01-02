@@ -110,7 +110,7 @@ public class IQRThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFeatur
             return SelectColumnsCpuFast(data, _selectedIndices);
         }
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     private void FitCpuFast(Matrix<T> data, int n, int p)

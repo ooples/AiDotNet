@@ -728,7 +728,11 @@ public partial class GNNMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         double scaleFactor = (double)_messagePassingWeights.Length / sampleCount;
         T stepSize = NumOps.FromDouble(_gnnOptions.OuterLearningRate * scaleFactor);
 
-        var perturbedWeights = Engine.TensorAddScalar(Tensor<T>.FromVector(_messagePassingWeights), epsilonT).ToVector();
+        Vector<T> perturbedWeights;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            perturbedWeights = Engine.TensorAddScalar(Tensor<T>.FromVector(_messagePassingWeights), epsilonT).ToVector();
+        }
         var perturbedSpan = perturbedWeights.AsSpan();
         var weightsSpan = _messagePassingWeights.AsWritableSpan();
 

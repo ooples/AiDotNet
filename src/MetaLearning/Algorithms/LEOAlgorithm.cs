@@ -822,7 +822,10 @@ public partial class LEOAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
                 double keep = 1.0 / (1.0 - options.DropoutRate);
                 var raw = new double[rows * d];
                 for (int i = 0; i < raw.Length; i++) raw[i] = random.NextDouble() >= options.DropoutRate ? keep : 0.0;
-                return new Tensor<double>(raw, new[] { rows, d }).Cast<T>();
+                using (new NoGradScope<T>())
+                {
+                    return new Tensor<double>(raw, new[] { rows, d }).Cast<T>();
+                }
             }
 
             var weightNoise = new Tensor<T>?[options.AdaptationSteps + 1];

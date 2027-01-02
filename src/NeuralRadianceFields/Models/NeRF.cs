@@ -883,16 +883,21 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
         }
 
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var origins3D = Engine.Reshape(rayOrigins.Contiguous(), new[] { numRays, 1, 3 });
-        var dirs3D = Engine.Reshape(rayDirections.Contiguous(), new[] { numRays, 1, 3 });
-        var ts3D = new Tensor<double>(sampleTs, new[] { numRays, numSamples, 1 }).Cast<T>();
+        int[] sampleGridShape = new[] { numRays, numSamples, 3 };
+        var origins3D = Engine.TensorBroadcastTo(
+            Engine.Reshape(rayOrigins.Contiguous(), new[] { numRays, 1, 3 }),
+            sampleGridShape);
+        var dirs3D = Engine.TensorBroadcastTo(
+            Engine.Reshape(rayDirections.Contiguous(), new[] { numRays, 1, 3 }),
+            sampleGridShape);
+        var ts3D = Engine.TensorBroadcastTo(
+            new Tensor<double>(sampleTs, new[] { numRays, numSamples, 1 }).Cast<T>(),
+            sampleGridShape);
 
         var positions = Engine.Reshape(
             Engine.TensorAdd(origins3D, Engine.TensorMultiply(ts3D, dirs3D)).Contiguous(),
             new[] { totalSamples, 3 });
-        var directions = Engine.Reshape(
-            Engine.TensorBroadcastTo(dirs3D, new[] { numRays, numSamples, 3 }).Contiguous(),
-            new[] { totalSamples, 3 });
+        var directions = Engine.Reshape(dirs3D.Contiguous(), new[] { totalSamples, 3 });
 
         return (positions, directions);
     }

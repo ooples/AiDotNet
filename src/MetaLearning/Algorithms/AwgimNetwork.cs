@@ -412,7 +412,11 @@ internal sealed class AwgimNetwork<T>
             double keep = 1.0 / (1.0 - _dropout);
             var raw = new double[rows.Length];
             for (int i = 0; i < raw.Length; i++) raw[i] = _random.NextDouble() >= _dropout ? keep : 0.0;
-            var mask = new Tensor<double>(raw, rows._shape).Cast<T>();
+            Tensor<T> mask;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                mask = new Tensor<double>(raw, rows._shape).Cast<T>();
+            }
             return AiDotNetEngine.Current.TensorMultiply(rows, mask);
         }
 

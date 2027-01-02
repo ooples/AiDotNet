@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -86,8 +88,47 @@ public sealed class LinearAssignmentSolver<T>
         var engine = SolverTensorOps<T>.Engine;
         var costTensor = SolverTensorOps<T>.AsTensor(cost);
         var workingTensor = transposed ? engine.TensorTranspose(costTensor).Contiguous() : costTensor;
-        var workCost = workingTensor.Cast<double>().ToArray();
 
+        int[] matchedRowOfColumn;
+        if (typeof(T) == typeof(long))
+        {
+            matchedRowOfColumn = SolveHungarianLong(workingTensor.Contiguous().AsSpan(), n, m);
+        }
+        else if (typeof(T) == typeof(decimal))
+        {
+            matchedRowOfColumn = SolveHungarianDecimal(workingTensor.Contiguous().AsSpan(), n, m);
+        }
+        else
+        {
+            var workCost = workingTensor.Cast<double>().ToArray();
+            matchedRowOfColumn = SolveHungarianDouble(workCost, n, m);
+        }
+
+        var assignment = new int[rowCount];
+        for (int i = 0; i < rowCount; i++) assignment[i] = -1;
+
+        for (int j = 1; j <= m; j++)
+        {
+            int matchedRow = matchedRowOfColumn[j];
+            if (matchedRow <= 0 || matchedRow > n) continue;
+
+            if (transposed)
+            {
+                // Working orientation had rows and columns swapped: working row (matchedRow-1) is an
+                // original COLUMN, and working column (j-1) is an original ROW.
+                assignment[j - 1] = matchedRow - 1;
+            }
+            else
+            {
+                assignment[matchedRow - 1] = j - 1;
+            }
+        }
+
+        return new Vector<int>(assignment);
+    }
+
+    private static int[] SolveHungarianDouble(double[] workCost, int n, int m)
+    {
         // Potentials (dual variables) for rows and columns, and the row currently matched to each
         // column. Index 0 of each array is a sentinel used by the augmenting-path search.
         var rowPotential = new double[n + 1];
@@ -97,7 +138,6 @@ public sealed class LinearAssignmentSolver<T>
 
         for (int row = 1; row <= n; row++)
         {
-            // Grow a shortest augmenting path from this row until it reaches a free column.
             matchedRowOfColumn[0] = row;
             int currentColumn = 0;
 
@@ -125,7 +165,6 @@ public sealed class LinearAssignmentSolver<T>
                 {
                     if (visited[j]) continue;
 
-                    // Reduced cost of pairing currentRow with column j under the current potentials.
                     double reducedCost = workCost[rowOffset + (j - 1)] - currentRowPotential - columnPotential[j];
 
                     if (!slackInitialized[j] || reducedCost < minimumSlack[j])
@@ -145,21 +184,16 @@ public sealed class LinearAssignmentSolver<T>
 
                 if (nextColumn < 0)
                 {
-                    // No unvisited column remains reachable. With m >= n this cannot happen for a
-                    // finite cost matrix; bail out rather than loop forever on malformed input.
                     foundAugmentingPath = false;
                     break;
                 }
 
-                // Shift the potentials so the chosen edge becomes tight, keeping every previously
-                // tight edge tight. This is the step that makes the algorithm run in O(n³) instead
-                // of re-deriving the shortest paths from scratch.
                 for (int j = 0; j <= m; j++)
                 {
                     if (visited[j])
                     {
                         rowPotential[matchedRowOfColumn[j]] += delta;
-                        columnPotential[j] -= delta;
+                        if (j > 0) columnPotential[j] -= delta;
                     }
                     else if (slackInitialized[j])
                     {
@@ -176,7 +210,6 @@ public sealed class LinearAssignmentSolver<T>
                 continue;
             }
 
-            // Walk the augmenting path back to the start, flipping matched and unmatched edges.
             while (currentColumn != 0)
             {
                 int predecessor = previousColumn[currentColumn];
@@ -186,27 +219,195 @@ public sealed class LinearAssignmentSolver<T>
             }
         }
 
-        var assignment = new int[rowCount];
-        for (int i = 0; i < rowCount; i++) assignment[i] = -1;
+        return matchedRowOfColumn;
+    }
 
-        for (int j = 1; j <= m; j++)
+    private static int[] SolveHungarianLong(ReadOnlySpan<T> workCost, int n, int m)
+    {
+        ref long workRef = ref Unsafe.As<T, long>(ref MemoryMarshal.GetReference(workCost));
+        var rowPotential = new long[n + 1];
+        var columnPotential = new long[m + 1];
+        var matchedRowOfColumn = new int[m + 1];
+        var previousColumn = new int[m + 1];
+
+        for (int row = 1; row <= n; row++)
         {
-            int matchedRow = matchedRowOfColumn[j];
-            if (matchedRow <= 0 || matchedRow > n) continue;
+            matchedRowOfColumn[0] = row;
+            int currentColumn = 0;
 
-            if (transposed)
+            var minimumSlack = new long[m + 1];
+            var slackInitialized = new bool[m + 1];
+            var visited = new bool[m + 1];
+            for (int j = 0; j <= m; j++)
             {
-                // Working orientation had rows and columns swapped: working row (matchedRow-1) is an
-                // original COLUMN, and working column (j-1) is an original ROW.
-                assignment[j - 1] = matchedRow - 1;
+                minimumSlack[j] = long.MaxValue;
+                previousColumn[j] = -1;
             }
-            else
+
+            bool foundAugmentingPath = true;
+            do
             {
-                assignment[matchedRow - 1] = j - 1;
+                visited[currentColumn] = true;
+                int currentRow = matchedRowOfColumn[currentColumn];
+                int rowOffset = (currentRow - 1) * m;
+                long currentRowPotential = rowPotential[currentRow];
+                long delta = long.MaxValue;
+                bool deltaInitialized = false;
+                int nextColumn = -1;
+
+                for (int j = 1; j <= m; j++)
+                {
+                    if (visited[j]) continue;
+
+                    long reducedCost = Unsafe.Add(ref workRef, rowOffset + (j - 1)) - currentRowPotential - columnPotential[j];
+
+                    if (!slackInitialized[j] || reducedCost < minimumSlack[j])
+                    {
+                        minimumSlack[j] = reducedCost;
+                        slackInitialized[j] = true;
+                        previousColumn[j] = currentColumn;
+                    }
+
+                    if (slackInitialized[j] && (!deltaInitialized || minimumSlack[j] < delta))
+                    {
+                        delta = minimumSlack[j];
+                        deltaInitialized = true;
+                        nextColumn = j;
+                    }
+                }
+
+                if (nextColumn < 0)
+                {
+                    foundAugmentingPath = false;
+                    break;
+                }
+
+                for (int j = 0; j <= m; j++)
+                {
+                    if (visited[j])
+                    {
+                        rowPotential[matchedRowOfColumn[j]] += delta;
+                        if (j > 0) columnPotential[j] -= delta;
+                    }
+                    else if (slackInitialized[j])
+                    {
+                        minimumSlack[j] -= delta;
+                    }
+                }
+
+                currentColumn = nextColumn;
+            }
+            while (matchedRowOfColumn[currentColumn] != 0);
+
+            if (!foundAugmentingPath)
+            {
+                continue;
+            }
+
+            while (currentColumn != 0)
+            {
+                int predecessor = previousColumn[currentColumn];
+                if (predecessor < 0) break;
+                matchedRowOfColumn[currentColumn] = matchedRowOfColumn[predecessor];
+                currentColumn = predecessor;
             }
         }
 
-        return new Vector<int>(assignment);
+        return matchedRowOfColumn;
+    }
+
+    private static int[] SolveHungarianDecimal(ReadOnlySpan<T> workCost, int n, int m)
+    {
+        ref decimal workRef = ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(workCost));
+        var rowPotential = new decimal[n + 1];
+        var columnPotential = new decimal[m + 1];
+        var matchedRowOfColumn = new int[m + 1];
+        var previousColumn = new int[m + 1];
+
+        for (int row = 1; row <= n; row++)
+        {
+            matchedRowOfColumn[0] = row;
+            int currentColumn = 0;
+
+            var minimumSlack = new decimal[m + 1];
+            var slackInitialized = new bool[m + 1];
+            var visited = new bool[m + 1];
+            for (int j = 0; j <= m; j++)
+            {
+                minimumSlack[j] = decimal.MaxValue;
+                previousColumn[j] = -1;
+            }
+
+            bool foundAugmentingPath = true;
+            do
+            {
+                visited[currentColumn] = true;
+                int currentRow = matchedRowOfColumn[currentColumn];
+                int rowOffset = (currentRow - 1) * m;
+                decimal currentRowPotential = rowPotential[currentRow];
+                decimal delta = decimal.MaxValue;
+                bool deltaInitialized = false;
+                int nextColumn = -1;
+
+                for (int j = 1; j <= m; j++)
+                {
+                    if (visited[j]) continue;
+
+                    decimal reducedCost = Unsafe.Add(ref workRef, rowOffset + (j - 1)) - currentRowPotential - columnPotential[j];
+
+                    if (!slackInitialized[j] || reducedCost < minimumSlack[j])
+                    {
+                        minimumSlack[j] = reducedCost;
+                        slackInitialized[j] = true;
+                        previousColumn[j] = currentColumn;
+                    }
+
+                    if (slackInitialized[j] && (!deltaInitialized || minimumSlack[j] < delta))
+                    {
+                        delta = minimumSlack[j];
+                        deltaInitialized = true;
+                        nextColumn = j;
+                    }
+                }
+
+                if (nextColumn < 0)
+                {
+                    foundAugmentingPath = false;
+                    break;
+                }
+
+                for (int j = 0; j <= m; j++)
+                {
+                    if (visited[j])
+                    {
+                        rowPotential[matchedRowOfColumn[j]] += delta;
+                        if (j > 0) columnPotential[j] -= delta;
+                    }
+                    else if (slackInitialized[j])
+                    {
+                        minimumSlack[j] -= delta;
+                    }
+                }
+
+                currentColumn = nextColumn;
+            }
+            while (matchedRowOfColumn[currentColumn] != 0);
+
+            if (!foundAugmentingPath)
+            {
+                continue;
+            }
+
+            while (currentColumn != 0)
+            {
+                int predecessor = previousColumn[currentColumn];
+                if (predecessor < 0) break;
+                matchedRowOfColumn[currentColumn] = matchedRowOfColumn[predecessor];
+                currentColumn = predecessor;
+            }
+        }
+
+        return matchedRowOfColumn;
     }
 
     /// <summary>

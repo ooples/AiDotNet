@@ -156,7 +156,7 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
     private double[] ComputeFeatureScores(Matrix<T> data, Vector<T> target)
     {
         return FeatureSelectionEngineOps.ComputePearsonCorrelations(
-            Engine, NumOps, data, target, useAbsoluteValue: true);
+            Engine, data, target, useAbsoluteValue: true);
     }
 
     private double EvaluateSubset(Matrix<T> data, Vector<T> target, HashSet<int> subset)
@@ -189,7 +189,7 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         if (_selectedIndices is null)
             throw new InvalidOperationException("SBFS has not been fitted.");
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

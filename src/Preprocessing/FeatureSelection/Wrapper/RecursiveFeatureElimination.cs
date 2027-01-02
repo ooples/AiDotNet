@@ -131,12 +131,12 @@ public class RecursiveFeatureElimination<T> : TransformerBase<T, Matrix<T>, Matr
     private double[] DefaultGetImportances(Matrix<T> data, Vector<T> target)
     {
         return FeatureSelectionEngineOps.ComputePearsonCorrelations(
-            Engine, NumOps, data, target, useAbsoluteValue: true);
+            Engine, data, target, useAbsoluteValue: true);
     }
 
     private Matrix<T> ExtractColumns(Matrix<T> data, List<int> indices)
     {
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, indices);
+        return FeatureSelectionEngineOps.SelectColumns(data, indices);
     }
 
     /// <inheritdoc />
@@ -152,7 +152,7 @@ public class RecursiveFeatureElimination<T> : TransformerBase<T, Matrix<T>, Matr
         if (_selectedIndices is null)
             throw new InvalidOperationException("RecursiveFeatureElimination has not been fitted.");
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

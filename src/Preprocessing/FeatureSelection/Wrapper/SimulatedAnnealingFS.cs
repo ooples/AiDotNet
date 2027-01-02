@@ -425,7 +425,7 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
     private double DefaultScorer(Matrix<T> data, Vector<T> target, int[] featureIndices)
     {
         return FeatureSelectionEngineOps.ComputeAverageAbsolutePearsonCorrelation(
-            Engine, NumOps, data, target, featureIndices);
+            Engine, data, target, featureIndices);
     }
 
     /// <inheritdoc />
@@ -466,7 +466,7 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             return result;
         }
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

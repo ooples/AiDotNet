@@ -149,7 +149,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
     {
         if (subset.Count == 0) return double.NegativeInfinity;
 
-        return scorer(FeatureSelectionEngineOps.SelectColumns(Engine, data, subset), target);
+        return scorer(FeatureSelectionEngineOps.SelectColumns(data, subset), target);
     }
 
     private double DefaultScorer(Matrix<T> data, Vector<T> target)
@@ -159,7 +159,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             return double.NegativeInfinity;
 
         double[] correlations = FeatureSelectionEngineOps.ComputePearsonCorrelations(
-            Engine, NumOps, data, target, useAbsoluteValue: true);
+            Engine, data, target, useAbsoluteValue: true);
         double totalCorr = 0;
         for (int j = 0; j < p; j++)
             totalCorr += correlations[j];
@@ -180,7 +180,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         if (_selectedIndices is null)
             throw new InvalidOperationException("SFFS has not been fitted.");
 
-        return FeatureSelectionEngineOps.SelectColumns(Engine, data, _selectedIndices);
+        return FeatureSelectionEngineOps.SelectColumns(data, _selectedIndices);
     }
 
     /// <inheritdoc />

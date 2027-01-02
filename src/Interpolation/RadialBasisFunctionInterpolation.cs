@@ -42,11 +42,6 @@ public partial class RadialBasisFunctionInterpolation<T> : I2DInterpolation<T>
     private Vector<T> _weights;
 
     /// <summary>
-    /// Operations for performing numeric calculations with type T.
-    /// </summary>
-    private readonly INumericOperations<T> _numOps;
-
-    /// <summary>
     /// The matrix decomposition method used to solve the linear system.
     /// </summary>
     private readonly IMatrixDecomposition<T>? _decomposition;
@@ -90,7 +85,6 @@ public partial class RadialBasisFunctionInterpolation<T> : I2DInterpolation<T>
         _x = x;
         _y = y;
         _z = z;
-        _numOps = MathHelper.GetNumericOperations<T>();
         _weights = Vector<T>.Empty();
         _decomposition = decomposition;
         _rbf = rbf ?? new GaussianRBF<T>();
@@ -164,21 +158,37 @@ public partial class RadialBasisFunctionInterpolation<T> : I2DInterpolation<T>
     {
         var engine = AiDotNetEngine.Current;
         int n = _x.Length;
-        int[] shape = [n, n];
-        var xCol = engine.TensorBroadcastTo(_x.AsTensor().Reshape(n, 1), shape);
-        var xRow = engine.TensorBroadcastTo(_x.AsTensor().Reshape(1, n), shape);
-        var yCol = engine.TensorBroadcastTo(_y.AsTensor().Reshape(n, 1), shape);
-        var yRow = engine.TensorBroadcastTo(_y.AsTensor().Reshape(1, n), shape);
-        var dx = engine.TensorSubtract(xCol, xRow);
-        var dy = engine.TensorSubtract(yCol, yRow);
-        var distSq = engine.TensorAdd(engine.TensorMultiply(dx, dx), engine.TensorMultiply(dy, dy));
-        var dist = engine.TensorSqrt(distSq);
-        var distSpan = dist.AsSpan();
         var data = new T[n * n];
 
-        for (int i = 0; i < data.Length; i++)
+        if (n > 0)
         {
-            data[i] = _rbf.Compute(distSpan[i]);
+            const int blockSize = 128;
+            var xTensor = _x.AsTensor();
+            var yTensor = _y.AsTensor();
+            var xRow = xTensor.Reshape(1, n);
+            var yRow = yTensor.Reshape(1, n);
+
+            for (int rowStart = 0; rowStart < n; rowStart += blockSize)
+            {
+                int rows = Math.Min(blockSize, n - rowStart);
+                int[] tileShape = [rows, n];
+                var xBlock = engine.TensorBroadcastTo(engine.TensorNarrow(xTensor, 0, rowStart, rows).Reshape(rows, 1), tileShape);
+                var yBlock = engine.TensorBroadcastTo(engine.TensorNarrow(yTensor, 0, rowStart, rows).Reshape(rows, 1), tileShape);
+                var xRowTile = engine.TensorBroadcastTo(xRow, tileShape);
+                var yRowTile = engine.TensorBroadcastTo(yRow, tileShape);
+
+                var dx = engine.TensorSubtract(xBlock, xRowTile);
+                var dy = engine.TensorSubtract(yBlock, yRowTile);
+                var distSq = engine.TensorAdd(engine.TensorMultiply(dx, dx), engine.TensorMultiply(dy, dy));
+                var dist = engine.TensorSqrt(distSq);
+                var distSpan = dist.AsSpan();
+
+                int baseOffset = rowStart * n;
+                for (int i = 0; i < distSpan.Length; i++)
+                {
+                    data[baseOffset + i] = _rbf.Compute(distSpan[i]);
+                }
+            }
         }
 
         Matrix<T> A = new Tensor<T>(data, [n, n]).ToMatrix();
@@ -186,31 +196,5 @@ public partial class RadialBasisFunctionInterpolation<T> : I2DInterpolation<T>
         // Solve the system
         var decomposition = _decomposition ?? new LuDecomposition<T>(A);
         _weights = MatrixSolutionHelper.SolveLinearSystem(_z, decomposition);
-    }
-
-    /// <summary>
-    /// Calculates the Euclidean distance between two points in 2D space.
-    /// </summary>
-    /// <param name="x1">The x-coordinate of the first point.</param>
-    /// <param name="y1">The y-coordinate of the first point.</param>
-    /// <param name="x2">The x-coordinate of the second point.</param>
-    /// <param name="y2">The y-coordinate of the second point.</param>
-    /// <returns>The distance between the two points.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method calculates the straight-line distance between two points
-    /// using the Pythagorean theorem (a² + b² = c²).
-    /// </para>
-    /// <para>
-    /// The distance is used by the radial basis functions, which create "bumps" that depend
-    /// on how far a point is from the center of the bump.
-    /// </para>
-    /// </remarks>
-    private T CalculateDistance(T x1, T y1, T x2, T y2)
-    {
-        T dx = _numOps.Subtract(x1, x2);
-        T dy = _numOps.Subtract(y1, y2);
-
-        return _numOps.Sqrt(_numOps.Add(_numOps.Multiply(dx, dx), _numOps.Multiply(dy, dy)));
     }
 }

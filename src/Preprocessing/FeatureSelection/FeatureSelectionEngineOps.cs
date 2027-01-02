@@ -1,6 +1,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.Interfaces;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing.FeatureSelection;
@@ -11,36 +11,58 @@ namespace AiDotNet.Preprocessing.FeatureSelection;
 internal static class FeatureSelectionEngineOps
 {
     /// <summary>
-    /// Gathers the specified columns from <paramref name="data"/> using <see cref="IEngine.TensorGather{T}"/>.
+    /// Extracts the specified columns from <paramref name="data"/> into a new matrix.
     /// </summary>
-    internal static Matrix<T> SelectColumns<T>(IEngine engine, Matrix<T> data, int[] selectedIndices)
+    internal static Matrix<T> SelectColumns<T>(Matrix<T> data, int[] selectedIndices)
     {
         int numRows = data.Rows;
         int numCols = selectedIndices.Length;
+        int srcCols = data.Columns;
+        for (int j = 0; j < numCols; j++)
+        {
+            if ((uint)selectedIndices[j] >= (uint)srcCols)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(selectedIndices),
+                    $"Column index {selectedIndices[j]} is out of range [0, {srcCols}).");
+            }
+        }
+
         if (numRows == 0 || numCols == 0)
         {
             return new Matrix<T>(numRows, numCols);
         }
 
-        var indicesTensor = Vector<int>.Wrap(selectedIndices).AsTensor();
-        return engine.TensorGather(Tensor<T>.FromMatrix(data), indicesTensor, axis: 1).ToMatrix();
+        var result = new Matrix<T>(numRows, numCols);
+        var src = data.AsSpan();
+        var dst = result.AsWritableSpan();
+        for (int r = 0; r < numRows; r++)
+        {
+            int srcOffset = r * srcCols;
+            int dstOffset = r * numCols;
+            for (int j = 0; j < numCols; j++)
+            {
+                dst[dstOffset + j] = src[srcOffset + selectedIndices[j]];
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
-    /// Gathers the specified columns from <paramref name="data"/> using <see cref="IEngine.TensorGather{T}"/>.
+    /// Extracts the specified columns from <paramref name="data"/> into a new matrix.
     /// </summary>
-    internal static Matrix<T> SelectColumns<T>(IEngine engine, Matrix<T> data, List<int> selectedIndices)
+    internal static Matrix<T> SelectColumns<T>(Matrix<T> data, List<int> selectedIndices)
     {
-        return SelectColumns(engine, data, selectedIndices.ToArray());
+        return SelectColumns(data, selectedIndices.ToArray());
     }
 
     /// <summary>
     /// Computes Pearson correlations between each column of <paramref name="data"/> and <paramref name="target"/>
-    /// using vectorized <see cref="IEngine"/> tensor operations.
+    /// using vectorized double-precision <see cref="IEngine"/> tensor operations.
     /// </summary>
     internal static double[] ComputePearsonCorrelations<T>(
         IEngine engine,
-        INumericOperations<T> numOps,
         Matrix<T> data,
         Vector<T> target,
         bool useAbsoluteValue)
@@ -53,13 +75,14 @@ internal static class FeatureSelectionEngineOps
             return scores;
         }
 
-        var xTensor = Tensor<T>.FromMatrix(data);
-        var yTensor = Tensor<T>.FromVector(target);
+        using var noGrad = new NoGradScope<double>();
+        var xTensor = new Tensor<double>(ConversionsHelper.ToDoubles<T>(data.AsSpan()), new[] { n, p });
+        var yTensor = new Tensor<double>(ConversionsHelper.ToDoubles<T>(target.AsSpan()), new[] { n });
 
         var yMean = engine.ReduceMean(yTensor, new[] { 0 }, keepDims: true);
         var yDiff = engine.TensorSubtract(yTensor, engine.TensorBroadcastTo(yMean, new[] { n }));
         var syyTensor = engine.ReduceSum(engine.TensorMultiply(yDiff, yDiff), new[] { 0 }, keepDims: false);
-        double syy = numOps.ToDouble(syyTensor.AsSpan()[0]);
+        double syy = syyTensor.Contiguous().AsSpan()[0];
         if (syy <= 1e-10)
         {
             return scores;
@@ -71,8 +94,8 @@ internal static class FeatureSelectionEngineOps
         var yDiffCol = engine.TensorBroadcastTo(yDiff.Reshape(new[] { n, 1 }), new[] { n, p });
         var sxyTensor = engine.ReduceSum(engine.TensorMultiply(xDiff, yDiffCol), new[] { 0 }, keepDims: false);
 
-        double[] sxxValues = ConversionsHelper.ToDoubles<T>(sxxTensor.AsSpan());
-        double[] sxyValues = ConversionsHelper.ToDoubles<T>(sxyTensor.AsSpan());
+        var sxxValues = sxxTensor.Contiguous().AsSpan();
+        var sxyValues = sxyTensor.Contiguous().AsSpan();
 
         for (int j = 0; j < p; j++)
         {
@@ -92,7 +115,6 @@ internal static class FeatureSelectionEngineOps
     /// </summary>
     internal static double ComputeAverageAbsolutePearsonCorrelation<T>(
         IEngine engine,
-        INumericOperations<T> numOps,
         Matrix<T> data,
         Vector<T> target,
         int[] featureIndices)
@@ -102,8 +124,8 @@ internal static class FeatureSelectionEngineOps
             return double.NegativeInfinity;
         }
 
-        var subset = SelectColumns(engine, data, featureIndices);
-        double[] correlations = ComputePearsonCorrelations(engine, numOps, subset, target, useAbsoluteValue: true);
+        var subset = SelectColumns(data, featureIndices);
+        double[] correlations = ComputePearsonCorrelations(engine, subset, target, useAbsoluteValue: true);
         double total = 0.0;
         for (int j = 0; j < correlations.Length; j++)
         {
