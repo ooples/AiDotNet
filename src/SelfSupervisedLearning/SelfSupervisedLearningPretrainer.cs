@@ -46,9 +46,13 @@ internal static class SelfSupervisedLearningPretrainer
                 steps++;
             }
 
-            T meanLoss = batchLosses.Count > 0
-                ? engine.TensorMean(Tensor<T>.FromVector(new Vector<T>(batchLosses)))
-                : zero;
+            T meanLoss;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                meanLoss = batchLosses.Count > 0
+                    ? engine.TensorMean(Tensor<T>.FromVector(new Vector<T>(batchLosses)))
+                    : zero;
+            }
             epochLossValues.Add(meanLoss);
         }
 

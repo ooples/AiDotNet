@@ -240,6 +240,12 @@ public class ClipImagePreprocessor<T>
                 // Too many channels -> take first 3
                 return TakeFirstChannels(image, 3);
             }
+            else if (dim0 != 3)
+            {
+                throw new ArgumentException(
+                    $"Unsupported channel count {dim0}. Expected 1, 3, or more channels for CLIP image preprocessing.",
+                    nameof(image));
+            }
             return image;
         }
     }
@@ -378,6 +384,12 @@ public class ClipImagePreprocessor<T>
     private Tensor<T> NormalizePixels(Tensor<T> image)
     {
         int channels = image.Shape[0];
+        if (channels != _mean.Length || channels != _std.Length)
+        {
+            throw new ArgumentException(
+                $"Expected {_mean.Length} channels for normalization, got {channels}.",
+                nameof(image));
+        }
 
         // Detect if values are 0-255 or 0-1
         T maxVal = FindMax(image);

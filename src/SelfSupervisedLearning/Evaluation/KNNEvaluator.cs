@@ -258,7 +258,12 @@ public partial class KNNEvaluator<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     private static (int index, T distance)[] TakeTopNeighbors(int[] order, ReadOnlySpan<T> distances, int k)
     {
-        int take = Math.Min(k, order.Length);
+        int take = Math.Max(0, Math.Min(k, order.Length));
+        if (take == 0)
+        {
+            return Array.Empty<(int index, T distance)>();
+        }
+
         var neighbors = new (int index, T distance)[take];
         for (int j = 0; j < take; j++)
         {

@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Kernels;
@@ -239,8 +241,13 @@ public class MaternKernel<T> : IKernelFunction<T>
         }
         else
         {
-            var diff = generalEngine.Subtract(x1, x2);
-            r = Math.Sqrt(_numOps.ToDouble(generalEngine.DotProduct(diff, diff)));
+            using (new NoGradScope<double>())
+            {
+                var x1Double = new Vector<double>(ConversionsHelper.ToDoubles<T>(x1.AsSpan()));
+                var x2Double = new Vector<double>(ConversionsHelper.ToDoubles<T>(x2.AsSpan()));
+                var diff = generalEngine.Subtract(x1Double, x2Double);
+                r = Math.Sqrt(generalEngine.DotProduct(diff, diff));
+            }
         }
 
         double result = ComputeMatern(r);

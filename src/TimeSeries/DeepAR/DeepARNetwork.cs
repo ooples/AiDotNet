@@ -404,10 +404,35 @@ internal sealed class DeepARNetwork<T>
         Tensor<T>? covariateTensor = null;
         if (covariates is not null)
         {
+            int covBatch = covariates.GetLength(0);
+            int covSteps = covariates.GetLength(1);
             int c = covariates.GetLength(2);
-            var rawCov = new double[batch * steps * c];
-            Buffer.BlockCopy(covariates, 0, rawCov, 0, rawCov.Length * sizeof(double));
-            covariateTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rawCov), new[] { batch, steps, c });
+            if (covBatch < batch || covSteps < steps)
+            {
+                throw new ArgumentException(
+                    $"Covariates must have at least [{batch}, {steps}, {c}] elements, got [{covBatch}, {covSteps}, {c}].",
+                    nameof(covariates));
+            }
+
+            if (steps > 0)
+            {
+                var rawCov = new double[batch * steps * c];
+                if (covSteps == steps)
+                {
+                    Buffer.BlockCopy(covariates, 0, rawCov, 0, rawCov.Length * sizeof(double));
+                }
+                else
+                {
+                    int rowBytes = steps * c * sizeof(double);
+                    int srcStrideBytes = covSteps * c * sizeof(double);
+                    for (int b = 0; b < batch; b++)
+                    {
+                        Buffer.BlockCopy(covariates, b * srcStrideBytes, rawCov, b * rowBytes, rowBytes);
+                    }
+                }
+
+                covariateTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rawCov), new[] { batch, steps, c });
+            }
         }
         return Loss(tensor, covariateTensor, conditioning, training, random, items);
     }
@@ -481,7 +506,8 @@ internal sealed class DeepARNetwork<T>
         {
             var top = Step(Input(previous, scale, futureCovariates, h, embedding), state, training, random);
             steps[h] = Location(Parameters(top, scale));
-            previous = ConversionsHelper.ToDoubles<T>(steps[h].AsSpan());
+            var stepTensor = steps[h];
+            previous = ConversionsHelper.ToDoubles<T>((stepTensor.IsContiguous ? stepTensor : stepTensor.Contiguous()).AsSpan());
         }
         return horizon == 1 ? steps[0] : _engine.TensorConcatenate(steps, 1);
     }

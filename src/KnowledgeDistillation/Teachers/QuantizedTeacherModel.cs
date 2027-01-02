@@ -97,8 +97,8 @@ public class QuantizedTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T
         if (vector.Length == 0)
             return new Vector<T>(0);
 
-        double scaleVal = Convert.ToDouble(_scale);
-        double zpVal = Convert.ToDouble(_zeroPoint);
+        double scaleVal = NumOps.ToDouble(_scale);
+        double zpVal = NumOps.ToDouble(_zeroPoint);
         double qmin = _symmetric ? -(1 << (_quantizationBits - 1)) : 0;
         double qmax = _symmetric ? (1 << (_quantizationBits - 1)) - 1 : (1 << _quantizationBits) - 1;
 

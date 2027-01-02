@@ -436,6 +436,7 @@ public class SelfSupervisedLearningSession<T>
         }
 
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         var validationFeatures = _method.Encode(validationData);
         var numVal = validationFeatures.Shape[0];
         var numTrain = _cachedTrainingFeatures.Shape[0];
@@ -448,7 +449,7 @@ public class SelfSupervisedLearningSession<T>
 
         int correctCount = 0;
         var distances = new (double distance, int label)[numTrain];
-        int topK = Math.Min(k, numTrain);
+        int topK = Math.Max(0, Math.Min(k, numTrain));
 
         for (int v = 0; v < numVal; v++)
         {
@@ -459,8 +460,10 @@ public class SelfSupervisedLearningSession<T>
             {
                 int count = Math.Min(chunkRows, numTrain - start);
                 var trainChunk = Engine.TensorSlice(_cachedTrainingFeatures, new[] { start, 0 }, new[] { count, dim }).Cast<double>();
-                var diff = Engine.TensorSubtract(vRow, trainChunk);
-                var distChunk = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false).AsSpan();
+                var vRowBroadcast = count == 1 ? vRow : Engine.TensorBroadcastTo(vRow, new[] { count, dim });
+                var diff = Engine.TensorSubtract(vRowBroadcast, trainChunk);
+                var distTensor = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
+                var distChunk = (distTensor.IsContiguous ? distTensor : distTensor.Contiguous()).AsSpan();
 
                 for (int t = 0; t < count; t++)
                 {

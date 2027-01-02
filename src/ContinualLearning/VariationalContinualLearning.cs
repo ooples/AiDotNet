@@ -273,10 +273,16 @@ public class VariationalContinualLearning<T> : IContinualLearningStrategy<T>
         }
 
         // Sample from N(μ, σ²) using reparameterization trick: w = μ + σ * ε
-        var epsilon = new Tensor<double>(epsDoubles, new[] { n }).Cast<T>();
-        var sigma = Engine.TensorSqrt(Engine.TensorExp(Head(_posteriorLogVar, n)));
-        var samples = Engine.TensorAdd(_posteriorMean.AsTensor(), Engine.TensorMultiply(sigma, epsilon));
-        return samples.AsVector();
+        // Compute σ = exp(0.5 * logVar) in double precision to avoid exp(logVar) overflow in Half/float.
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var epsilon = new Tensor<double>(epsDoubles, new[] { n }).Cast<T>();
+            var logVarDouble = Head(_posteriorLogVar, n).Cast<double>();
+            var sigma = Engine.TensorExp(Engine.TensorMultiplyScalar(logVarDouble, 0.5)).Cast<T>();
+            var samples = Engine.TensorAdd(_posteriorMean.AsTensor(), Engine.TensorMultiply(sigma, epsilon));
+            return samples.AsVector();
+        }
     }
 
     /// <summary>

@@ -448,7 +448,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         var input = new Tensor<T>(new[] { m, L }, new Vector<T>(inputData));
         var pred = RunForwardBatched(input);
         if (pred is null) return double.NaN;
-        var predD = ConversionsHelper.ToDoubles<T>(pred.AsSpan());
+        var predContiguous = pred.IsContiguous ? pred : pred.Contiguous();
+        var predD = ConversionsHelper.ToDoubles<T>(predContiguous.AsSpan());
         var targetD = ConversionsHelper.ToDoubles<T>(targetData);
         double sum = 0.0;
         int n = predD.Length;

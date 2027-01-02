@@ -249,10 +249,15 @@ public class ProgressiveNeuralNetworks<T, TInput, TOutput> : ContinualLearningSt
             raw[i] = RandomHelper.ThreadSafeRandom.NextDouble();
         }
 
-        double scale = Convert.ToDouble(_lateralInitScale);
-        var rawTensor = new Tensor<double>(raw, new[] { size });
-        var scaled = Engine.TensorMultiplyScalar(Engine.TensorSubtractScalar(rawTensor, 0.5), 2.0 * scale);
-        return scaled.Cast<T>().AsVector();
+        double scale = NumOps.ToDouble(_lateralInitScale);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>())
+        {
+            var rawTensor = new Tensor<double>(raw, new[] { size });
+            var centered = Engine.TensorMultiplyScalar(Engine.TensorSubtractScalar(rawTensor, 0.5), 2.0);
+            var scaled = Engine.TensorMultiplyScalar(centered, scale);
+            return scaled.Cast<T>().AsVector();
+        }
     }
 
     /// <inheritdoc/>
