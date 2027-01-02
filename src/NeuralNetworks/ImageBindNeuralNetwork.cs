@@ -485,15 +485,9 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
 
     private void InitializeMatrix(Tensor<T>? matrix, Random random, double scale)
     {
-        if (matrix is null) return;
+        if (matrix is null || matrix.Length == 0) return;
 
-        for (int i = 0; i < matrix.Shape[0]; i++)
-        {
-            for (int j = 0; j < matrix.Shape[1]; j++)
-            {
-                matrix[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-            }
-        }
+        ConversionsHelper.FillFromSamples(matrix.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
     }
 
     #endregion
@@ -624,16 +618,15 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
     /// <inheritdoc/>
     public T ComputeCrossModalSimilarity(Vector<T> embedding1, Vector<T> embedding2)
     {
-        T similarity = NumOps.Zero;
         int length = Math.Min(embedding1.Length, embedding2.Length);
-
-        for (int i = 0; i < length; i++)
+        if (length <= 0)
         {
-            similarity = NumOps.Add(similarity,
-                NumOps.Multiply(embedding1[i], embedding2[i]));
+            return NumOps.Zero;
         }
 
-        return similarity;
+        var left = embedding1.Length == length ? embedding1 : embedding1.GetSubVector(0, length);
+        var right = embedding2.Length == length ? embedding2 : embedding2.GetSubVector(0, length);
+        return Engine.DotProduct(left, right);
     }
 
     /// <inheritdoc/>
@@ -643,17 +636,18 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         int topK = 10)
     {
         var embeddings = targetEmbeddings.ToList();
-        var scores = new List<(int Index, T Score)>();
+        var rawScores = new T[embeddings.Count];
 
         for (int i = 0; i < embeddings.Count; i++)
         {
-            var similarity = ComputeCrossModalSimilarity(queryEmbedding, embeddings[i]);
-            scores.Add((i, similarity));
+            rawScores[i] = ComputeCrossModalSimilarity(queryEmbedding, embeddings[i]);
         }
 
-        return scores
-            .OrderByDescending(s => NumOps.ToDouble(s.Score))
-            .Take(topK);
+        var sortKeys = ConversionsHelper.ToDoubles<T>(rawScores);
+        return Enumerable.Range(0, rawScores.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Take(topK)
+            .Select(i => (Index: i, Score: rawScores[i]));
     }
 
     /// <inheritdoc/>
@@ -741,18 +735,19 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
     {
         var dataEmbedding = GetEmbedding(modality, data);
         var descriptions = candidateDescriptions.ToList();
-        var scores = new List<(string Description, T Score)>();
+        var rawScores = new T[descriptions.Count];
 
-        foreach (var description in descriptions)
+        for (int i = 0; i < descriptions.Count; i++)
         {
-            var textEmbedding = GetTextEmbedding(description);
-            var similarity = ComputeCrossModalSimilarity(dataEmbedding, textEmbedding);
-            scores.Add((description, similarity));
+            var textEmbedding = GetTextEmbedding(descriptions[i]);
+            rawScores[i] = ComputeCrossModalSimilarity(dataEmbedding, textEmbedding);
         }
 
-        return scores
-            .OrderByDescending(s => NumOps.ToDouble(s.Score))
-            .Take(topK);
+        var sortKeys = ConversionsHelper.ToDoubles<T>(rawScores);
+        return Enumerable.Range(0, rawScores.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Take(topK)
+            .Select(i => (Description: descriptions[i], Score: rawScores[i]));
     }
 
     /// <inheritdoc/>
@@ -824,9 +819,10 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         }
 
         var result = new Vector<T>(embeddingDim);
-        for (int i = 0; i < embeddingDim; i++)
+        if (embeddingDim > 0)
         {
-            result[i] = encoded[i];
+            var contiguous = encoded.IsContiguous ? encoded : encoded.Contiguous();
+            contiguous.AsSpan().Slice(0, embeddingDim).CopyTo(result.AsWritableSpan());
         }
 
         return result;
@@ -930,17 +926,14 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         var encoded = _tokenizer.Encode(text);
         var inputIds = encoded.TokenIds;
 
-        var paddedIds = new List<int>();
-        for (int i = 0; i < _maxSequenceLength; i++)
+        var paddedIds = new int[_maxSequenceLength];
+        int copyLen = Math.Min(_maxSequenceLength, inputIds.Count);
+        for (int i = 0; i < copyLen; i++)
         {
-            paddedIds.Add(i < inputIds.Count ? inputIds[i] : 0);
+            paddedIds[i] = inputIds[i];
         }
 
-        var tokenTensor = Tensor<T>.CreateDefault([_maxSequenceLength], NumOps.Zero);
-        for (int i = 0; i < _maxSequenceLength; i++)
-        {
-            tokenTensor[i] = NumOps.FromDouble(paddedIds[i]);
-        }
+        var tokenTensor = new Tensor<int>(paddedIds, [_maxSequenceLength]).Cast<T>();
 
         var embedded = _textTokenEmbedding.Forward(tokenTensor);
         var positioned = AddPositionalEmbeddings(embedded, _textPositionalEmbeddings);
@@ -1125,17 +1118,13 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         int height = image.Shape[1];
         int width = image.Shape[2];
 
-        var inputArray = new float[1 * channels * height * width];
-        int idx = 0;
-        for (int c = 0; c < channels; c++)
+        int expectedLength = channels * height * width;
+        var contiguous = image.IsContiguous ? image : image.Contiguous();
+        var doubles = ConversionsHelper.ToDoubles(contiguous.AsSpan().Slice(0, expectedLength));
+        var inputArray = new float[expectedLength];
+        for (int i = 0; i < expectedLength; i++)
         {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    inputArray[idx++] = (float)NumOps.ToDouble(image[c, h, w]);
-                }
-            }
+            inputArray[i] = (float)doubles[i];
         }
 
         var inputTensor = new OnnxTensors.DenseTensor<float>(inputArray, [1, channels, height, width]);
@@ -1194,14 +1183,13 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         configuration.Graphs[OnnxModelRole.AudioEncoder].RequireInput("input_values",
             OnnxTensors.TensorElementType.Float, 1, 1, melBins, timeSteps);
 
-        var inputArray = new float[1 * 1 * melBins * timeSteps];
-        int idx = 0;
-        for (int m = 0; m < melBins; m++)
+        int expectedLength = melBins * timeSteps;
+        var contiguous = melSpec.IsContiguous ? melSpec : melSpec.Contiguous();
+        var doubles = ConversionsHelper.ToDoubles(contiguous.AsSpan().Slice(0, expectedLength));
+        var inputArray = new float[expectedLength];
+        for (int i = 0; i < expectedLength; i++)
         {
-            for (int t = 0; t < timeSteps; t++)
-            {
-                inputArray[idx++] = (float)NumOps.ToDouble(melSpec[m, t]);
-            }
+            inputArray[i] = (float)doubles[i];
         }
 
         var inputTensor = new OnnxTensors.DenseTensor<float>(inputArray, [1, 1, melBins, timeSteps]);
@@ -1536,9 +1524,9 @@ public partial class ImageBindNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         {
             var embedding = EncodeImageOnnx(input);
             var result = Tensor<T>.CreateDefault([1, embedding.Length], NumOps.Zero);
-            for (int i = 0; i < embedding.Length; i++)
+            if (embedding.Length > 0)
             {
-                result[0, i] = embedding[i];
+                embedding.AsSpan().CopyTo(result.AsWritableSpan());
             }
             return result;
         });

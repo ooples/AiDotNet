@@ -137,6 +137,7 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         int pixelsPerImage = _imageSize * _imageSize * 3;
         var featuresData = new T[totalSamples * pixelsPerImage];
         var labelsData = new T[totalSamples * _maxDetections * 5];
+        var detBuffer = new double[_maxDetections * 5];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -171,6 +172,8 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
                 var objects = doc.Root?.Elements("object").ToList() ?? new List<XElement>();
                 int labelOffset = i * _maxDetections * 5;
                 int detCount = Math.Min(objects.Count, _maxDetections);
+                int count = detCount * 5;
+                Array.Clear(detBuffer, 0, count);
 
                 for (int d = 0; d < detCount; d++)
                 {
@@ -185,13 +188,20 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
                         double xmax = double.Parse(bndbox.Element("xmax")?.Value ?? "0", System.Globalization.CultureInfo.InvariantCulture) / imgWidth;
                         double ymax = double.Parse(bndbox.Element("ymax")?.Value ?? "0", System.Globalization.CultureInfo.InvariantCulture) / imgHeight;
 
-                        int dOffset = labelOffset + d * 5;
-                        labelsData[dOffset + 0] = NumOps.FromDouble(classIdx);
-                        labelsData[dOffset + 1] = NumOps.FromDouble(xmin);
-                        labelsData[dOffset + 2] = NumOps.FromDouble(ymin);
-                        labelsData[dOffset + 3] = NumOps.FromDouble(xmax - xmin); // width
-                        labelsData[dOffset + 4] = NumOps.FromDouble(ymax - ymin); // height
+                        int dOffset = d * 5;
+                        detBuffer[dOffset + 0] = classIdx;
+                        detBuffer[dOffset + 1] = xmin;
+                        detBuffer[dOffset + 2] = ymin;
+                        detBuffer[dOffset + 3] = xmax - xmin; // width
+                        detBuffer[dOffset + 4] = ymax - ymin; // height
                     }
+                }
+
+                if (count > 0)
+                {
+                    ConversionsHelper.FromDoubles<T>(
+                        new ReadOnlySpan<double>(detBuffer, 0, count),
+                        labelsData.AsSpan(labelOffset, count));
                 }
             }
         }

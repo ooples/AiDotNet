@@ -14,7 +14,6 @@ namespace AiDotNet.Helpers;
 /// </remarks>
 internal sealed class TorchStateDictLoader<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly AiDotNet.ModelLoading.TorchTensorSource _source;
     private readonly IEngine _engine;
     private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
@@ -52,7 +51,8 @@ internal sealed class TorchStateDictLoader<T>
     {
         if (target.Length != values.Length)
             throw new InvalidOperationException($"'{name}': the layer holds {target.Length} values, the checkpoint {values.Length}.");
-        for (int i = 0; i < values.Length; i++) target.SetFlat(i, NumOps.FromDouble(values[i]));
+        if (values.Length > 0)
+            ConversionsHelper.FromDoubles<T>(values, target.AsWritableSpan());
         _engine.InvalidatePersistentTensor(target);
     }
 

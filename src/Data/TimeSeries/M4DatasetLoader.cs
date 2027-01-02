@@ -415,7 +415,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
 
             // Remove quotes from series ID (e.g., "Y1" -> Y1)
             var seriesId = parts[0].Trim('"');
-            var values = new List<T>();
+            var rawValues = new List<double>();
 
             for (int j = 1; j < parts.Length; j++)
             {
@@ -424,12 +424,13 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
 
                 if (double.TryParse(valueStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
                 {
-                    values.Add(NumOps.FromDouble(value));
+                    rawValues.Add(value);
                 }
             }
 
-            if (values.Count > 0)
+            if (rawValues.Count > 0)
             {
+                var values = ConversionsHelper.FromDoubles<T>(rawValues.ToArray());
                 series.Add(new M4TimeSeries<T>(seriesId, values, _frequency));
             }
         }

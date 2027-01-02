@@ -137,7 +137,7 @@ public partial class VisionMambaModel<T> : ImageClassifierModelLayoutBase<T>
         // segm_init_weights: N(0, 0.02²) truncated at ±2, zero bias.
         var w = TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(random, _options.NumClasses * _configuration.Dim, 0.02);
         TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Classifier, _configuration.Dim, _options.NumClasses,
-            w.ToArray().Select(v => NumOps.ToDouble(v)).ToArray(), new double[_options.NumClasses]);
+            ConversionsHelper.ToDoubles<T>(w.AsSpan()), new double[_options.NumClasses]);
         Layers.AddRange(layers);
     }
 

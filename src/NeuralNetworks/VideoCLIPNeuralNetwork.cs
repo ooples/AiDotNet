@@ -385,15 +385,9 @@ public partial class VideoCLIPNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
 
     private void InitializeMatrix(Tensor<T>? matrix, Random random, double scale)
     {
-        if (matrix is null) return;
+        if (matrix is null || matrix.Length == 0) return;
 
-        for (int i = 0; i < matrix.Shape[0]; i++)
-        {
-            for (int j = 0; j < matrix.Shape[1]; j++)
-            {
-                matrix[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-            }
-        }
+        ConversionsHelper.FillFromSamples(matrix.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
     }
 
     #endregion
@@ -1607,7 +1601,6 @@ public partial class VideoCLIPNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
 
     private static void SerializeMatrix(BinaryWriter writer, Tensor<T>? matrix)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         if (matrix is null)
         {
             writer.Write(0);
@@ -1616,22 +1609,30 @@ public partial class VideoCLIPNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         }
         writer.Write(matrix.Shape[0]);
         writer.Write(matrix.Shape[1]);
-        for (int r = 0; r < matrix.Shape[0]; r++)
-            for (int c = 0; c < matrix.Shape[1]; c++)
-                writer.Write(ops.ToDouble(matrix[r, c]));
+        var contiguous = matrix.IsContiguous ? matrix : matrix.Contiguous();
+        if (contiguous.Length > 0)
+        {
+            var doubles = ConversionsHelper.ToDoubles(contiguous.AsSpan());
+            for (int i = 0; i < doubles.Length; i++)
+                writer.Write(doubles[i]);
+        }
     }
 
     private static Tensor<T>? DeserializeMatrix(BinaryReader reader)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int rows = reader.ReadInt32();
         int cols = reader.ReadInt32();
         if (rows == 0 && cols == 0)
             return null;
         var matrix = new Tensor<T>([rows, cols]);
-        for (int r = 0; r < rows; r++)
-            for (int c = 0; c < cols; c++)
-                matrix[r, c] = ops.FromDouble(reader.ReadDouble());
+        int count = matrix.Length;
+        if (count > 0)
+        {
+            var doubles = new double[count];
+            for (int i = 0; i < count; i++)
+                doubles[i] = reader.ReadDouble();
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(doubles), matrix.AsWritableSpan());
+        }
         return matrix;
     }
 
@@ -1737,17 +1738,7 @@ public partial class VideoCLIPNeuralNetwork<T> : MultimodalModelLayoutBase<T>, I
         }
 
         var tensor = new Tensor<T>(new[] { channels, size, size });
-        int idx = 0;
-        for (int c = 0; c < channels; c++)
-        {
-            for (int h = 0; h < size; h++)
-            {
-                for (int w = 0; w < size; w++)
-                {
-                    tensor[c, h, w] = NumOps.FromDouble(imageData[idx++]);
-                }
-            }
-        }
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(imageData), tensor.AsWritableSpan());
         return tensor;
     }
 

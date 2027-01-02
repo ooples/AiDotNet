@@ -40,8 +40,6 @@ internal sealed record SelfOrganizingMapConfiguration(int Width, int Height, int
 /// </remarks>
 internal sealed class SelfOrganizingMapCore<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     public SelfOrganizingMapCore(SelfOrganizingMapConfiguration configuration, Tensor<T>? codebook = null)
     {
         Configuration = configuration;
@@ -108,24 +106,40 @@ internal sealed class SelfOrganizingMapCore<T>
     {
         int d = Configuration.InputDimension;
         var codebook = Codebook.AsSpan();
-        int best = 0;
-        double bestDistance = double.PositiveInfinity;
-        Vector<T>? inputVector = distance is null ? null : new Vector<T>(input.ToArray());
-        for (int n = 0; n < Configuration.Neurons; n++)
+        if (distance is not null)
         {
-            double value;
-            if (distance is null)
+            var inputVector = new Vector<T>(input.ToArray());
+            var customDistances = new T[Configuration.Neurons];
+            for (int n = 0; n < Configuration.Neurons; n++)
             {
-                value = 0;
-                for (int j = 0; j < d; j++)
+                customDistances[n] = distance(inputVector, new Vector<T>(codebook.Slice(n * d, d).ToArray()));
+            }
+            var distanceValues = ConversionsHelper.ToDoubles<T>(customDistances);
+            int bestCustom = 0;
+            double bestCustomDistance = double.PositiveInfinity;
+            for (int n = 0; n < distanceValues.Length; n++)
+            {
+                if (distanceValues[n] < bestCustomDistance)
                 {
-                    double diff = NumOps.ToDouble(input[j]) - NumOps.ToDouble(codebook[n * d + j]);
-                    value += diff * diff;
+                    bestCustomDistance = distanceValues[n];
+                    bestCustom = n;
                 }
             }
-            else
+            return bestCustom;
+        }
+
+        var inputDoubles = ConversionsHelper.ToDoubles<T>(input.Slice(0, d));
+        var codebookDoubles = ConversionsHelper.ToDoubles<T>(codebook);
+        int best = 0;
+        double bestDistance = double.PositiveInfinity;
+        for (int n = 0; n < Configuration.Neurons; n++)
+        {
+            double value = 0.0;
+            int rowOffset = n * d;
+            for (int j = 0; j < d; j++)
             {
-                value = NumOps.ToDouble(distance(inputVector!, new Vector<T>(codebook.Slice(n * d, d).ToArray())));
+                double diff = inputDoubles[j] - codebookDoubles[rowOffset + j];
+                value += diff * diff;
             }
             if (value < bestDistance)
             {
@@ -146,20 +160,28 @@ internal sealed class SelfOrganizingMapCore<T>
         int winner = BestMatchingUnit(input, distance);
         double rate = LearningRate(step), radius = Radius(step);
         int d = Configuration.InputDimension;
-        var codebook = Codebook.AsWritableSpan();
-        var direction = new Vector<T>(Configuration.Neurons * d);
+        int total = Configuration.Neurons * d;
+        var codebookSpan = Codebook.AsWritableSpan();
+        var codebookDoubles = ConversionsHelper.ToDoubles<T>(codebookSpan);
+        var inputDoubles = ConversionsHelper.ToDoubles<T>(input.Slice(0, d));
+        var directionDoubles = new double[total];
         for (int n = 0; n < Configuration.Neurons; n++)
         {
             double h = Neighborhood(GridDistance(winner, n), radius);
             if (h == 0.0) continue;
+            int rowOffset = n * d;
             for (int j = 0; j < d; j++)
             {
-                int k = n * d + j;
-                double w = NumOps.ToDouble(codebook[k]), x = NumOps.ToDouble(input[j]);
-                direction[k] = NumOps.FromDouble(h * (w - x));
-                codebook[k] = NumOps.FromDouble(w + rate * h * (x - w));
+                int k = rowOffset + j;
+                double w = codebookDoubles[k], x = inputDoubles[j];
+                directionDoubles[k] = h * (w - x);
+                codebookDoubles[k] = w + rate * h * (x - w);
             }
+            ConversionsHelper.FromDoubles<T>(
+                new ReadOnlySpan<double>(codebookDoubles, rowOffset, d),
+                codebookSpan.Slice(rowOffset, d));
         }
+        var direction = new Vector<T>(ConversionsHelper.FromDoubles<T>(directionDoubles));
         return (winner, direction);
     }
 
@@ -168,13 +190,14 @@ internal sealed class SelfOrganizingMapCore<T>
     public void InitializeWithinRange(double[] minimum, double[] maximum, Random random)
     {
         int d = Configuration.InputDimension;
-        var codebook = Codebook.AsWritableSpan();
+        var values = new double[Configuration.Neurons * d];
         for (int n = 0; n < Configuration.Neurons; n++)
             for (int j = 0; j < d; j++)
             {
                 double range = maximum[j] - minimum[j];
                 if (range < 1e-10) range = 1.0;
-                codebook[n * d + j] = NumOps.FromDouble(minimum[j] + random.NextDouble() * range);
+                values[n * d + j] = minimum[j] + random.NextDouble() * range;
             }
+        ConversionsHelper.FromDoubles<T>(values, Codebook.AsWritableSpan());
     }
 }

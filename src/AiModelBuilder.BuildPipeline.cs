@@ -351,16 +351,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var trueLabels = TryExtractClusterGroundTruth(preparedY, data.Rows);
             var evaluation = evaluator.EvaluateAll(data, labels, trueLabels);
 
-            var numOps = MathHelper.GetNumericOperations<T>();
-            foreach (var kv in evaluation.InternalMetrics)
-            {
-                result.SetConfiguredMetric(kv.Key, numOps.FromDouble(kv.Value));
-            }
-
-            foreach (var kv in evaluation.ExternalMetrics)
-            {
-                result.SetConfiguredMetric(kv.Key, numOps.FromDouble(kv.Value));
-            }
+            SetDoubleMetrics(result, evaluation.InternalMetrics);
+            SetDoubleMetrics(result, evaluation.ExternalMetrics);
 
             result.SetClusteringEvaluation(evaluation);
             foreach (var failure in evaluator.Failures)
@@ -413,13 +405,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Difference the level forecasts to per-step CHANGES: at step i the model forecasts predicted[i]
             // against the last realized value actual[i-1], and the realized change is actual[i]-actual[i-1].
             // sign(predictedChange) is then the long/short signal the financial metrics score.
+            var predictedDoubles = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(0, n));
+            var actualDoubles = ConversionsHelper.ToDoubles<T>(actual.AsSpan().Slice(0, n));
             var predictedChange = new double[n - 1];
             var realizedChange = new double[n - 1];
             for (int i = 1; i < n; i++)
             {
-                double prevActual = Convert.ToDouble(actual[i - 1]);
-                predictedChange[i - 1] = Convert.ToDouble(predicted[i]) - prevActual;
-                realizedChange[i - 1] = Convert.ToDouble(actual[i]) - prevActual;
+                double prevActual = actualDoubles[i - 1];
+                predictedChange[i - 1] = predictedDoubles[i] - prevActual;
+                realizedChange[i - 1] = actualDoubles[i] - prevActual;
             }
 
             var evaluator = new Finance.Evaluation.FinancialEvaluator<T>();
@@ -431,14 +425,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             var evaluation = evaluator.Evaluate(predictedChange, realizedChange);
 
-            var numOps = MathHelper.GetNumericOperations<T>();
-            foreach (var kv in evaluation.Metrics)
-            {
-                if (!double.IsNaN(kv.Value) && !double.IsInfinity(kv.Value))
-                {
-                    result.SetConfiguredMetric(kv.Key, numOps.FromDouble(kv.Value));
-                }
-            }
+            SetDoubleMetrics(result, evaluation.Metrics, skipNonFinite: true);
 
             result.SetFinancialEvaluation(evaluation);
             foreach (var failure in evaluator.Failures)
@@ -646,10 +633,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < vector.Length; i++)
+        if (vector.Length == 0)
         {
-            double value = numOps.ToDouble(vector[i]);
+            return vector;
+        }
+
+        var values = ConversionsHelper.ToDoubles<T>(vector.AsSpan());
+        for (int i = 0; i < values.Length; i++)
+        {
+            double value = values[i];
             if (Math.Abs(value - Math.Round(value)) > 1e-9)
             {
                 return null;
@@ -657,6 +649,44 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return vector;
+    }
+
+    private static void SetDoubleMetrics(
+        AiModelResult<T, TInput, TOutput> result,
+        IReadOnlyDictionary<string, double> metrics,
+        bool skipNonFinite = false)
+    {
+        if (metrics.Count == 0)
+        {
+            return;
+        }
+
+        var keys = new string[metrics.Count];
+        var rawValues = new double[metrics.Count];
+        int count = 0;
+        foreach (var kv in metrics)
+        {
+            if (skipNonFinite && (double.IsNaN(kv.Value) || double.IsInfinity(kv.Value)))
+            {
+                continue;
+            }
+
+            keys[count] = kv.Key;
+            rawValues[count] = kv.Value;
+            count++;
+        }
+
+        if (count == 0)
+        {
+            return;
+        }
+
+        var converted = new T[count];
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(rawValues, 0, count), converted);
+        for (int i = 0; i < count; i++)
+        {
+            result.SetConfiguredMetric(keys[i], converted[i]);
+        }
     }
 
     /// <summary>
@@ -1761,12 +1791,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // none work.
             int width = -1;
             var probeRow = GetRow(testMatrix, 0);
+            var probeRowSpan = probeRow.AsSpan();
             for (int w = testMatrix.Columns; w >= 1; w--)
             {
                 try
                 {
                     var pm = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, w);
-                    for (int j = 0; j < w; j++) pm[0, j] = probeRow[j];
+                    probeRowSpan.Slice(0, w).CopyTo(pm.AsWritableSpan());
                     _ = tabularModel.Predict(pm);
                     width = w;
                     break;
@@ -1785,7 +1816,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             T Score(AiDotNet.Tensors.LinearAlgebra.Vector<T> row)
             {
                 var m = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, scoreWidth);
-                for (int j = 0; j < scoreWidth; j++) m[0, j] = row[j];
+                row.AsSpan().Slice(0, scoreWidth).CopyTo(m.AsWritableSpan());
                 var output = tabularModel.Predict(m);
                 return output.Length > 0 ? output[0] : numOps.Zero;
             }
@@ -1841,22 +1872,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Prefer "feature_i"/"i"-style names to place values in column order; otherwise use insertion order.
             var vector = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(columns);
+            var vectorSpan = vector.AsWritableSpan();
             int idx = 0;
             bool placedByIndex = true;
             foreach (var kv in importance)
             {
                 int col = ExtractTrailingIndex(kv.Key);
-                if (col >= 0 && col < columns) vector[col] = kv.Value;
+                if (col >= 0 && col < columns) vectorSpan[col] = kv.Value;
                 else { placedByIndex = false; break; }
             }
 
             if (placedByIndex) return vector;
 
             var fallback = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(columns);
+            var fallbackSpan = fallback.AsWritableSpan();
             foreach (var kv in importance)
             {
                 if (idx >= columns) break;
-                fallback[idx++] = kv.Value;
+                fallbackSpan[idx++] = kv.Value;
             }
 
             return fallback;
@@ -1929,12 +1962,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Probe the model's accepted input width (feature selection / intercept augmentation).
             int width = -1;
             var probeRow = GetRow(dataMatrix, 0);
+            var probeRowSpan = probeRow.AsSpan();
             for (int w = dataMatrix.Columns; w >= 1; w--)
             {
                 try
                 {
                     var pm = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, w);
-                    for (int j = 0; j < w; j++) pm[0, j] = probeRow[j];
+                    probeRowSpan.Slice(0, w).CopyTo(pm.AsWritableSpan());
                     _ = tabularModel.Predict(pm);
                     width = w;
                     break;
@@ -1954,12 +1988,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             // Correctness band for regression: within a fraction of the label standard deviation.
+            var labelSpan = labelVector.AsSpan();
+            var labelDoubles = ConversionsHelper.ToDoubles<T>(labelSpan);
             double labelMean = 0;
-            for (int i = 0; i < labelVector.Length; i++) labelMean += numOps.ToDouble(labelVector[i]);
-            labelMean /= labelVector.Length;
+            for (int i = 0; i < labelDoubles.Length; i++) labelMean += labelDoubles[i];
+            labelMean /= labelDoubles.Length;
             double labelVar = 0;
-            for (int i = 0; i < labelVector.Length; i++) { double dv = numOps.ToDouble(labelVector[i]) - labelMean; labelVar += dv * dv; }
-            double tolerance = Math.Max(1e-9, 0.25 * Math.Sqrt(labelVar / Math.Max(1, labelVector.Length - 1)));
+            for (int i = 0; i < labelDoubles.Length; i++) { double dv = labelDoubles[i] - labelMean; labelVar += dv * dv; }
+            double tolerance = Math.Max(1e-9, 0.25 * Math.Sqrt(labelVar / Math.Max(1, labelDoubles.Length - 1)));
 
             double PredictScalar(AiDotNet.Tensors.LinearAlgebra.Matrix<T> sample)
             {
@@ -1976,15 +2012,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var labels = new TOutput[n];
             var targets = new double[n];
             var cleanCorrect = new bool[n];
+            var dataSpan = dataMatrix.AsSpan();
+            int dataCols = dataMatrix.Columns;
             for (int s = 0; s < n; s++)
             {
                 int i = sampleIndices[s];
-                var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataMatrix.Columns);
-                for (int j = 0; j < dataMatrix.Columns; j++) sample[0, j] = dataMatrix[i, j];
-                var lbl = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(1) { [0] = labelVector[i] };
+                var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataCols);
+                if (dataCols > 0)
+                {
+                    dataSpan.Slice(i * dataCols, dataCols).CopyTo(sample.AsWritableSpan());
+                }
+                var lbl = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(new[] { labelSpan[i] });
                 inputs[s] = (TInput)(object)sample;
                 labels[s] = (TOutput)(object)lbl;
-                targets[s] = numOps.ToDouble(labelVector[i]);
+                targets[s] = labelDoubles[i];
                 cleanCorrect[s] = Math.Abs(PredictScalar(sample) - targets[s]) <= tolerance;
             }
 
@@ -2156,13 +2197,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int n = sampleIndices.Length;
             var inputs = new TInput[n];
             var labels = new TOutput[n];
+            var dataSpan = dataMatrix.AsSpan();
+            var labelSpan = labelVector.AsSpan();
+            int dataCols = dataMatrix.Columns;
             for (int s = 0; s < n; s++)
             {
                 int i = sampleIndices[s];
-                var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataMatrix.Columns);
-                for (int j = 0; j < dataMatrix.Columns; j++) sample[0, j] = dataMatrix[i, j];
+                var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataCols);
+                if (dataCols > 0)
+                {
+                    dataSpan.Slice(i * dataCols, dataCols).CopyTo(sample.AsWritableSpan());
+                }
                 inputs[s] = (TInput)(object)sample;
-                labels[s] = (TOutput)(object)new AiDotNet.Tensors.LinearAlgebra.Vector<T>(1) { [0] = labelVector[i] };
+                labels[s] = (TOutput)(object)new AiDotNet.Tensors.LinearAlgebra.Vector<T>(new[] { labelSpan[i] });
             }
 
             var numOps = MathHelper.GetNumericOperations<T>();
@@ -2255,10 +2302,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             // Rank weights by magnitude ascending: compress the least important (smallest) first.
+            var originalSpan = original.AsSpan();
+            var originalDoubles = ConversionsHelper.ToDoubles<T>(originalSpan);
             var order = new int[len];
-            for (int i = 0; i < len; i++) order[i] = i;
             var magnitude = new double[len];
-            for (int i = 0; i < len; i++) magnitude[i] = Math.Abs(numOps.ToDouble(original[i]));
+            for (int i = 0; i < len; i++)
+            {
+                order[i] = i;
+                magnitude[i] = Math.Abs(originalDoubles[i]);
+            }
             Array.Sort(order, (a, b) => magnitude[a].CompareTo(magnitude[b]));
 
             int bytesPerElement = typeof(T) == typeof(float) ? 4 : typeof(T) == typeof(decimal) ? 16 : 8;
@@ -2279,7 +2331,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Gather the k smallest-magnitude weights, compress + decompress just those.
                 var sub = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(k);
-                for (int i = 0; i < k; i++) sub[i] = original[order[i]];
+                var subSpan = sub.AsWritableSpan();
+                for (int i = 0; i < k; i++) subSpan[i] = originalSpan[order[i]];
 
                 (AiDotNet.Tensors.LinearAlgebra.Vector<T> compressed, ICompressionMetadata<T> meta) packed;
                 try { packed = _configuredModelCompressionStrategy.Compress(sub); }
@@ -2300,13 +2353,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Scatter the decompressed weights back over the compressed positions; keep the rest exact.
                 var mixed = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(len);
-                for (int i = 0; i < len; i++) mixed[i] = original[i];
+                var mixedSpan = mixed.AsWritableSpan();
+                originalSpan.CopyTo(mixedSpan);
+                var decompSpan = decompressed.AsSpan();
+                var decompDoubles = ConversionsHelper.ToDoubles<T>(decompSpan);
                 double sqErr = 0;
                 for (int i = 0; i < k; i++)
                 {
                     int idx = order[i];
-                    mixed[idx] = decompressed[i];
-                    double d = numOps.ToDouble(original[idx]) - numOps.ToDouble(decompressed[i]);
+                    mixedSpan[idx] = decompSpan[i];
+                    double d = originalDoubles[idx] - decompDoubles[i];
                     sqErr += d * d;
                 }
                 double reconstructionError = Math.Sqrt(sqErr / len);
@@ -2448,10 +2504,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var predVector = ConversionsHelper.ConvertToVector<T, TOutput>(predictions);
         int m = Math.Min(predVector.Length, targets.Length);
         if (m == 0) return double.NaN;
+        var predDoubles = ConversionsHelper.ToDoubles<T>(predVector.AsSpan().Slice(0, m));
+        var targetDoubles = ConversionsHelper.ToDoubles<T>(targets.AsSpan().Slice(0, m));
         double sum = 0;
         for (int i = 0; i < m; i++)
         {
-            double d = numOps.ToDouble(predVector[i]) - numOps.ToDouble(targets[i]);
+            double d = predDoubles[i] - targetDoubles[i];
             sum += d * d;
         }
         return Math.Sqrt(sum / m);
@@ -2717,9 +2775,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private static double[] ToDoubleArray(AiDotNet.Tensors.LinearAlgebra.Vector<T> v, INumericOperations<T> numOps)
     {
-        var a = new double[v.Length];
-        for (int i = 0; i < v.Length; i++) a[i] = numOps.ToDouble(v[i]);
-        return a;
+        return ConversionsHelper.ToDoubles<T>(v.AsSpan());
     }
 
     private static double VarianceD(double[] x)
@@ -2793,16 +2849,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private static double FrobeniusNorm(AiDotNet.Tensors.LinearAlgebra.Matrix<T> m, INumericOperations<T> numOps)
     {
+        if (m.Rows == 0 || m.Columns == 0) return 0.0;
+        var values = ConversionsHelper.ToDoubles<T>(m.AsSpan());
         double sum = 0;
-        for (int i = 0; i < m.Rows; i++)
-            for (int j = 0; j < m.Columns; j++) { double v = numOps.ToDouble(m[i, j]); sum += v * v; }
+        for (int i = 0; i < values.Length; i++) sum += values[i] * values[i];
         return Math.Sqrt(sum);
     }
 
     private static AiDotNet.Tensors.LinearAlgebra.Vector<T> GetRow(AiDotNet.Tensors.LinearAlgebra.Matrix<T> m, int row)
     {
-        var v = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(m.Columns);
-        for (int j = 0; j < m.Columns; j++) v[j] = m[row, j];
+        int cols = m.Columns;
+        var v = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(cols);
+        if (cols > 0)
+        {
+            m.AsSpan().Slice(row * cols, cols).CopyTo(v.AsWritableSpan());
+        }
         return v;
     }
 
@@ -2810,8 +2871,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (width >= m.Columns) return m;
         var reduced = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(m.Rows, width);
+        if (m.Rows == 0 || width <= 0) return reduced;
+        var srcSpan = m.AsSpan();
+        var dstSpan = reduced.AsWritableSpan();
+        int srcCols = m.Columns;
         for (int i = 0; i < m.Rows; i++)
-            for (int j = 0; j < width; j++) reduced[i, j] = m[i, j];
+        {
+            srcSpan.Slice(i * srcCols, width).CopyTo(dstSpan.Slice(i * width, width));
+        }
         return reduced;
     }
 
@@ -2820,7 +2887,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (v.Length == width) return v;
         var reduced = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(width);
-        for (int j = 0; j < width && j < v.Length; j++) reduced[j] = v[j];
+        int copyLen = Math.Min(width, v.Length);
+        if (copyLen > 0)
+        {
+            v.AsSpan().Slice(0, copyLen).CopyTo(reduced.AsWritableSpan().Slice(0, copyLen));
+        }
         return reduced;
     }
 
@@ -2828,13 +2899,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private static Tensor<T> RowTensor(Tensor<T> matrix, int row)
     {
         int cols = matrix.Shape[1];
-        var result = new Tensor<T>(new[] { 1, cols });
-        for (int c = 0; c < cols; c++)
+        if (cols == 0)
         {
-            result[0, c] = matrix[row, c];
+            return new Tensor<T>(new[] { 1, 0 });
         }
 
-        return result;
+        return Engine.TensorNarrow(matrix, 0, row, 1).Contiguous();
     }
 
     /// <summary>
@@ -5915,10 +5985,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         for (int d = 0; d < sampleShape.Length; d++) batchedShape[d + 1] = sampleShape[d];
 
         var result = new Tensor<T>(batchedShape);
-        for (int b = 0; b < samples.Length; b++)
+        if (sampleStride > 0)
         {
-            int offset = b * sampleStride;
-            for (int j = 0; j < sampleStride; j++) result[offset + j] = samples[b][j];
+            var dstSpan = result.AsWritableSpan();
+            for (int b = 0; b < samples.Length; b++)
+            {
+                var src = samples[b].IsContiguous ? samples[b] : samples[b].Contiguous();
+                src.AsSpan().CopyTo(dstSpan.Slice(b * sampleStride, sampleStride));
+            }
         }
         stacked = result;
         return true;
@@ -8253,13 +8327,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var trainingMetricsHistory = new Dictionary<string, List<double>>();
         if (optimizationResult.FitnessHistory is not null && optimizationResult.FitnessHistory.Length > 0)
         {
-            var fitnessHistoryAsDouble = new List<double>();
-            for (int i = 0; i < optimizationResult.FitnessHistory.Length; i++)
-            {
-                // Use Convert.ToDouble for generic type conversion (standard pattern in this codebase)
-                fitnessHistoryAsDouble.Add(Convert.ToDouble(optimizationResult.FitnessHistory[i]));
-            }
-            trainingMetricsHistory["fitness"] = fitnessHistoryAsDouble;
+            trainingMetricsHistory["fitness"] = new List<double>(
+                ConversionsHelper.ToDoubles<T>(optimizationResult.FitnessHistory.AsSpan()));
         }
 
         if (rowGeneratorLosses is { Count: > 0 }) trainingMetricsHistory["train_loss"] = rowGeneratorLosses;

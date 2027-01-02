@@ -620,14 +620,26 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
 
         var events = new List<AudioVisualEvent>();
         var proposals = GenerateProposals(audioWaveform, frameList, frameRate).ToList();
-
-        foreach (var proposal in proposals)
+        if (proposals.Count == 0)
         {
-            var eventnessScore = _numOps.ToDouble(proposal.EventnessScore);
-            if (eventnessScore < 0.5)
+            return events;
+        }
+
+        var rawProposalScores = new T[proposals.Count];
+        for (int i = 0; i < proposals.Count; i++)
+        {
+            rawProposalScores[i] = proposals[i].EventnessScore;
+        }
+        var proposalScores = ConversionsHelper.ToDoubles<T>(rawProposalScores);
+
+        for (int i = 0; i < proposals.Count; i++)
+        {
+            if (proposalScores[i] < 0.5)
             {
                 continue;
             }
+
+            var proposal = proposals[i];
 
             // Extract segment
             var (audioSegment, frameSegment) = ExtractSegment(
@@ -635,7 +647,7 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
 
             // Classify the event
             var classification = ClassifyEvent(audioSegment, frameSegment, _supportedCategories);
-            var bestLabel = classification.OrderByDescending(kvp => _numOps.ToDouble(kvp.Value)).First();
+            var (bestLabel, bestConfidence) = SelectBestLabel(classification);
 
             // Get spatial localization
             var bbox = LocalizeSpatially(audioSegment, frameSegment);
@@ -644,8 +656,8 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
             {
                 StartTime = proposal.StartTime,
                 EndTime = proposal.EndTime,
-                Label = bestLabel.Key,
-                Confidence = _numOps.ToDouble(bestLabel.Value),
+                Label = bestLabel,
+                Confidence = bestConfidence,
                 Modality = DetermineModality(audioSegment, frameSegment),
                 BoundingBox = bbox
             });
@@ -675,13 +687,21 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         double frameRate)
     {
         var frameList = frames.ToList();
-        var results = new List<(double, double, T)>();
+        var results = new List<(double StartTime, double EndTime, T Confidence)>();
 
         // Use temporal proposals and check similarity to description
         var proposals = GenerateProposals(audioWaveform, frameList, frameRate).ToList();
-
-        foreach (var proposal in proposals)
+        if (proposals.Count == 0)
         {
+            return results;
+        }
+
+        var descriptionEmbedding = EncodeTextDescription(eventDescription);
+        var rawSimilarities = new double[proposals.Count];
+
+        for (int i = 0; i < proposals.Count; i++)
+        {
+            var proposal = proposals[i];
             var (audioSegment, frameSegment) = ExtractSegment(
                 audioWaveform, frameList, proposal.StartTime, proposal.EndTime, frameRate);
 
@@ -691,16 +711,23 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
             var fusedFeatures = FuseFeatures(audioFeatures, visualFeatures);
 
             // Compute text-to-feature similarity
-            var descriptionEmbedding = EncodeTextDescription(eventDescription);
-            var similarity = _numOps.FromDouble(VectorHelper.CosineSimilarity(fusedFeatures, descriptionEmbedding));
+            rawSimilarities[i] = VectorHelper.CosineSimilarity(fusedFeatures, descriptionEmbedding);
+        }
 
-            if (_numOps.ToDouble(similarity) > 0.3)
+        var simT = ConversionsHelper.FromDoubles<T>(rawSimilarities);
+        var simDoubles = ConversionsHelper.ToDoubles<T>(simT);
+        var matchingIndices = new List<int>();
+        for (int i = 0; i < proposals.Count; i++)
+        {
+            if (simDoubles[i] > 0.3)
             {
-                results.Add((proposal.StartTime, proposal.EndTime, similarity));
+                matchingIndices.Add(i);
             }
         }
 
-        return results.OrderByDescending(r => _numOps.ToDouble(r.Item3));
+        return matchingIndices
+            .OrderByDescending(i => simDoubles[i])
+            .Select(i => (proposals[i].StartTime, proposals[i].EndTime, simT[i]));
     }
 
     /// <inheritdoc/>
@@ -719,9 +746,14 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
 
         double videoDuration = frameList.Count / frameRate;
         int numSegments = (int)(videoDuration / _temporalResolution);
+        if (numSegments <= 0)
+        {
+            return proposals;
+        }
 
         // Compute per-segment features
-        var segmentScores = new List<T>();
+        T zero = _numOps.Zero;
+        var rawFirstOutputs = new T[numSegments];
 
         for (int i = 0; i < numSegments; i++)
         {
@@ -740,18 +772,21 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
             var proposalOutput = _temporalProposalHead.Forward(proposalTensor);
             var proposalData = proposalOutput.ToVector();
 
-            // Eventness score
-            var score = proposalData.Length > 0 ? _numOps.Abs(proposalData[0]) : _numOps.Zero;
-            segmentScores.Add(score);
+            rawFirstOutputs[i] = proposalData.Length > 0 ? proposalData.AsSpan()[0] : zero;
         }
+
+        // Eventness scores and threshold mask via vectorized Engine ops
+        var scoresTensor = Engine.TensorAbs(new Tensor<T>(rawFirstOutputs, new[] { numSegments }));
+        var segmentScores = new List<T>(scoresTensor.ToArray());
+        var isEventMask = Engine.TensorGreaterThan(scoresTensor, _numOps.FromDouble(0.3));
+        var isEventFlags = ConversionsHelper.ToDoubles(isEventMask.AsSpan());
 
         // Find contiguous high-scoring regions
         int regionStart = -1;
-        T threshold = _numOps.FromDouble(0.3);
 
         for (int i = 0; i < segmentScores.Count; i++)
         {
-            bool isEvent = _numOps.Compare(segmentScores[i], threshold) > 0;
+            bool isEvent = isEventFlags[i] > 0.0;
 
             if (isEvent && regionStart < 0)
             {
@@ -779,7 +814,16 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
                 avgScore));
         }
 
-        return proposals.OrderByDescending(p => _numOps.ToDouble(p.Item3));
+        var proposalScoreValues = new T[proposals.Count];
+        for (int i = 0; i < proposals.Count; i++)
+        {
+            proposalScoreValues[i] = proposals[i].Item3;
+        }
+        var sortKeys = ConversionsHelper.ToDoubles<T>(proposalScoreValues);
+
+        return Enumerable.Range(0, proposals.Count)
+            .OrderByDescending(i => sortKeys[i])
+            .Select(i => proposals[i]);
     }
 
     /// <inheritdoc/>
@@ -949,17 +993,31 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
 
         // Find scene boundaries via feature discontinuities
         var boundaries = new List<int> { 0 };
-        T threshold = _numOps.FromDouble(0.4);
 
-        for (int i = 1; i < segmentFeatures.Count; i++)
+        if (segmentFeatures.Count > 1)
         {
-            var similarity = _numOps.FromDouble(VectorHelper.CosineSimilarity(
-                segmentFeatures[i - 1].Features,
-                segmentFeatures[i].Features));
-
-            if (_numOps.Compare(_numOps.Subtract(_numOps.One, similarity), threshold) > 0)
+            int pairCount = segmentFeatures.Count - 1;
+            var rawSimilarities = new double[pairCount];
+            for (int i = 0; i < pairCount; i++)
             {
-                boundaries.Add(i);
+                rawSimilarities[i] = VectorHelper.CosineSimilarity(
+                    segmentFeatures[i].Features,
+                    segmentFeatures[i + 1].Features);
+            }
+
+            var simTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(rawSimilarities), new[] { pairCount });
+            var ones = new Tensor<T>(new[] { pairCount });
+            ones.Fill(_numOps.One);
+            var discontinuity = Engine.TensorSubtract(ones, simTensor);
+            var isBoundaryMask = Engine.TensorGreaterThan(discontinuity, _numOps.FromDouble(0.4));
+            var isBoundaryFlags = ConversionsHelper.ToDoubles(isBoundaryMask.AsSpan());
+
+            for (int i = 0; i < pairCount; i++)
+            {
+                if (isBoundaryFlags[i] > 0.0)
+                {
+                    boundaries.Add(i + 1);
+                }
             }
         }
         boundaries.Add(segmentFeatures.Count);
@@ -1104,29 +1162,56 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         }
 
         // Compute mean and variance
+        if (allFeatures.Count == 0)
+        {
+            return anomalies;
+        }
+
         var meanFeatures = ComputeMeanVector(allFeatures);
 
         // Find anomalies based on distance from mean
+        T zero = _numOps.Zero;
+        var rawLogits = new T[allFeatures.Count];
+        var fallbackDistances = new T[allFeatures.Count];
+        var hasHeadOutput = new bool[allFeatures.Count];
+
         for (int i = 0; i < allFeatures.Count; i++)
         {
-            var distance = VectorHelper.EuclideanDistance(allFeatures[i], meanFeatures);
+            fallbackDistances[i] = VectorHelper.EuclideanDistance(allFeatures[i], meanFeatures);
 
             // Apply anomaly detection head
             var featureTensor = Tensor<T>.FromVector(allFeatures[i]);
             var anomalyOutput = _anomalyDetectionHead.Forward(featureTensor);
             var anomalyData = anomalyOutput.ToVector();
 
-            var anomalyScore = anomalyData.Length > 0
-                ? MathHelper.Sigmoid(anomalyData[0])
-                : distance;
+            if (anomalyData.Length > 0)
+            {
+                rawLogits[i] = anomalyData.AsSpan()[0];
+                hasHeadOutput[i] = true;
+            }
+            else
+            {
+                rawLogits[i] = zero;
+            }
+        }
 
-            if (_numOps.ToDouble(anomalyScore) > 0.7)
+        var sigmoidScores = Engine.Sigmoid(new Tensor<T>(rawLogits, new[] { allFeatures.Count })).ToArray();
+        var anomalyScores = new T[allFeatures.Count];
+        for (int i = 0; i < allFeatures.Count; i++)
+        {
+            anomalyScores[i] = hasHeadOutput[i] ? sigmoidScores[i] : fallbackDistances[i];
+        }
+
+        var scoreDoubles = ConversionsHelper.ToDoubles<T>(anomalyScores);
+        for (int i = 0; i < allFeatures.Count; i++)
+        {
+            if (scoreDoubles[i] > 0.7)
             {
                 double startTime = i * _temporalResolution;
                 double endTime = (i + 1) * _temporalResolution;
                 string description = DescribeAnomaly(allFeatures[i], meanFeatures);
 
-                anomalies.Add((startTime, endTime, anomalyScore, description));
+                anomalies.Add((startTime, endTime, anomalyScores[i], description));
             }
         }
 
@@ -1402,35 +1487,71 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         }
 
         var sorted = events.OrderBy(e => e.StartTime).ToList();
+        var qualities = new T[sorted.Count];
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            qualities[i] = sorted[i].SyncQuality;
+        }
+
         var merged = new List<(double, double, T, string)>();
-        var current = sorted[0];
+        int runStart = 0;
+        double currentStart = sorted[0].StartTime;
+        double currentEnd = sorted[0].EndTime;
+        string currentDescription = sorted[0].Description;
 
         for (int i = 1; i < sorted.Count; i++)
         {
-            if (sorted[i].StartTime <= current.EndTime)
+            if (sorted[i].StartTime <= currentEnd)
             {
-                // Merge
-                var maxQuality = _numOps.Compare(sorted[i].SyncQuality, current.SyncQuality) > 0
-                    ? sorted[i].SyncQuality
-                    : current.SyncQuality;
-                current = (current.StartTime, Math.Max(current.EndTime, sorted[i].EndTime), maxQuality, current.Description);
+                currentEnd = Math.Max(currentEnd, sorted[i].EndTime);
             }
             else
             {
-                merged.Add(current);
-                current = sorted[i];
+                int bestOffset = NumericOrdering.IndexOfMax<T>(new ReadOnlySpan<T>(qualities, runStart, i - runStart));
+                merged.Add((currentStart, currentEnd, qualities[runStart + bestOffset], currentDescription));
+                runStart = i;
+                currentStart = sorted[i].StartTime;
+                currentEnd = sorted[i].EndTime;
+                currentDescription = sorted[i].Description;
             }
         }
-        merged.Add(current);
+
+        int lastBestOffset = NumericOrdering.IndexOfMax<T>(new ReadOnlySpan<T>(qualities, runStart, sorted.Count - runStart));
+        merged.Add((currentStart, currentEnd, qualities[runStart + lastBestOffset], currentDescription));
 
         return merged;
+    }
+
+    private static (string Label, double Confidence) SelectBestLabel(Dictionary<string, T> classification)
+    {
+        var keys = new string[classification.Count];
+        var values = new T[classification.Count];
+        int idx = 0;
+        foreach (var kvp in classification)
+        {
+            keys[idx] = kvp.Key;
+            values[idx] = kvp.Value;
+            idx++;
+        }
+
+        var scores = ConversionsHelper.ToDoubles<T>(values);
+        int bestIdx = 0;
+        for (int i = 1; i < scores.Length; i++)
+        {
+            if (double.IsNaN(scores[bestIdx]) ? !double.IsNaN(scores[i]) : scores[i] > scores[bestIdx])
+            {
+                bestIdx = i;
+            }
+        }
+
+        return (keys[bestIdx], scores[bestIdx]);
     }
 
     private string GenerateSceneDescription(Tensor<T> audioSeg, IEnumerable<Tensor<T>> frameSeg)
     {
         var classification = ClassifyEvent(audioSeg, frameSeg, _supportedCategories);
-        var topLabel = classification.OrderByDescending(kvp => _numOps.ToDouble(kvp.Value)).First();
-        return $"Scene with {topLabel.Key}";
+        var (topLabel, _) = SelectBestLabel(classification);
+        return $"Scene with {topLabel}";
     }
 
     private IEnumerable<AudioVisualEvent> FindRelevantEvents(List<AudioVisualEvent> events, string query)
@@ -1471,25 +1592,37 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         }
 
         var sorted = anomalies.OrderBy(a => a.StartTime).ToList();
+        var scores = new T[sorted.Count];
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            scores[i] = sorted[i].AnomalyScore;
+        }
+
         var merged = new List<(double, double, T, string)>();
-        var current = sorted[0];
+        int runStart = 0;
+        double currentStart = sorted[0].StartTime;
+        double currentEnd = sorted[0].EndTime;
+        string currentDescription = sorted[0].Description;
 
         for (int i = 1; i < sorted.Count; i++)
         {
-            if (sorted[i].StartTime <= current.EndTime + _temporalResolution)
+            if (sorted[i].StartTime <= currentEnd + _temporalResolution)
             {
-                var maxScore = _numOps.Compare(sorted[i].AnomalyScore, current.AnomalyScore) > 0
-                    ? sorted[i].AnomalyScore
-                    : current.AnomalyScore;
-                current = (current.StartTime, sorted[i].EndTime, maxScore, current.Description);
+                currentEnd = sorted[i].EndTime;
             }
             else
             {
-                merged.Add(current);
-                current = sorted[i];
+                int bestOffset = NumericOrdering.IndexOfMax<T>(new ReadOnlySpan<T>(scores, runStart, i - runStart));
+                merged.Add((currentStart, currentEnd, scores[runStart + bestOffset], currentDescription));
+                runStart = i;
+                currentStart = sorted[i].StartTime;
+                currentEnd = sorted[i].EndTime;
+                currentDescription = sorted[i].Description;
             }
         }
-        merged.Add(current);
+
+        int lastBestOffset = NumericOrdering.IndexOfMax<T>(new ReadOnlySpan<T>(scores, runStart, sorted.Count - runStart));
+        merged.Add((currentStart, currentEnd, scores[runStart + lastBestOffset], currentDescription));
 
         return merged;
     }

@@ -23,7 +23,6 @@ namespace AiDotNet.Data.Formats;
 /// <typeparam name="T">The numeric type for values.</typeparam>
 public class LmdbDataset<T> : IDisposable
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("LMDB");
 
     private readonly LmdbDatasetOptions _options;
@@ -79,14 +78,11 @@ public class LmdbDataset<T> : IDisposable
         if (bytes == null) return null;
 
         int numElements = bytes.Length / 8;
-        var result = new T[numElements];
-        for (int i = 0; i < numElements; i++)
-        {
-            double value = BitConverter.ToDouble(bytes, i * 8);
-            result[i] = NumOps.FromDouble(value);
-        }
+        if (numElements == 0) return Array.Empty<T>();
 
-        return result;
+        var doubles = new double[numElements];
+        Buffer.BlockCopy(bytes, 0, doubles, 0, numElements * sizeof(double));
+        return ConversionsHelper.FromDoubles<T>(doubles);
     }
 
     /// <summary>

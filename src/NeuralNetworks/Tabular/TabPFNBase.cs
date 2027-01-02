@@ -365,18 +365,30 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
     /// </summary>
     private Tensor<T> CreatePositionalEncoding(int maxLen, int embDim)
     {
-        var pe = new Tensor<T>([maxLen, embDim]);
+        var pe = new Tensor<T>(new[] { maxLen, embDim });
+        if (maxLen <= 0 || embDim <= 0)
+        {
+            return pe;
+        }
 
+        var divisors = new double[embDim];
+        for (int i = 0; i < embDim; i++)
+        {
+            divisors[i] = Math.Pow(10000, (2.0 * (i / 2)) / embDim);
+        }
+
+        var values = new double[checked(maxLen * embDim)];
         for (int pos = 0; pos < maxLen; pos++)
         {
+            int rowOffset = pos * embDim;
             for (int i = 0; i < embDim; i++)
             {
-                double angle = pos / Math.Pow(10000, (2.0 * (i / 2)) / embDim);
-                double value = i % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
-                pe[pos * embDim + i] = NumOps.FromDouble(value);
+                double angle = pos / divisors[i];
+                values[rowOffset + i] = i % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(values, pe.AsWritableSpan());
         return pe;
     }
 
@@ -814,10 +826,7 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
         private static Tensor<TBlock> InitializeWeights(int[] shape, double scale, Random random)
         {
             var weights = new Tensor<TBlock>(shape);
-            for (int i = 0; i < weights.Length; i++)
-            {
-                weights[i] = NumOps.FromDouble(random.NextGaussian() * scale);
-            }
+            ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => random.NextGaussian() * scale);
             return weights;
         }
 

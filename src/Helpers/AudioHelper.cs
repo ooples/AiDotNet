@@ -31,9 +31,6 @@ public static class AudioHelper<T>
     public static AudioLoadResult LoadWav(Stream stream)
         => LoadWav(stream, true);
 
-
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     /// <summary>
     /// Result of loading an audio file, including metadata.
     /// </summary>
@@ -333,7 +330,7 @@ public static class AudioHelper<T>
         int numSamples = data.Length / (channels * bytesPerSample);
 
         var tensor = new Tensor<T>(new[] { 1, channels, numSamples });
-        var span = tensor.AsWritableSpan();
+        var samples = new double[channels * numSamples];
 
         double maxVal = Math.Pow(2, bitsPerSample - 1);
 
@@ -374,8 +371,13 @@ public static class AudioHelper<T>
                     sample *= maxVal;
                 }
 
-                span[c * numSamples + s] = NumOps.FromDouble(sample);
+                samples[c * numSamples + s] = sample;
             }
+        }
+
+        if (samples.Length > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(samples, tensor.AsWritableSpan());
         }
 
         return new AudioLoadResult
@@ -416,7 +418,7 @@ public static class AudioHelper<T>
             throw new ArgumentException("Audio tensor must have 2 or 3 dimensions.");
         }
 
-        var span = audio.AsSpan();
+        var samples = ConversionsHelper.ToDoubles<T>(audio.AsSpan());
         int bytesPerSample = bitsPerSample / 8;
         int dataSize = numSamples * channels * bytesPerSample;
 
@@ -448,7 +450,7 @@ public static class AudioHelper<T>
         {
             for (int c = 0; c < channels; c++)
             {
-                double sample = NumOps.ToDouble(span[c * numSamples + s]);
+                double sample = samples[c * numSamples + s];
 
                 if (denormalize)
                 {
@@ -490,6 +492,11 @@ public static class AudioHelper<T>
         var shape = audio._shape;
         int channels = shape.Length == 3 ? shape[1] : shape.Length == 2 ? shape[0] : 1;
         int srcSamples = shape[^1];
+        if (channels <= 0)
+        {
+            return new Tensor<T>(new[] { 1, 0, 0 });
+        }
+
         var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
         var source = audio.AsSpan();
         Tensor<T>? result = null;
@@ -497,18 +504,25 @@ public static class AudioHelper<T>
         for (int c = 0; c < channels; c++)
         {
             var channel = new Tensor<T>(new[] { srcSamples });
-            for (int i = 0; i < srcSamples; i++) channel[i] = source[c * srcSamples + i];
+            if (srcSamples > 0)
+            {
+                source.Slice(c * srcSamples, srcSamples).CopyTo(channel.AsWritableSpan());
+            }
+
             var resampled = ResampleBandLimited(engine, channel, sourceSampleRate, targetSampleRate);
             if (result is null)
             {
                 dstSamples = resampled.Length;
                 result = new Tensor<T>(new[] { 1, channels, dstSamples });
             }
-            var destination = result.AsWritableSpan();
-            for (int i = 0; i < dstSamples; i++) destination[c * dstSamples + i] = resampled[i];
+
+            if (dstSamples > 0)
+            {
+                resampled.AsSpan().Slice(0, dstSamples).CopyTo(result.AsWritableSpan().Slice(c * dstSamples, dstSamples));
+            }
         }
 
-        return result!;
+        return result ?? new Tensor<T>(new[] { 1, channels, dstSamples });
     }
 
     /// <summary>
@@ -613,18 +627,21 @@ public static class AudioHelper<T>
         int width = (int)Math.Ceiling((double)zeroCrossings * orig / baseFrequency);
         int taps = 2 * width + orig;
         var kernel = new Tensor<T>(new[] { target, 1, 1, taps });
+        var kernelValues = new double[target * taps];
+        double besselDenom = beta is { } b0 ? BesselI0(b0) : 1.0;
         for (int phase = 0; phase < target; phase++)
             for (int j = 0; j < taps; j++)
             {
                 double t = (-(double)phase / target + (double)(j - width) / orig) * baseFrequency;
                 t = Math.Max(-zeroCrossings, Math.Min(zeroCrossings, t));
                 double window = beta is { } b
-                    ? BesselI0(b * Math.Sqrt(Math.Max(0, 1 - (t / zeroCrossings) * (t / zeroCrossings)))) / BesselI0(b)
+                    ? BesselI0(b * Math.Sqrt(Math.Max(0, 1 - (t / zeroCrossings) * (t / zeroCrossings)))) / besselDenom
                     : Math.Pow(Math.Cos(t * Math.PI / zeroCrossings / 2), 2);
                 double x = t * Math.PI;
                 double sinc = x == 0 ? 1.0 : Math.Sin(x) / x;
-                kernel[phase, 0, 0, j] = NumOps.FromDouble(sinc * window * baseFrequency / orig);
+                kernelValues[phase * taps + j] = sinc * window * baseFrequency / orig;
             }
+        ConversionsHelper.FromDoubles<T>(kernelValues, kernel.AsWritableSpan());
         int length = audio.Length;
         var flat = engine.Reshape(audio, new[] { 1, 1, 1, length });
         var padded = engine.TensorConcatenate(new[] { new Tensor<T>(new[] { 1, 1, 1, width }), flat, new Tensor<T>(new[] { 1, 1, 1, width + orig }) }, 3);

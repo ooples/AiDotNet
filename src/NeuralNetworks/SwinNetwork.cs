@@ -119,11 +119,12 @@ internal sealed class SwinNetwork<T> : IImagePyramid<T>
     {
         int n = ws * ws;
         var index = new Tensor<int>(new[] { n * n });
+        var span = index.AsWritableSpan();
         for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
                 int dy = i / ws - j / ws + ws - 1, dx = i % ws - j % ws + ws - 1;
-                index[i * n + j] = dy * (2 * ws - 1) + dx;
+                span[i * n + j] = dy * (2 * ws - 1) + dx;
             }
         return index;
     }
@@ -259,13 +260,22 @@ internal sealed class SwinNetwork<T> : IImagePyramid<T>
                 region[y, x] = ry * 3 + rx;
             }
         var mask = new Tensor<T>(new[] { nh * nw, n, n });
+        var span = mask.AsWritableSpan();
         var blocked = NumOps.FromDouble(-100.0);
+        int windowStride = n * n;
         for (int wy = 0; wy < nh; wy++)
             for (int wx = 0; wx < nw; wx++)
+            {
+                int winOffset = (wy * nw + wx) * windowStride;
                 for (int i = 0; i < n; i++)
+                {
+                    int regI = region[wy * ws + i / ws, wx * ws + i % ws];
+                    int rowOffset = winOffset + i * n;
                     for (int j = 0; j < n; j++)
-                        if (region[wy * ws + i / ws, wx * ws + i % ws] != region[wy * ws + j / ws, wx * ws + j % ws])
-                            mask[wy * nw + wx, i, j] = blocked;
+                        if (regI != region[wy * ws + j / ws, wx * ws + j % ws])
+                            span[rowOffset + j] = blocked;
+                }
+            }
         return mask;
     }
 
@@ -277,10 +287,13 @@ internal sealed class SwinNetwork<T> : IImagePyramid<T>
         int b = x.Shape[0];
         // The mask is a per-step draw, so a compiled training plan redraws it on every replay.
         var random = _dropPathRandom;
+        double keepProb = 1.0 - rate;
+        T keepScale = NumOps.FromDouble(1.0 / keepProb);
+        T zero = NumOps.Zero;
         var keep = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { b, 1, 1 }, m =>
         {
             var span = m.AsWritableSpan();
-            for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(random.NextDouble() < 1 - rate ? 1.0 / (1 - rate) : 0.0);
+            for (int i = 0; i < span.Length; i++) span[i] = random.NextDouble() < keepProb ? keepScale : zero;
         });
         return _engine.TensorMultiply(x, _engine.TensorBroadcastTo(keep, x.Shape.ToArray()));
     }

@@ -592,10 +592,7 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
         private static Tensor<TBlock> InitializeWeights(int[] shape, double scale, Random random)
         {
             var weights = new Tensor<TBlock>(shape);
-            for (int i = 0; i < weights.Length; i++)
-            {
-                weights[i] = NumOps.FromDouble(random.NextGaussian() * scale);
-            }
+            ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => random.NextGaussian() * scale);
             return weights;
         }
 
@@ -809,10 +806,7 @@ public abstract class TabDPTBase<T> : IParameterSource<T>
         private static Tensor<TBlock> InitializeWeights(int[] shape, double scale, Random random)
         {
             var weights = new Tensor<TBlock>(shape);
-            for (int i = 0; i < weights.Length; i++)
-            {
-                weights[i] = NumOps.FromDouble(random.NextGaussian() * scale);
-            }
+            ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => random.NextGaussian() * scale);
             return weights;
         }
 

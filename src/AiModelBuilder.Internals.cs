@@ -332,16 +332,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Sample feature values from first, middle, and last rows for better coverage
         // This catches changes anywhere in the dataset, not just at boundaries
         int maxCols = Math.Min(features.Columns, 10);
+        int cols = features.Columns;
         int[] sampleRows = GetSampleRowIndices(features.Rows);
+        var featureSpan = features.AsSpan();
+        var rowDoubles = maxCols > 0 ? new double[maxCols] : Array.Empty<double>();
+        double featureSum = 0.0;
 
         foreach (int row in sampleRows)
         {
             if (row >= 0 && row < features.Rows)
             {
                 hashBuilder.Append($"r{row}:");
-                for (int col = 0; col < maxCols; col++)
+                if (maxCols > 0)
                 {
-                    hashBuilder.Append($"{numOps.ToDouble(features[row, col]):G6},");
+                    ConversionsHelper.ToDoubles<T>(featureSpan.Slice(row * cols, maxCols), rowDoubles);
+                    for (int col = 0; col < maxCols; col++)
+                    {
+                        double val = rowDoubles[col];
+                        hashBuilder.Append($"{val:G6},");
+                        featureSum += val;
+                    }
                 }
                 hashBuilder.Append(';');
             }
@@ -350,40 +360,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Include target values from sampled positions
         // This ensures the hash changes if targets are modified
         int[] sampleTargetIndices = GetSampleRowIndices(targets.Length);
-        hashBuilder.Append("y:");
+        var targetSpan = targets.AsSpan();
+        var sampledTargets = new T[sampleTargetIndices.Length];
+        int validTargetCount = 0;
         foreach (int idx in sampleTargetIndices)
         {
             if (idx >= 0 && idx < targets.Length)
             {
-                hashBuilder.Append($"{numOps.ToDouble(targets[idx]):G6},");
+                sampledTargets[validTargetCount++] = targetSpan[idx];
+            }
+        }
+
+        double targetSum = 0.0;
+        hashBuilder.Append("y:");
+        if (validTargetCount > 0)
+        {
+            var targetDoubles = new double[validTargetCount];
+            ConversionsHelper.ToDoubles<T>(
+                new ReadOnlySpan<T>(sampledTargets, 0, validTargetCount),
+                targetDoubles);
+            for (int i = 0; i < validTargetCount; i++)
+            {
+                double val = targetDoubles[i];
+                hashBuilder.Append($"{val:G6},");
+                targetSum += val;
             }
         }
         hashBuilder.Append(';');
 
         // Add a statistical fingerprint for additional collision resistance
         // Sum of sampled values helps detect subtle changes
-        double featureSum = 0.0;
-        double targetSum = 0.0;
-
-        foreach (int row in sampleRows)
-        {
-            if (row >= 0 && row < features.Rows)
-            {
-                for (int col = 0; col < maxCols; col++)
-                {
-                    featureSum += numOps.ToDouble(features[row, col]);
-                }
-            }
-        }
-
-        foreach (int idx in sampleTargetIndices)
-        {
-            if (idx >= 0 && idx < targets.Length)
-            {
-                targetSum += numOps.ToDouble(targets[idx]);
-            }
-        }
-
         hashBuilder.Append($"fsum:{featureSum:G6};tsum:{targetSum:G6};");
 
         // Compute SHA256 hash and return first 16 hex characters
@@ -1349,7 +1355,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int memberIndex,
         double noiseStdDev)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         if (model is not IParameterizable<T, TInput, TOutput> parameterizable)
         {
             return;
@@ -1367,12 +1372,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var rng = RandomHelper.CreateSeededRandom(unchecked(baseSeed + (memberIndex + 1) * 10007));
-        var perturbed = new Vector<T>(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            var noise = NextGaussian(rng, mean: 0.0, stdDev: noiseStdDev);
-            perturbed[i] = numOps.Add(parameters[i], numOps.FromDouble(noise));
-        }
+        var noise = new Vector<T>(parameters.Length);
+        ConversionsHelper.FillFromSamples<T>(
+            noise.AsWritableSpan(),
+            () => NextGaussian(rng, mean: 0.0, stdDev: noiseStdDev));
+        var perturbed = Engine.Add(parameters, noise);
 
         parameterizable.SetParameters(perturbed);
     }

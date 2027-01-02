@@ -20571,16 +20571,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         if (param is null) continue;
                         bool hasGrad = allGrads.TryGetValue(param, out var grad);
                         double l2 = 0;
-                        if (hasGrad && grad is not null)
+                        if (hasGrad && grad is not null && grad.Length > 0)
                         {
-                            double sumSq = 0;
-                            long n = grad.Length;
-                            var span = grad.Data.Span;
-                            for (long k = 0; k < n; k++)
-                            {
-                                double v = NumOps.ToDouble(span[(int)k]);
-                                sumSq += v * v;
-                            }
+                            double sumSq = !Engine.SupportsGpu
+                                && AiDotNet.Tensors.Engines.Compilation.FusedOptimizer.TrySumOfSquaresHost(grad, out double fastSq)
+                                ? fastSq
+                                : SumOfSquaresSpan(grad.Data.Span.Slice(0, grad.Length));
                             l2 = System.Math.Sqrt(sumSq);
                         }
                         var (cat, name) = paramCategory.TryGetValue(param, out var info)
@@ -20906,13 +20902,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 totalNormSq += tensorSq;
                 continue;
             }
-            var span = g.Data.Span;
-            int len = g.Length;
-            for (int i = 0; i < len; i++)
-            {
-                double v = NumOps.ToDouble(span[i]);
-                totalNormSq += v * v;
-            }
+            totalNormSq += SumOfSquaresSpan(g.Data.Span.Slice(0, g.Length));
         }
         _lastHostGradientNormSq = totalNormSq;
         if (totalNormSq == 0.0) return;
@@ -30969,11 +30959,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
             // Neumaier summation also keeps the double reference stable when the squared residuals
             // have very different magnitudes. The operands deliberately remain T-precision values.
+            var predValues = Helpers.ConversionsHelper.ToDoubles<T>(prediction.Contiguous().AsSpan());
+            var targetValues = Helpers.ConversionsHelper.ToDoubles<T>(target.Contiguous().AsSpan());
             double sum = 0.0;
             double compensation = 0.0;
-            for (int i = 0; i < prediction.Length; i++)
+            for (int i = 0; i < predValues.Length; i++)
             {
-                double residual = NumOps.ToDouble(prediction[i]) - NumOps.ToDouble(target[i]);
+                double residual = predValues[i] - targetValues[i];
                 double term = residual * residual;
                 double next = sum + term;
                 compensation += System.Math.Abs(sum) >= System.Math.Abs(term)
@@ -30982,11 +30974,56 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 sum = next;
             }
 
-            return (sum + compensation) / prediction.Length;
+            return (sum + compensation) / predValues.Length;
         }
 
         var objective = BuildTrainingObjective(input, target, lossFunction);
         return objective.Length > 0 ? NumOps.ToDouble(objective[0]) : 0.0;
+    }
+
+    private static double SumOfSquaresSpan(ReadOnlySpan<T> span)
+    {
+        if (span.IsEmpty) return 0.0;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            double sum = 0.0;
+            for (int i = 0; i < span.Length; i++)
+            {
+                double v = System.Runtime.CompilerServices.Unsafe.Add(ref src, i);
+                sum += v * v;
+            }
+            return sum;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            double sum = 0.0;
+            for (int i = 0; i < span.Length; i++)
+            {
+                double v = System.Runtime.CompilerServices.Unsafe.Add(ref src, i);
+                sum += v * v;
+            }
+            return sum;
+        }
+
+        var buffer = new double[Math.Min(span.Length, Helpers.ConversionsHelper.ConversionChunkSize)];
+        double total = 0.0;
+        for (int offset = 0; offset < span.Length; offset += buffer.Length)
+        {
+            int count = Math.Min(buffer.Length, span.Length - offset);
+            Helpers.ConversionsHelper.ToDoubles<T>(span.Slice(offset, count), buffer.AsSpan(0, count));
+            for (int i = 0; i < count; i++)
+            {
+                double v = buffer[i];
+                total += v * v;
+            }
+        }
+        return total;
     }
 
     /// <summary>

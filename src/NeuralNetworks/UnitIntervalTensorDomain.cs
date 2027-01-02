@@ -58,9 +58,7 @@ internal static class UnitIntervalTensorDomain
         public Tensor<T> CreateValid<T>(int[] shape, Random random)
         {
             var tensor = new Tensor<T>(shape);
-            var operations = MathHelper.GetNumericOperations<T>();
-            for (int i = 0; i < tensor.Length; i++)
-                tensor[i] = operations.FromDouble(random.NextDouble());
+            ConversionsHelper.FillFromSamples(tensor.AsWritableSpan(), () => random.NextDouble());
             return tensor;
         }
 

@@ -556,14 +556,22 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     private List<int[]> TokenizeData(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
     {
-        var tokenized = new List<int[]>();
+        var tokenized = new List<int[]>(data.Rows);
+        if (data.Rows == 0)
+        {
+            return tokenized;
+        }
+
         int schemaTokens = _options.SchemaTokensPerColumn;
+        int numCols = data.Columns;
+        var flatValues = ConversionsHelper.ToDoubles<T>(data.AsSpan());
 
         for (int r = 0; r < data.Rows; r++)
         {
             var tokens = new int[_seqLength];
             int pos = 0;
             int valueTokenBase = _specialTokenOffset + columns.Count * schemaTokens;
+            int rowOffset = r * numCols;
 
             for (int c = 0; c < columns.Count; c++)
             {
@@ -575,7 +583,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
                 if (pos < _seqLength)
                 {
-                    double val = NumOps.ToDouble(data[r, c]);
+                    double val = flatValues[rowOffset + c];
 
                     if (columns[c].IsNumerical && c < _binEdges.Count && _binEdges[c].Length > 0)
                     {

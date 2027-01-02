@@ -427,16 +427,11 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
 
     private void InitializePerceiverQueries(Tensor<T> queries)
     {
+        if (queries.Length == 0) return;
+
         var rand = RandomHelper.CreateSeededRandom(42);
         double scale = 1.0 / Math.Sqrt(queries.Shape[1]);
-        for (int i = 0; i < queries.Shape[0]; i++)
-        {
-            for (int j = 0; j < queries.Shape[1]; j++)
-            {
-                double value = (rand.NextDouble() * 2 - 1) * scale;
-                queries[i, j] = NumOps.FromDouble(value);
-            }
-        }
+        ConversionsHelper.FillFromSamples(queries.AsWritableSpan(), () => (rand.NextDouble() * 2 - 1) * scale);
     }
 
     #endregion
@@ -597,21 +592,23 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     {
         var imageEmbedding = GetImageEmbedding(image);
         var result = new Dictionary<string, T>();
-        var scores = new List<(string label, T score)>();
-
-        foreach (var label in classLabels)
+        var labels = classLabels.ToList();
+        if (labels.Count == 0)
         {
-            var textEmbedding = GetTextEmbedding(label);
-            var similarity = ComputeSimilarity(imageEmbedding, textEmbedding);
-            scores.Add((label, similarity));
+            return result;
         }
 
-        var expScores = scores.Select(s => (s.label, exp: Math.Exp(NumOps.ToDouble(s.score)))).ToList();
-        double sumExp = expScores.Sum(s => s.exp);
-
-        foreach (var (label, exp) in expScores)
+        var rawScores = new T[labels.Count];
+        for (int i = 0; i < labels.Count; i++)
         {
-            result[label] = NumOps.FromDouble(exp / sumExp);
+            var textEmbedding = GetTextEmbedding(labels[i]);
+            rawScores[i] = ComputeSimilarity(imageEmbedding, textEmbedding);
+        }
+
+        var probabilities = Engine.Softmax(new Tensor<T>(rawScores, [labels.Count]), 0).AsSpan();
+        for (int i = 0; i < labels.Count; i++)
+        {
+            result[labels[i]] = probabilities[i];
         }
 
         return result;
@@ -625,15 +622,18 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     {
         var queryEmbedding = GetTextEmbedding(query);
         var embeddingsList = imageEmbeddings.ToList();
-        var scores = new List<(int Index, T Score)>();
+        var rawScores = new T[embeddingsList.Count];
 
         for (int i = 0; i < embeddingsList.Count; i++)
         {
-            var similarity = ComputeSimilarity(queryEmbedding, embeddingsList[i]);
-            scores.Add((i, similarity));
+            rawScores[i] = ComputeSimilarity(queryEmbedding, embeddingsList[i]);
         }
 
-        return scores.OrderByDescending(s => NumOps.ToDouble(s.Score)).Take(topK);
+        var sortKeys = ConversionsHelper.ToDoubles<T>(rawScores);
+        return Enumerable.Range(0, rawScores.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Take(topK)
+            .Select(i => (Index: i, Score: rawScores[i]));
     }
 
     /// <inheritdoc/>
@@ -644,16 +644,19 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     {
         var imageEmbedding = GetImageEmbedding(image);
         var textsList = texts.ToList();
-        var scores = new List<(int Index, T Score)>();
+        var rawScores = new T[textsList.Count];
 
         for (int i = 0; i < textsList.Count; i++)
         {
             var textEmbedding = GetTextEmbedding(textsList[i]);
-            var similarity = ComputeSimilarity(imageEmbedding, textEmbedding);
-            scores.Add((i, similarity));
+            rawScores[i] = ComputeSimilarity(imageEmbedding, textEmbedding);
         }
 
-        return scores.OrderByDescending(s => NumOps.ToDouble(s.Score)).Take(topK);
+        var sortKeys = ConversionsHelper.ToDoubles<T>(rawScores);
+        return Enumerable.Range(0, rawScores.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Take(topK)
+            .Select(i => (Index: i, Score: rawScores[i]));
     }
 
     /// <inheritdoc/>
@@ -741,18 +744,32 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
         var generated = FewShotGenerate(examples, queryImage, "This is:", maxLength: 50);
 
         var result = new Dictionary<string, T>();
-        double totalScore = 0;
-
-        foreach (var label in labels)
+        if (labels.Count == 0)
         {
-            double score = generated.ToLowerInvariant().Contains(label.ToLowerInvariant()) ? 1.0 : 0.1;
-            totalScore += score;
-            result[label] = NumOps.FromDouble(score);
+            return result;
         }
 
-        foreach (var label in labels)
+        string generatedLower = generated.ToLowerInvariant();
+        var rawScores = new double[labels.Count];
+        double totalScore = 0;
+
+        for (int i = 0; i < labels.Count; i++)
         {
-            result[label] = NumOps.Divide(result[label], NumOps.FromDouble(totalScore));
+            double score = generatedLower.Contains(labels[i].ToLowerInvariant()) ? 1.0 : 0.1;
+            rawScores[i] = score;
+            totalScore += score;
+        }
+
+        var normalized = new double[labels.Count];
+        for (int i = 0; i < labels.Count; i++)
+        {
+            normalized[i] = rawScores[i] / totalScore;
+        }
+
+        var converted = ConversionsHelper.FromDoubles<T>(normalized);
+        for (int i = 0; i < labels.Count; i++)
+        {
+            result[labels[i]] = converted[i];
         }
 
         return result;
@@ -958,15 +975,18 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
 
         avgQueryEmbedding = Normalize(avgQueryEmbedding);
 
-        var scores = new List<(int Index, T Score)>();
+        var rawScores = new T[candidateList.Count];
         for (int i = 0; i < candidateList.Count; i++)
         {
             var candidateEmbedding = GetImageEmbedding(candidateList[i]);
-            var similarity = ComputeSimilarity(avgQueryEmbedding, candidateEmbedding);
-            scores.Add((i, similarity));
+            rawScores[i] = ComputeSimilarity(avgQueryEmbedding, candidateEmbedding);
         }
 
-        return scores.OrderByDescending(s => NumOps.ToDouble(s.Score)).Take(topK);
+        var sortKeys = ConversionsHelper.ToDoubles<T>(rawScores);
+        return Enumerable.Range(0, rawScores.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Take(topK)
+            .Select(i => (Index: i, Score: rawScores[i]));
     }
 
     #endregion
@@ -1389,17 +1409,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
         }
 
         var tensor = new Tensor<T>(new[] { channels, size, size });
-        int idx = 0;
-        for (int c = 0; c < channels; c++)
-        {
-            for (int h = 0; h < size; h++)
-            {
-                for (int w = 0; w < size; w++)
-                {
-                    tensor[c, h, w] = NumOps.FromDouble(imageData[idx++]);
-                }
-            }
-        }
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(imageData), tensor.AsWritableSpan());
         return tensor;
     }
 

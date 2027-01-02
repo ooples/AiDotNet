@@ -113,7 +113,11 @@ public class ProteinDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             if (residueCount > 0)
             {
                 for (int f = 0; f < featDim; f++)
-                    featuresData[featOff + f] = NumOps.FromDouble(aggFeatures[f] / residueCount);
+                {
+                    aggFeatures[f] /= residueCount;
+                }
+
+                ConversionsHelper.FromDoubles<T>(aggFeatures, featuresData.AsSpan(featOff, featDim));
             }
 
             string proteinId = Path.GetFileNameWithoutExtension(csvFiles[i]);

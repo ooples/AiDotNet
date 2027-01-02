@@ -154,8 +154,13 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             int halfNode = nodeFeatDim / 2;
             if (nodeFeatureMap.TryGetValue(src, out var srcFeats))
             {
-                for (int f = 0; f < Math.Min(halfNode, srcFeats.Length); f++)
-                    featuresData[featOff + f] = NumOps.FromDouble(srcFeats[f]);
+                int srcCount = Math.Min(halfNode, srcFeats.Length);
+                if (srcCount > 0)
+                {
+                    ConversionsHelper.FromDoubles<T>(
+                        new ReadOnlySpan<double>(srcFeats, 0, srcCount),
+                        featuresData.AsSpan(featOff, srcCount));
+                }
             }
             else
             {
@@ -166,8 +171,13 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
 
             if (nodeFeatureMap.TryGetValue(dst, out var dstFeats))
             {
-                for (int f = 0; f < Math.Min(halfNode, dstFeats.Length); f++)
-                    featuresData[featOff + halfNode + f] = NumOps.FromDouble(dstFeats[f]);
+                int dstCount = Math.Min(halfNode, dstFeats.Length);
+                if (dstCount > 0)
+                {
+                    ConversionsHelper.FromDoubles<T>(
+                        new ReadOnlySpan<double>(dstFeats, 0, dstCount),
+                        featuresData.AsSpan(featOff + halfNode, dstCount));
+                }
             }
             else
             {
@@ -176,8 +186,12 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             }
 
             // Edge features
-            for (int f = 0; f < edgeFeatDim; f++)
-                featuresData[featOff + nodeFeatDim + f] = NumOps.FromDouble(edgeFeats[f]);
+            if (edgeFeatDim > 0)
+            {
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(edgeFeats, 0, edgeFeatDim),
+                    featuresData.AsSpan(featOff + nodeFeatDim, edgeFeatDim));
+            }
 
             labelsData[i] = label;
         }

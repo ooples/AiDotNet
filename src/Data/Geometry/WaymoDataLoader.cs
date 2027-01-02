@@ -88,7 +88,8 @@ public class WaymoDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         _sampleCount = totalSamples;
         int featureSize = _options.PointsPerSample * _channels;
         var featuresData = new T[totalSamples * featureSize];
-        var labelsData = new T[totalSamples];
+        var rawLabels = new double[totalSamples];
+        var sampleFeatures = new double[featureSize];
 
         // Find label directory
         string labelDir = Path.Combine(splitDir, "label");
@@ -106,6 +107,7 @@ public class WaymoDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
             int pointsToRead = Math.Min(totalPoints, _options.PointsPerSample);
 
             int featureOffset = i * featureSize;
+            int count = pointsToRead * _channels;
             for (int p = 0; p < pointsToRead; p++)
             {
                 int byteBase = p * floatsPerPoint * bytesPerFloat;
@@ -113,16 +115,27 @@ public class WaymoDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
                 {
                     if (byteBase + (c + 1) * bytesPerFloat <= bytes.Length)
                     {
-                        float val = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
-                        featuresData[featureOffset + p * _channels + c] = NumOps.FromDouble(val);
+                        sampleFeatures[p * _channels + c] = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
+                    }
+                    else
+                    {
+                        sampleFeatures[p * _channels + c] = 0.0;
                     }
                 }
             }
 
+            if (count > 0)
+            {
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(sampleFeatures, 0, count),
+                    featuresData.AsSpan(featureOffset, count));
+            }
+
             // Parse label file: extract dominant object class per frame
-            labelsData[i] = NumOps.FromDouble(ParseWaymoLabelFile(labelDir, binFiles[i]));
+            rawLabels[i] = ParseWaymoLabelFile(labelDir, binFiles[i]);
         }
 
+        var labelsData = ConversionsHelper.FromDoubles<T>(rawLabels);
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, featureSize });
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, 1 });
         InitializeIndices(totalSamples);

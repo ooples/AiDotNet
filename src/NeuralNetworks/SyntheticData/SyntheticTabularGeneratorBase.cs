@@ -191,13 +191,7 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
             else if (meta.IsCategorical && meta.NumCategories == 0)
             {
                 // Auto-detect categories from data
-                var categories = new HashSet<string>();
-                for (int row = 0; row < data.Rows; row++)
-                {
-                    var val = NumOps.ToDouble(data[row, col]);
-                    categories.Add(val.ToString(CultureInfo.InvariantCulture));
-                }
-                meta.Categories = categories.OrderBy(c => c, StringComparer.Ordinal).ToList().AsReadOnly();
+                meta.Categories = SyntheticTensorOps<T>.DistinctValueLabels(data, col);
                 meta.CategoriesInferredFromData = true;
             }
 

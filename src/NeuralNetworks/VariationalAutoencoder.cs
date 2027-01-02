@@ -404,20 +404,20 @@ public partial class VariationalAutoencoder<T> : VectorModelLayoutBase<T>, IAuxi
         if (mean.Length != logVariance.Length)
             throw new ArgumentException("Mean and log variance vectors must have the same length.");
 
-        var result = new T[mean.Length];
+        if (mean.Length == 0)
+            return new Vector<T>(0);
 
-        for (int i = 0; i < mean.Length; i++)
-        {
-            // Convert z to T type
-            T zT = NumOps.FromDouble(Random.NextGaussian());
+        var zTensor = new Tensor<T>(new[] { mean.Length });
+        var rng = Random;
+        Helpers.ConversionsHelper.FillFromSamples(zTensor.AsWritableSpan(), () => rng.NextGaussian());
 
-            // Reparameterization trick: sample = mean + exp(0.5 * logVariance) * z
-            T halfLogVariance = NumOps.Multiply(NumOps.FromDouble(0.5), logVariance[i]);
-            T stdDev = NumOps.Exp(halfLogVariance);
-            result[i] = NumOps.Add(mean[i], NumOps.Multiply(stdDev, zT));
-        }
-
-        return new Vector<T>(result);
+        // Reparameterization trick: sample = mean + exp(0.5 * logVariance) * z
+        var meanTensor = Tensor<T>.FromVector(mean);
+        var logVarTensor = Tensor<T>.FromVector(logVariance);
+        var halfLogVar = Engine.TensorMultiplyScalar(logVarTensor, NumOps.FromDouble(0.5));
+        var stdDev = Engine.TensorExp(halfLogVar);
+        var sample = Engine.TensorAdd(meanTensor, Engine.TensorMultiply(stdDev, zTensor));
+        return sample.ToVector();
     }
 
     /// <summary>

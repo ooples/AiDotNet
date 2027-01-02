@@ -124,43 +124,89 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
         if (_minoritySamples is null || _columns is null)
             throw new InvalidOperationException("Generator is not fitted.");
 
+        if (numSamples <= 0 || _numFeatures <= 0)
+            return new Matrix<T>(Math.Max(0, numSamples), Math.Max(0, _numFeatures));
+
         int nMinority = _minoritySamples.Rows;
         int k = Math.Min(_options.K, nMinority - 1);
         if (k <= 0) k = 1;
 
-        var result = new Matrix<T>(numSamples, _numFeatures);
+        var isCategorical = new bool[_numFeatures];
+        bool hasCategorical = false;
+        for (int j = 0; j < _numFeatures; j++)
+        {
+            if (_columns[j].IsCategorical)
+            {
+                isCategorical[j] = true;
+                hasCategorical = true;
+            }
+        }
+
+        var sampleIndices = new int[numSamples];
+        var neighborIndices = new int[numSamples];
+        var lambdas = new double[checked(numSamples * _numFeatures)];
+        var catValues = hasCategorical ? new T[checked(numSamples * _numFeatures)] : null;
 
         for (int i = 0; i < numSamples; i++)
         {
             // Pick a random minority sample
             int sampleIdx = Random.Next(nMinority);
+            sampleIndices[i] = sampleIdx;
 
             // Find k nearest neighbors
             var neighbors = FindKNearestNeighbors(sampleIdx, k);
 
             // Pick a random neighbor
             int neighborIdx = neighbors[Random.Next(neighbors.Length)];
+            neighborIndices[i] = neighborIdx;
 
-            // Generate synthetic sample by interpolation
+            int rowOffset = i * _numFeatures;
             for (int j = 0; j < _numFeatures; j++)
             {
-                if (_columns[j].IsCategorical)
+                if (isCategorical[j])
                 {
-                    // Categorical: majority vote among k nearest neighbors
-                    result[i, j] = MajorityVoteAmongNeighbors(j, neighbors);
+                    if (catValues is not null)
+                    {
+                        // Categorical: majority vote among k nearest neighbors
+                        catValues[rowOffset + j] = MajorityVoteAmongNeighbors(j, neighbors);
+                    }
                 }
                 else
                 {
-                    // Continuous: linear interpolation
-                    double val1 = NumOps.ToDouble(_minoritySamples[sampleIdx, j]);
-                    double val2 = NumOps.ToDouble(_minoritySamples[neighborIdx, j]);
-                    double lambda = Random.NextDouble();
-                    result[i, j] = NumOps.FromDouble(val1 + lambda * (val2 - val1));
+                    // Continuous: interpolation weight drawn in feature order
+                    lambdas[rowOffset + j] = Random.NextDouble();
                 }
             }
         }
 
-        return result;
+        var engine = AiDotNetEngine.Current;
+        var minorityTensor = _minorityTensor ?? Tensor<T>.FromMatrix(_minoritySamples);
+        var baseSamples = engine.TensorIndexSelect(minorityTensor, new Tensor<int>(sampleIndices, new[] { numSamples }), 0);
+        var neighborSamples = engine.TensorIndexSelect(minorityTensor, new Tensor<int>(neighborIndices, new[] { numSamples }), 0);
+        var lambdaTensor = new Tensor<T>(ConversionsHelper.FromDoubles<T>(lambdas), new[] { numSamples, _numFeatures });
+        var interpolated = engine.TensorAdd(
+            baseSamples,
+            engine.TensorMultiply(lambdaTensor, engine.TensorSubtract(neighborSamples, baseSamples)));
+
+        if (!hasCategorical || catValues is null)
+        {
+            return interpolated.ToMatrix();
+        }
+
+        var categoricalMask = _categoricalMask;
+        if (categoricalMask is null)
+        {
+            var categorical = new int[_numFeatures];
+            for (int j = 0; j < _numFeatures; j++)
+            {
+                if (isCategorical[j]) categorical[j] = 1;
+            }
+            categoricalMask = new Tensor<int>(categorical, new[] { 1, _numFeatures }).Cast<T>();
+        }
+
+        var catTensor = new Tensor<T>(catValues, new[] { numSamples, _numFeatures });
+        var tiledMask = engine.TensorTile(categoricalMask, new[] { numSamples, 1 });
+        return engine.TensorWhere(tiledMask, catTensor, interpolated).ToMatrix();
     }
 
     /// <summary>

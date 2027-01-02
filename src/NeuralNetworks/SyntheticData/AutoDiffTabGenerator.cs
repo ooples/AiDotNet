@@ -350,10 +350,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     private Tensor<T> BuildDenoiserInput(Vector<T> xt, int t)
     {
         var timeEmbed = CreateTimestepEmbedding(t);
-        var input = new Vector<T>(xt.Length + timeEmbed.Length);
-        for (int i = 0; i < xt.Length; i++) input[i] = xt[i];
-        for (int i = 0; i < timeEmbed.Length; i++) input[xt.Length + i] = timeEmbed[i];
-        return VectorToTensor(input);
+        return SyntheticTensorOps<T>.Concat1D(VectorToTensor(xt), VectorToTensor(timeEmbed));
     }
 
     private Tensor<T> ReduceToScalar(Tensor<T> t)
@@ -617,9 +614,9 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                 xt = DenoisingStep(xt, predictedNoise, t);
             }
 
-            for (int j = 0; j < _dataWidth; j++)
+            if (_dataWidth > 0)
             {
-                result[i, j] = xt[j];
+                result.SetRow(i, xt);
             }
         }
 
@@ -793,9 +790,9 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             alphasCumprodD[t] = cumprod;
         }
 
-        _betas = new Vector<T>(betasD.Select(v => NumOps.FromDouble(v)));
-        _alphas = new Vector<T>(alphasD.Select(v => NumOps.FromDouble(v)));
-        _alphasCumprod = new Vector<T>(alphasCumprodD.Select(v => NumOps.FromDouble(v)));
+        _betas = new Vector<T>(ConversionsHelper.FromDoubles<T>(betasD));
+        _alphas = new Vector<T>(ConversionsHelper.FromDoubles<T>(alphasD));
+        _alphasCumprod = new Vector<T>(ConversionsHelper.FromDoubles<T>(alphasCumprodD));
     }
 
     #endregion
@@ -903,24 +900,27 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         double alphaBarT = NumOps.ToDouble((_alphasCumprod ?? throw new InvalidOperationException("Noise schedule not computed."))[t]);
         double betaT = NumOps.ToDouble((_betas ?? throw new InvalidOperationException("Noise schedule not computed."))[t]);
 
-        var result = new Vector<T>(_dataWidth);
-        double coeff1 = 1.0 / Math.Sqrt(alphaT);
-        double coeff2 = betaT / Math.Sqrt(1.0 - alphaBarT);
-
-        for (int j = 0; j < _dataWidth; j++)
+        if (_dataWidth <= 0)
         {
-            double mean = coeff1 * (NumOps.ToDouble(xt[j]) - coeff2 * NumOps.ToDouble(predictedNoise[j]));
-
-            if (t > 0)
-            {
-                double sigma = Math.Sqrt(betaT);
-                mean += sigma * NumOps.ToDouble(SampleStandardNormal());
-            }
-
-            result[j] = NumOps.FromDouble(mean);
+            return new Vector<T>(0);
         }
 
-        return result;
+        T coeff1 = NumOps.FromDouble(1.0 / Math.Sqrt(alphaT));
+        T coeff2 = NumOps.FromDouble(betaT / Math.Sqrt(1.0 - alphaBarT));
+        var xtTensor = SyntheticTensorOps<T>.FitLength(VectorToTensor(xt), _dataWidth);
+        var noisePredTensor = SyntheticTensorOps<T>.FitLength(VectorToTensor(predictedNoise), _dataWidth);
+
+        var mean = Engine.TensorMultiplyScalar(
+            Engine.TensorSubtract(xtTensor, Engine.TensorMultiplyScalar(noisePredTensor, coeff2)),
+            coeff1);
+
+        if (t > 0)
+        {
+            var z = SeededNoiseTensors.StandardNormal<T>(new[] { _dataWidth }, _random);
+            mean = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(z, NumOps.FromDouble(Math.Sqrt(betaT))));
+        }
+
+        return mean.ToVector();
     }
 
     #endregion
@@ -1067,14 +1067,6 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     #endregion
 
     #region Random Sampling Utilities
-
-    private T SampleStandardNormal()
-    {
-        double u1 = 1.0 - _random.NextDouble();
-        double u2 = _random.NextDouble();
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return NumOps.FromDouble(z);
-    }
 
     private Vector<T> CreateStandardNormalVector(int length)
         => SeededNoiseTensors.StandardNormalVector<T>(length, _random);

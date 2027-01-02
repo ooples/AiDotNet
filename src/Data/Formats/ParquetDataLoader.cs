@@ -221,15 +221,17 @@ public class ParquetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
 
         // Build feature tensor [N, featureCount]
         var featuresData = new T[_sampleCount * _featureCount];
+        var rowBuffer = new double[_featureCount];
 
         for (int i = 0; i < _sampleCount; i++)
         {
             int srcRow = selectedIndices[i];
             for (int c = 0; c < _featureCount; c++)
             {
-                double value = featureColumnData[c][srcRow];
-                featuresData[i * _featureCount + c] = NumOps.FromDouble(value);
+                rowBuffer[c] = featureColumnData[c][srcRow];
             }
+
+            ConversionsHelper.FromDoubles<T>(rowBuffer, featuresData.AsSpan(i * _featureCount, _featureCount));
         }
 
         LoadedFeatures = new Tensor<T>(featuresData, new[] { _sampleCount, _featureCount });
@@ -237,14 +239,13 @@ public class ParquetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
         // Build label tensor [N, 1] or empty
         if (labelField is not null)
         {
-            var labelsData = new T[_sampleCount];
+            var selectedLabels = new double[_sampleCount];
             for (int i = 0; i < _sampleCount; i++)
             {
-                int srcRow = selectedIndices[i];
-                labelsData[i] = NumOps.FromDouble(labelColumnData[srcRow]);
+                selectedLabels[i] = labelColumnData[selectedIndices[i]];
             }
 
-            LoadedLabels = new Tensor<T>(labelsData, new[] { _sampleCount, 1 });
+            LoadedLabels = new Tensor<T>(ConversionsHelper.FromDoubles<T>(selectedLabels), new[] { _sampleCount, 1 });
         }
         else
         {

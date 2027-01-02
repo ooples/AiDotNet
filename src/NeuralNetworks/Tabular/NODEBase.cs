@@ -195,13 +195,10 @@ public abstract class NODEBase<T> : IParameterSource<T>
 
     private void InitializeWeights(Tensor<T> tensor)
     {
-        var scale = NumOps.FromDouble(Options.InitScale);
-        for (int i = 0; i < tensor.Length; i++)
-        {
-            tensor[i] = NumOps.Multiply(
-                NumOps.FromDouble(_random.NextGaussian()),
-                scale);
-        }
+        if (tensor.Length == 0) return;
+        SeededNoiseTensors.WriteNextGaussian(tensor.AsWritableSpan(), _random);
+        var scaled = Engine.TensorMultiplyScalar(tensor, NumOps.FromDouble(Options.InitScale));
+        scaled.AsSpan().CopyTo(tensor.AsWritableSpan());
     }
 
     /// <summary>

@@ -331,20 +331,25 @@ public static class MatrixHelper<T>
         int m = matrix.Rows;
         int n = matrix.Columns;
         Matrix<T> Q = new(m, n);
+        if (m == 0 || n == 0)
+        {
+            return Q;
+        }
 
+        var engine = AiDotNetEngine.Current;
         for (int j = 0; j < n; j++)
         {
             Vector<T> v = matrix.GetColumn(j);
             for (int i = 0; i < j; i++)
             {
                 Vector<T> qi = Q.GetColumn(i);
-                T r = _numOps.Divide(v.DotProduct(qi), qi.DotProduct(qi));
-                v = v.Subtract(qi.Multiply(r));
+                T r = _numOps.Divide(engine.DotProduct(v, qi), engine.DotProduct(qi, qi));
+                v = engine.Subtract(v, engine.Multiply(qi, r));
             }
-            T norm = v.Norm();
+            T norm = _numOps.Sqrt(engine.DotProduct(v, v));
             if (!_numOps.Equals(norm, _numOps.Zero))
             {
-                v = v.Divide(norm);
+                v = engine.Divide(v, norm);
             }
             Q.SetColumn(j, v);
         }
@@ -604,20 +609,28 @@ public static class MatrixHelper<T>
             return SpectralNormDirectCpu(matrix);
         }
 
+        if (matrix.Rows == 0 || matrix.Columns == 0)
+        {
+            return _numOps.Zero;
+        }
+
         // Use the power iteration method to estimate the spectral norm
+        var engine = AiDotNetEngine.Current;
         int maxIterations = 100;
         T tolerance = _numOps.FromDouble(1e-10);
 
+        Matrix<T> transpose = matrix.Transpose();
         Vector<T> v = Vector<T>.CreateRandom(matrix.Columns);
-        v = v.Divide(v.Norm());
+        v = engine.Divide(v, _numOps.Sqrt(engine.DotProduct(v, v)));
 
         for (int i = 0; i < maxIterations; i++)
         {
-            Vector<T> w = matrix.Transpose().Multiply(matrix.Multiply(v));
-            T lambda = v.DotProduct(w);
-            Vector<T> vNew = w.Divide(w.Norm());
+            Vector<T> w = engine.MatrixVectorMultiply(transpose, engine.MatrixVectorMultiply(matrix, v));
+            T wNorm = _numOps.Sqrt(engine.DotProduct(w, w));
+            Vector<T> vNew = engine.Divide(w, wNorm);
 
-            if (_numOps.LessThan(vNew.Subtract(v).Norm(), tolerance))
+            Vector<T> diff = engine.Subtract(vNew, v);
+            if (_numOps.LessThan(_numOps.Sqrt(engine.DotProduct(diff, diff)), tolerance))
             {
                 break;
             }
@@ -625,7 +638,7 @@ public static class MatrixHelper<T>
             v = vNew;
         }
 
-        return _numOps.Sqrt(v.DotProduct(matrix.Transpose().Multiply(matrix.Multiply(v))));
+        return _numOps.Sqrt(engine.DotProduct(v, engine.MatrixVectorMultiply(transpose, engine.MatrixVectorMultiply(matrix, v))));
     }
 
     /// <summary>
@@ -708,7 +721,12 @@ public static class MatrixHelper<T>
     Vector<T> solutionVector, Vector<T> actualVector)
     {
         var size = vector1.Length;
-        if (CanUseDirectCpu() && size > 0
+        if (size == 0)
+        {
+            return;
+        }
+
+        if (CanUseDirectCpu()
             && vector2.Length >= size && vector3.Length >= size - 1
             && solutionVector.Length >= size && actualVector.Length >= size)
         {
@@ -716,39 +734,39 @@ public static class MatrixHelper<T>
             return;
         }
 
-        T bet;
-        var gamVector = new Vector<T>(size);
+        var sub = ConversionsHelper.ToDoubles<T>(vector1.AsSpan().Slice(0, size));
+        var diag = ConversionsHelper.ToDoubles<T>(vector2.AsSpan().Slice(0, size));
+        var sup = size > 1 ? ConversionsHelper.ToDoubles<T>(vector3.AsSpan().Slice(0, size - 1)) : Array.Empty<double>();
+        var rhs = ConversionsHelper.ToDoubles<T>(actualVector.AsSpan().Slice(0, size));
+        var gam = new double[size];
+        var sol = new double[size];
 
-        if (_numOps.Equals(vector2[0], _numOps.Zero))
+        double bet = diag[0];
+        if (bet == 0.0)
         {
             throw new InvalidOperationException("Not a tridiagonal matrix!");
         }
 
-        bet = vector2[0];
-        solutionVector[0] = _numOps.Divide(actualVector[0], bet);
+        sol[0] = rhs[0] / bet;
         for (int i = 1; i < size; i++)
         {
-            gamVector[i] = _numOps.Divide(vector3[i - 1], bet);
-            bet = _numOps.Subtract(vector2[i], _numOps.Multiply(vector1[i], gamVector[i]));
+            gam[i] = sup[i - 1] / bet;
+            bet = diag[i] - sub[i] * gam[i];
 
-            if (_numOps.Equals(bet, _numOps.Zero))
+            if (bet == 0.0)
             {
                 throw new InvalidOperationException("Not a tridiagonal matrix!");
             }
 
-            solutionVector[i] = _numOps.Divide(
-                _numOps.Subtract(actualVector[i], _numOps.Multiply(vector1[i], solutionVector[i - 1])),
-                bet
-            );
+            sol[i] = (rhs[i] - sub[i] * sol[i - 1]) / bet;
         }
 
         for (int i = size - 2; i >= 0; i--)
         {
-            solutionVector[i] = _numOps.Subtract(
-                solutionVector[i],
-                _numOps.Multiply(gamVector[i + 1], solutionVector[i + 1])
-            );
+            sol[i] -= gam[i + 1] * sol[i + 1];
         }
+
+        ConversionsHelper.FromDoubles<T>(sol, solutionVector.AsWritableSpan().Slice(0, size));
     }
 
     /// <summary>

@@ -100,6 +100,8 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         int seqLen = _options.MaxSequenceLength;
         var featuresData = new int[totalSamples * seqLen];
         var labelsData = new T[totalSamples * _numClasses];
+        double[]? regressionLabels = isRegression ? new double[totalSamples] : null;
+        T one = NumOps.One;
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -108,18 +110,23 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             int featureOffset = i * seqLen;
             Array.Copy(tokenIds, 0, featuresData, featureOffset, seqLen);
 
-            if (isRegression)
+            if (regressionLabels is not null)
             {
                 // STS-B: store regression score directly (0-5 range)
-                labelsData[i] = NumOps.FromDouble(labelValues[i]);
+                regressionLabels[i] = labelValues[i];
             }
             else
             {
                 // Classification: one-hot encoding
                 int label = Math.Min((int)labelValues[i], _numClasses - 1);
                 if (label >= 0)
-                    labelsData[i * _numClasses + label] = NumOps.One;
+                    labelsData[i * _numClasses + label] = one;
             }
+        }
+
+        if (regressionLabels is not null)
+        {
+            ConversionsHelper.FromDoubles<T>(regressionLabels, labelsData);
         }
 
         LoadedFeatures = new Tensor<int>(featuresData, new[] { totalSamples, seqLen }).Cast<T>();

@@ -173,12 +173,17 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
     {
         int pointCount = points.Count;
         int[] indices = BuildSampleIndices(pointCount, _options.PointsPerSample, _options.SamplingStrategy, _options.PaddingStrategy, random);
+        if (indices.Length == 0)
+        {
+            return;
+        }
 
         int sampleOffset = sampleIndex * _options.PointsPerSample * featureDim;
+        var featBuf = new double[indices.Length * featureDim];
         for (int i = 0; i < indices.Length; i++)
         {
             int rowIndex = indices[i];
-            int destOffset = sampleOffset + i * featureDim;
+            int destOffset = i * featureDim;
 
             if (rowIndex < 0 || rowIndex >= pointCount)
             {
@@ -186,28 +191,31 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
             }
 
             var point = points.GetPoint(rowIndex);
-            featuresData[destOffset] = NumOps.FromDouble(point.X);
-            featuresData[destOffset + 1] = NumOps.FromDouble(point.Y);
-            featuresData[destOffset + 2] = NumOps.FromDouble(point.Z);
+            featBuf[destOffset] = point.X;
+            featBuf[destOffset + 1] = point.Y;
+            featBuf[destOffset + 2] = point.Z;
 
             int offset = destOffset + 3;
             if (_options.IncludeColors)
             {
-                featuresData[offset] = NumOps.FromDouble(NormalizeColor(point.R));
-                featuresData[offset + 1] = NumOps.FromDouble(NormalizeColor(point.G));
-                featuresData[offset + 2] = NumOps.FromDouble(NormalizeColor(point.B));
+                featBuf[offset] = NormalizeColor(point.R);
+                featBuf[offset + 1] = NormalizeColor(point.G);
+                featBuf[offset + 2] = NormalizeColor(point.B);
                 offset += 3;
             }
 
             if (_options.IncludeNormals)
             {
-                featuresData[offset] = NumOps.FromDouble(point.Nx);
-                featuresData[offset + 1] = NumOps.FromDouble(point.Ny);
-                featuresData[offset + 2] = NumOps.FromDouble(point.Nz);
+                featBuf[offset] = point.Nx;
+                featBuf[offset + 1] = point.Ny;
+                featBuf[offset + 2] = point.Nz;
             }
         }
 
+        ConversionsHelper.FromDoubles<T>(featBuf, featuresData.AsSpan(sampleOffset, featBuf.Length));
+
         int labelOffset = sampleIndex * _options.PointsPerSample;
+        var labelBuf = new double[indices.Length];
         for (int i = 0; i < indices.Length; i++)
         {
             int rowIndex = indices[i];
@@ -226,8 +234,10 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
                 labelValue = numClasses - 1;
             }
 
-            labelsData[labelOffset + i] = NumOps.FromDouble(labelValue);
+            labelBuf[i] = labelValue;
         }
+
+        ConversionsHelper.FromDoubles<T>(labelBuf, labelsData.AsSpan(labelOffset, labelBuf.Length));
     }
 
     private async Task<ScenePointData> LoadPreprocessedSceneAsync(PreprocessedSceneFiles files, CancellationToken cancellationToken)

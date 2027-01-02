@@ -1182,10 +1182,21 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
         if (isRegression)
         {
             var labels = new Tensor<T>([numGraphs, numTargets]);
-            for (int i = 0; i < numGraphs; i++)
+            if (numGraphs > 0 && numTargets > 0)
             {
-                // Continuous property values (e.g., energy, dipole moment)
-                labels[i, 0] = NumOps.FromDouble(random.NextDouble() * 10.0 - 5.0);
+                var raw = new double[numGraphs];
+                for (int i = 0; i < numGraphs; i++)
+                {
+                    // Continuous property values (e.g., energy, dipole moment)
+                    raw[i] = random.NextDouble() * 10.0 - 5.0;
+                }
+
+                var converted = ConversionsHelper.FromDoubles<T>(raw);
+                var span = labels.AsWritableSpan();
+                for (int i = 0; i < numGraphs; i++)
+                {
+                    span[i * numTargets] = converted[i];
+                }
             }
 
             return labels;

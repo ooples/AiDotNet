@@ -337,11 +337,15 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         int numFeatures = nodeFeatures.Count > 0 ? nodeFeatures[0].Length : DatasetStats.GetValueOrDefault(_datasetName).features;
 
         var nodeFeatureTensor = new Tensor<T>([numNodes, numFeatures]);
+        var nodeFeatureSpan = nodeFeatureTensor.AsWritableSpan();
         for (int i = 0; i < numNodes; i++)
         {
-            for (int j = 0; j < numFeatures && j < nodeFeatures[i].Length; j++)
+            int copyCount = Math.Min(numFeatures, nodeFeatures[i].Length);
+            if (copyCount > 0)
             {
-                nodeFeatureTensor[i, j] = NumOps.FromDouble(nodeFeatures[i][j]);
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(nodeFeatures[i], 0, copyCount),
+                    nodeFeatureSpan.Slice(i * numFeatures, copyCount));
             }
         }
 
@@ -652,13 +656,17 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
             // Build node features
             int numFeatures = allNodeFeatures.Count > nodeStart ? allNodeFeatures[nodeStart].Length : 9;
             var nodeFeatures = new Tensor<T>([nodeCount, numFeatures]);
+            var nodeFeatureSpan = nodeFeatures.AsWritableSpan();
 
             for (int i = 0; i < nodeCount && nodeStart + i < allNodeFeatures.Count; i++)
             {
                 var features = allNodeFeatures[nodeStart + i];
-                for (int j = 0; j < numFeatures && j < features.Length; j++)
+                int copyCount = Math.Min(numFeatures, features.Length);
+                if (copyCount > 0)
                 {
-                    nodeFeatures[i, j] = NumOps.FromDouble(features[j]);
+                    ConversionsHelper.FromDoubles<T>(
+                        new ReadOnlySpan<double>(features, 0, copyCount),
+                        nodeFeatureSpan.Slice(i * numFeatures, copyCount));
                 }
             }
 

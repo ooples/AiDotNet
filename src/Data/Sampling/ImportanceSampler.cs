@@ -502,8 +502,9 @@ public class ActiveLearningSampler<T> : DataSamplerBase
     private IEnumerable<int> SelectByUncertainty(List<int> candidates, int numToSelect)
     {
         // Sort by uncertainty (descending) and take top N
+        double[] scores = ConversionsHelper.ToDoubles<T>(_uncertaintyScores);
         return candidates
-            .OrderByDescending(i => NumOps.ToDouble(_uncertaintyScores[i]))
+            .OrderByDescending(i => scores[i])
             .Take(numToSelect);
     }
 

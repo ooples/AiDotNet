@@ -22,8 +22,6 @@ namespace AiDotNet.Helpers;
 /// <typeparam name="T">The numeric type for tensor values.</typeparam>
 public static class ImageHelper<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     /// <summary>
     /// Loads an image from a file path and returns it as a tensor.
     /// </summary>
@@ -112,7 +110,8 @@ public static class ImageHelper<T>
         int rowSize = (width * (bitsPerPixel / 8) + 3) & ~3;
 
         var tensor = new Tensor<T>(new[] { 1, 3, height, width });
-        var span = tensor.AsWritableSpan();
+        int plane = height * width;
+        var pixels = new double[3 * plane];
         var normFactor = normalize ? 255.0 : 1.0;
 
         var rowBuffer = new byte[rowSize];
@@ -132,10 +131,16 @@ public static class ImageHelper<T>
                 byte r = rowBuffer[pixelOffset + 2];
 
                 // Store as RGB in [C, H, W] format
-                span[0 * height * width + actualY * width + x] = NumOps.FromDouble(r / normFactor);
-                span[1 * height * width + actualY * width + x] = NumOps.FromDouble(g / normFactor);
-                span[2 * height * width + actualY * width + x] = NumOps.FromDouble(b / normFactor);
+                int pos = actualY * width + x;
+                pixels[pos] = r / normFactor;
+                pixels[plane + pos] = g / normFactor;
+                pixels[2 * plane + pos] = b / normFactor;
             }
+        }
+
+        if (pixels.Length > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(pixels, tensor.AsWritableSpan());
         }
 
         return tensor;
@@ -166,7 +171,8 @@ public static class ImageHelper<T>
         int maxVal = int.Parse(ReadPnmToken(reader));
 
         var tensor = new Tensor<T>(new[] { 1, 3, height, width });
-        var span = tensor.AsWritableSpan();
+        int plane = height * width;
+        var pixels = new double[3 * plane];
         var normFactor = normalize ? (double)maxVal : 1.0;
 
         if (isBinary)
@@ -191,9 +197,10 @@ public static class ImageHelper<T>
                         b = (reader.ReadByte() << 8) | reader.ReadByte();
                     }
 
-                    span[0 * height * width + y * width + x] = NumOps.FromDouble(r / normFactor);
-                    span[1 * height * width + y * width + x] = NumOps.FromDouble(g / normFactor);
-                    span[2 * height * width + y * width + x] = NumOps.FromDouble(b / normFactor);
+                    int pos = y * width + x;
+                    pixels[pos] = r / normFactor;
+                    pixels[plane + pos] = g / normFactor;
+                    pixels[2 * plane + pos] = b / normFactor;
                 }
             }
         }
@@ -208,11 +215,17 @@ public static class ImageHelper<T>
                     double g = int.Parse(ReadPnmToken(reader));
                     double b = int.Parse(ReadPnmToken(reader));
 
-                    span[0 * height * width + y * width + x] = NumOps.FromDouble(r / normFactor);
-                    span[1 * height * width + y * width + x] = NumOps.FromDouble(g / normFactor);
-                    span[2 * height * width + y * width + x] = NumOps.FromDouble(b / normFactor);
+                    int pos = y * width + x;
+                    pixels[pos] = r / normFactor;
+                    pixels[plane + pos] = g / normFactor;
+                    pixels[2 * plane + pos] = b / normFactor;
                 }
             }
+        }
+
+        if (pixels.Length > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(pixels, tensor.AsWritableSpan());
         }
 
         return tensor;
@@ -241,7 +254,7 @@ public static class ImageHelper<T>
         int maxVal = int.Parse(ReadPnmToken(reader));
 
         var tensor = new Tensor<T>(new[] { 1, 1, height, width });
-        var span = tensor.AsWritableSpan();
+        var pixels = new double[height * width];
         var normFactor = normalize ? (double)maxVal : 1.0;
 
         if (isBinary)
@@ -260,7 +273,7 @@ public static class ImageHelper<T>
                     {
                         val = (reader.ReadByte() << 8) | reader.ReadByte();
                     }
-                    span[y * width + x] = NumOps.FromDouble(val / normFactor);
+                    pixels[y * width + x] = val / normFactor;
                 }
             }
         }
@@ -271,9 +284,14 @@ public static class ImageHelper<T>
                 for (int x = 0; x < width; x++)
                 {
                     double val = int.Parse(ReadPnmToken(reader));
-                    span[y * width + x] = NumOps.FromDouble(val / normFactor);
+                    pixels[y * width + x] = val / normFactor;
                 }
             }
+        }
+
+        if (pixels.Length > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(pixels, tensor.AsWritableSpan());
         }
 
         return tensor;
@@ -300,7 +318,8 @@ public static class ImageHelper<T>
         }
 
         var tensor = new Tensor<T>(new[] { 1, channels, height, width });
-        var span = tensor.AsWritableSpan();
+        int plane = height * width;
+        var pixels = new double[channels * plane];
         var maxVal = bytesPerChannel == 1 ? 255.0 : 65535.0;
         var normFactor = normalize ? maxVal : 1.0;
 
@@ -320,9 +339,14 @@ public static class ImageHelper<T>
                     {
                         val = data[idx++] | (data[idx++] << 8);
                     }
-                    span[c * height * width + y * width + x] = NumOps.FromDouble(val / normFactor);
+                    pixels[c * plane + y * width + x] = val / normFactor;
                 }
             }
+        }
+
+        if (pixels.Length > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(pixels, tensor.AsWritableSpan());
         }
 
         return tensor;
@@ -356,7 +380,8 @@ public static class ImageHelper<T>
             throw new ArgumentException("Tensor must have 3 or 4 dimensions.");
         }
 
-        var span = tensor.AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(tensor.AsSpan());
+        int plane = height * width;
         var scale = denormalize ? 255.0 : 1.0;
 
         // BMP row padding
@@ -392,16 +417,17 @@ public static class ImageHelper<T>
         {
             for (int x = 0; x < width; x++)
             {
+                int pos = y * width + x;
                 double r, g, b;
                 if (channels == 1)
                 {
-                    r = g = b = NumOps.ToDouble(span[y * width + x]);
+                    r = g = b = values[pos];
                 }
                 else
                 {
-                    r = NumOps.ToDouble(span[0 * height * width + y * width + x]);
-                    g = NumOps.ToDouble(span[1 * height * width + y * width + x]);
-                    b = NumOps.ToDouble(span[2 * height * width + y * width + x]);
+                    r = values[pos];
+                    g = values[plane + pos];
+                    b = values[2 * plane + pos];
                 }
 
                 // BMP is BGR
@@ -440,7 +466,8 @@ public static class ImageHelper<T>
             throw new ArgumentException("Tensor must have 3 or 4 dimensions.");
         }
 
-        var span = tensor.AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(tensor.AsSpan());
+        int plane = height * width;
         var scale = denormalize ? 255.0 : 1.0;
 
         using var stream = File.Create(filePath);
@@ -458,9 +485,10 @@ public static class ImageHelper<T>
             {
                 for (int x = 0; x < width; x++)
                 {
-                    double r = NumOps.ToDouble(span[0 * height * width + y * width + x]);
-                    double g = NumOps.ToDouble(span[1 * height * width + y * width + x]);
-                    double b = NumOps.ToDouble(span[2 * height * width + y * width + x]);
+                    int pos = y * width + x;
+                    double r = values[pos];
+                    double g = values[plane + pos];
+                    double b = values[2 * plane + pos];
 
                     bw.Write((byte)MathPolyfill.Clamp(r * scale, 0, 255));
                     bw.Write((byte)MathPolyfill.Clamp(g * scale, 0, 255));
@@ -474,9 +502,10 @@ public static class ImageHelper<T>
             {
                 for (int x = 0; x < width; x++)
                 {
-                    double r = NumOps.ToDouble(span[0 * height * width + y * width + x]);
-                    double g = NumOps.ToDouble(span[1 * height * width + y * width + x]);
-                    double b = NumOps.ToDouble(span[2 * height * width + y * width + x]);
+                    int pos = y * width + x;
+                    double r = values[pos];
+                    double g = values[plane + pos];
+                    double b = values[2 * plane + pos];
 
                     writer.Write($"{(int)MathPolyfill.Clamp(r * scale, 0, 255)} ");
                     writer.Write($"{(int)MathPolyfill.Clamp(g * scale, 0, 255)} ");

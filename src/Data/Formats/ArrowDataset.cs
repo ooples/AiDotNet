@@ -23,7 +23,6 @@ namespace AiDotNet.Data.Formats;
 /// <typeparam name="T">The numeric type for values.</typeparam>
 public class ArrowDataset<T> : IDisposable
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("ARRW");
 
     private readonly ArrowDatasetOptions _options;
@@ -100,11 +99,7 @@ public class ArrowDataset<T> : IDisposable
         _stream.Position = info.DataOffset;
         int numElements = (int)(info.DataLength / 8);
         var data = new T[numElements];
-
-        for (int i = 0; i < numElements; i++)
-        {
-            data[i] = NumOps.FromDouble(_reader.ReadDouble());
-        }
+        ConversionsHelper.FillFromSamples<T>(data, _reader.ReadDouble);
 
         return data;
     }
@@ -140,11 +135,7 @@ public class ArrowDataset<T> : IDisposable
 
         int totalElements = actualRows * info.ElementsPerRow;
         var data = new T[totalElements];
-
-        for (int i = 0; i < totalElements; i++)
-        {
-            data[i] = NumOps.FromDouble(_reader.ReadDouble());
-        }
+        ConversionsHelper.FillFromSamples<T>(data, _reader.ReadDouble);
 
         return data;
     }
@@ -208,12 +199,19 @@ public class ArrowDataset<T> : IDisposable
 
         // Data section
         var offsets = new List<(long Offset, long Length)>();
+        var chunk = new double[ConversionsHelper.ConversionChunkSize];
         foreach (var kvp in columns)
         {
             long dataStart = stream.Position;
-            foreach (T value in kvp.Value.Data)
+            var colData = kvp.Value.Data;
+            for (int offset = 0; offset < colData.Length; offset += chunk.Length)
             {
-                writer.Write(NumOps.ToDouble(value));
+                int count = Math.Min(chunk.Length, colData.Length - offset);
+                ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(colData, offset, count), new Span<double>(chunk, 0, count));
+                for (int i = 0; i < count; i++)
+                {
+                    writer.Write(chunk[i]);
+                }
             }
             offsets.Add((dataStart, stream.Position - dataStart));
         }

@@ -109,8 +109,14 @@ internal static class VisionLoaderHelper
     /// </summary>
     private static T[] LoadRawFallback<T>(string filePath, int targetHeight, int targetWidth, int channels, bool normalize)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         byte[] fileBytes = File.ReadAllBytes(filePath);
+
+        var lutDoubles = new double[256];
+        for (int b = 0; b < 256; b++)
+        {
+            lutDoubles[b] = normalize ? b / 255.0 : b;
+        }
+        T[] lut = ConversionsHelper.FromDoubles<T>(lutDoubles);
 
         int totalPixels = targetHeight * targetWidth * channels;
         var pixels = new T[totalPixels];
@@ -132,9 +138,9 @@ internal static class VisionLoaderHelper
                 for (int c = 0; c < channels; c++)
                 {
                     int srcIdx = (srcY * srcSide + srcX) * srcChannels + Math.Min(c, srcChannels - 1);
-                    double value = srcIdx < fileBytes.Length ? fileBytes[srcIdx] : 0;
-                    if (normalize) value /= 255.0;
-                    pixels[(y * targetWidth + x) * channels + c] = numOps.FromDouble(value);
+                    pixels[(y * targetWidth + x) * channels + c] = srcIdx < fileBytes.Length
+                        ? lut[fileBytes[srcIdx]]
+                        : lut[0];
                 }
             }
         }

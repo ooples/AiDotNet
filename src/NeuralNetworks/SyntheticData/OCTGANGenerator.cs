@@ -638,12 +638,17 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 ModelGradientClip = _options.MaxGradNorm,
             },
             this);
-        const double margin = 1e-5;
-        for (int i = 0; i < _timePoints.Length; i++)
+        if (_timePoints.Length > 0)
         {
-            double low = i == 0 ? margin : NumOps.ToDouble(_timePoints[i - 1]) + margin;
-            double high = i == _timePoints.Length - 1 ? 1.0 - margin : NumOps.ToDouble(_timePoints[i + 1]) - margin;
-            _timePoints[i] = NumOps.FromDouble(Math.Min(Math.Max(NumOps.ToDouble(_timePoints[i]), low), Math.Max(low, high)));
+            const double margin = 1e-5;
+            var points = ConversionsHelper.ToDoubles<T>(_timePoints.AsSpan());
+            for (int i = 0; i < points.Length; i++)
+            {
+                double low = i == 0 ? margin : points[i - 1] + margin;
+                double high = i == points.Length - 1 ? 1.0 - margin : points[i + 1] - margin;
+                points[i] = Math.Min(Math.Max(points[i], low), Math.Max(low, high));
+            }
+            ConversionsHelper.FromDoubles<T>(points, _timePoints.AsWritableSpan());
         }
     }
 
@@ -762,11 +767,11 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     private Tensor<T> GumbelNoise(int batch, int width)
     {
         var g = new Tensor<T>(new[] { batch, width });
-        for (int i = 0; i < g.Length; i++)
+        ConversionsHelper.FillFromSamples(g.AsWritableSpan(), () =>
         {
             double u = Math.Min(Math.Max(_random.NextDouble(), 1e-10), 1.0 - 1e-10);
-            g[i] = NumOps.FromDouble(-Math.Log(-Math.Log(u)));
-        }
+            return -Math.Log(-Math.Log(u));
+        });
         return g;
     }
 

@@ -140,7 +140,9 @@ public class CsvDataLoader<T> : InputOutputDataLoaderBase<T, Matrix<T>, Vector<T
 
         // Build features matrix and labels vector
         var features = new Matrix<T>(_sampleCount, _featureCount);
-        var labels = new Vector<T>(_sampleCount);
+        var featureSpan = features.AsWritableSpan();
+        var rawLabels = new double[_sampleCount];
+        var featureRowBuffer = new double[_featureCount];
 
         for (int row = 0; row < _sampleCount; row++)
         {
@@ -151,18 +153,24 @@ public class CsvDataLoader<T> : InputOutputDataLoaderBase<T, Matrix<T>, Vector<T
                     $"Row {row + startLine + 1} has {rowData.Length} columns, expected {columnCount}.");
             }
 
-            labels[row] = NumOps.FromDouble(rowData[labelCol]);
+            rawLabels[row] = rowData[labelCol];
 
             int featureIdx = 0;
             for (int col = 0; col < columnCount; col++)
             {
                 if (col != labelCol)
                 {
-                    features[row, featureIdx] = NumOps.FromDouble(rowData[col]);
+                    featureRowBuffer[featureIdx] = rowData[col];
                     featureIdx++;
                 }
             }
+
+            ConversionsHelper.FromDoubles<T>(
+                featureRowBuffer,
+                featureSpan.Slice(row * _featureCount, _featureCount));
         }
+
+        var labels = new Vector<T>(ConversionsHelper.FromDoubles<T>(rawLabels));
 
         LoadedFeatures = features;
         LoadedLabels = labels;

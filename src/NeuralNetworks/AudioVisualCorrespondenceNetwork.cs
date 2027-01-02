@@ -481,9 +481,13 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
         double maxLogit = negativeDistances.Max();
         var weights = negativeDistances.Select(logit => Math.Exp(logit - maxLogit)).ToArray();
         double total = weights.Sum();
+        var probabilities = new double[labelList.Count];
+        for (int index = 0; index < labelList.Count; index++)
+            probabilities[index] = weights[index] / total;
+        var converted = ConversionsHelper.FromDoubles<T>(probabilities);
         var results = new Dictionary<string, T>(StringComparer.Ordinal);
         for (int index = 0; index < labelList.Count; index++)
-            results[labelList[index]] = NumOps.FromDouble(weights[index] / total);
+            results[labelList[index]] = converted[index];
         return results;
     }
 
@@ -611,25 +615,24 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
             throw new ArgumentException("Offsets must be finite.", nameof(offsetsSeconds));
 
         var synchronizationLoss = new MeanSquaredErrorLoss<T>();
+        var targetOffsets = ConversionsHelper.FromDoubles<T>(offsets.ToArray());
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             BuildCancellation.ThrowIfRequested();
-            T epochLoss = NumOps.Zero;
+            var pairLosses = new T[audioList.Count];
             for (int pair = 0; pair < audioList.Count; pair++)
             {
                 var (visualInput, framePatchCounts) = PackFramePatches(visualList[pair]);
-                var target = new Tensor<T>(new[] { 1 });
-                target[0] = NumOps.FromDouble(offsets[pair]);
-                T loss = TrainWithCustomObjective(audioList[pair], visualInput, (waveform, packedPatches) =>
+                var target = new Tensor<T>(new[] { targetOffsets[pair] }, new[] { 1 });
+                pairLosses[pair] = TrainWithCustomObjective(audioList[pair], visualInput, (waveform, packedPatches) =>
                 {
                     var (audioEmbedding, visualEmbedding) = PairedTrainingEmbeddings(waveform, packedPatches, framePatchCounts);
                     var pairFeatures = Engine.TensorConcatenate(new[] { audioEmbedding, visualEmbedding }, axis: 0);
                     var offset = GetSynchronizationHead().Forward(ApplyPairTrunk(pairFeatures));
                     return synchronizationLoss.ComputeTapeLoss(offset, target);
                 }, _optimizer);
-                epochLoss = NumOps.Add(epochLoss, loss);
             }
-            LastLoss = NumOps.Divide(epochLoss, NumOps.FromDouble(audioList.Count));
+            LastLoss = Engine.TensorMean(new Tensor<T>(pairLosses, new[] { pairLosses.Length }));
         }
     }
 
@@ -663,20 +666,15 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
                 $"Mixed audio ({audioList.Count}), target visuals ({visualList.Count}) and masks ({maskList.Count}) must match.",
                 nameof(targetMasks));
         }
+        T zero = NumOps.Zero;
+        T one = NumOps.One;
         foreach (var mask in maskList)
         {
             if (mask is null || mask.Shape.Length != 1 || mask.Shape[0] != SPECTROGRAM_BINS)
                 throw new ArgumentException($"Each target mask must have shape [{SPECTROGRAM_BINS}], one value per mel bin.", nameof(targetMasks));
             // Any NaN, negative or above-one entry is rejected.
-            var maskOnes = new Tensor<T>(mask._shape);
-            maskOnes.Fill(NumOps.One);
-            var nanFlags = Engine.TensorWhere(Engine.TensorIsNan(mask), maskOnes, new Tensor<T>(mask._shape));
-            T outOfRange = NumOps.Add(
-                Engine.TensorSum(nanFlags),
-                NumOps.Add(
-                    Engine.TensorSum(Engine.TensorLessThan(mask, NumOps.Zero)),
-                    Engine.TensorSum(Engine.TensorGreaterThan(mask, NumOps.One))));
-            if (NumOps.GreaterThan(outOfRange, NumOps.Zero))
+            var maskSpan = (mask.IsContiguous ? mask : mask.Contiguous()).AsSpan();
+            if (ConversionsHelper.IndexOfNonFinite(maskSpan) >= 0 || !ConversionsHelper.AllInRange(maskSpan, zero, one))
                 throw new ArgumentException("Target mask values must lie in [0, 1].", nameof(targetMasks));
         }
 
@@ -752,8 +750,11 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
         // Both embeddings are unit length, so scaling their concatenation by 1/sqrt(2) keeps the joint one unit length.
         double scale = 1.0 / Math.Sqrt(2.0);
         var joint = new double[audio.Length + visual.Length];
-        for (int column = 0; column < audio.Length; column++) joint[column] = NumOps.ToDouble(audio[column]) * scale;
-        for (int column = 0; column < visual.Length; column++) joint[audio.Length + column] = NumOps.ToDouble(visual[column]) * scale;
+        if (audio.Length > 0)
+            ConversionsHelper.ToDoubles(audio.AsSpan(), new Span<double>(joint, 0, audio.Length));
+        if (visual.Length > 0)
+            ConversionsHelper.ToDoubles(visual.AsSpan(), new Span<double>(joint, audio.Length, visual.Length));
+        for (int column = 0; column < joint.Length; column++) joint[column] *= scale;
         return joint;
     }
 

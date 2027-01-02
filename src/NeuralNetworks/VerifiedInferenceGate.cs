@@ -259,15 +259,51 @@ internal sealed class VerifiedInferenceGate<T>
         return engine.TensorCountNonzero(engine.TensorNotEquals(remembered, input)) == 0;
     }
 
-    private long ComputeValueHash(Tensor<T> input)
+    private static long ComputeValueHash(Tensor<T> input)
     {
         long hash = unchecked((long)0xcbf29ce484222325L);
         var span = input.AsSpan();
-        for (int i = 0; i < span.Length; i++)
+        if (span.IsEmpty) return hash;
+
+        if (typeof(T) == typeof(double))
         {
-            long bits = System.BitConverter.DoubleToInt64Bits(_numOps.ToDouble(span[i]));
-            hash ^= bits;
-            hash *= unchecked((long)0x100000001b3L);
+            ref double src = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                long bits = System.BitConverter.DoubleToInt64Bits(
+                    System.Runtime.CompilerServices.Unsafe.Add(ref src, i));
+                hash ^= bits;
+                hash *= unchecked((long)0x100000001b3L);
+            }
+            return hash;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                long bits = System.BitConverter.DoubleToInt64Bits(
+                    System.Runtime.CompilerServices.Unsafe.Add(ref src, i));
+                hash ^= bits;
+                hash *= unchecked((long)0x100000001b3L);
+            }
+            return hash;
+        }
+
+        var buffer = new double[System.Math.Min(span.Length, Helpers.ConversionsHelper.ConversionChunkSize)];
+        for (int offset = 0; offset < span.Length; offset += buffer.Length)
+        {
+            int count = System.Math.Min(buffer.Length, span.Length - offset);
+            Helpers.ConversionsHelper.ToDoubles<T>(span.Slice(offset, count), buffer.AsSpan(0, count));
+            for (int i = 0; i < count; i++)
+            {
+                long bits = System.BitConverter.DoubleToInt64Bits(buffer[i]);
+                hash ^= bits;
+                hash *= unchecked((long)0x100000001b3L);
+            }
         }
         return hash;
     }

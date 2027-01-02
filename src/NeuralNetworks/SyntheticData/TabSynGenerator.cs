@@ -624,9 +624,11 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             var decoded = DecoderForward(VectorToTensor(z));
             var activated = ApplyOutputActivations(decoded);
 
-            for (int j = 0; j < _dataWidth && j < activated.Length; j++)
+            int copyLen = Math.Min(_dataWidth, activated.Length);
+            if (copyLen > 0)
             {
-                transformedRows[i, j] = activated[j];
+                activated.AsSpan().Slice(0, copyLen)
+                    .CopyTo(transformedRows.AsWritableSpan().Slice(i * _dataWidth, copyLen));
             }
         }
 
@@ -750,12 +752,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </summary>
     private Vector<T> DiffusionMLPForward(Vector<T> latent, Vector<T> timeEmbed)
     {
-        int totalLen = latent.Length + timeEmbed.Length;
-        var input = new Vector<T>(totalLen);
-        for (int i = 0; i < latent.Length; i++) input[i] = latent[i];
-        for (int i = 0; i < timeEmbed.Length; i++) input[latent.Length + i] = timeEmbed[i];
-
-        var current = VectorToTensor(input);
+        var current = SyntheticTensorOps<T>.Concat1D(VectorToTensor(latent), VectorToTensor(timeEmbed));
         foreach (var layer in _diffMLPLayers)
         {
             current = layer.Forward(current);
@@ -1092,45 +1089,8 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </summary>
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
-        if (_transformer is null) return output;
-
-        var result = new Tensor<T>(output._shape);
-        int idx = 0;
-
-        for (int col = 0; col < Columns.Count && idx < output.Length; col++)
-        {
-            var transform = _transformer.GetTransformInfo(col);
-            if (transform.IsContinuous)
-            {
-                if (idx < output.Length)
-                {
-                    result[idx] = NumOps.FromDouble(Math.Tanh(NumOps.ToDouble(output[idx])));
-                    idx++;
-                }
-                int numModes = transform.Width - 1;
-                if (numModes > 0) ApplySoftmax(output, result, ref idx, numModes);
-            }
-            else
-            {
-                ApplySoftmax(output, result, ref idx, transform.Width);
-            }
-        }
-        return result;
-    }
-
-    /// <summary>
-    /// Applies stable softmax activation to a contiguous block of tensor elements.
-    /// </summary>
-    private void ApplySoftmax(Tensor<T> input, Tensor<T> output, ref int idx, int count)
-    {
-        if (count <= 0) return;
-        int actualCount = Math.Min(count, input.Length - idx);
-        if (actualCount <= 0) return;
-        var slice = new Tensor<T>([actualCount]);
-        input.Data.Span.Slice(idx, actualCount).CopyTo(slice.Data.Span);
-        var result = Engine.Softmax(slice, -1);
-        result.Data.Span.CopyTo(output.Data.Span.Slice(idx, actualCount));
-        idx += actualCount;
+        if (_transformer is null || output.Length == 0) return output;
+        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, Columns.Count);
     }
 
     #endregion

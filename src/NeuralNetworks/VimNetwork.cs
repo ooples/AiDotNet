@@ -137,25 +137,36 @@ internal sealed class VimNetwork<T>
             for (int k = 0; k < frequencies.Length; k++) v[2 * k] = v[2 * k + 1] = t * frequencies[k];
             return v;
         }
-        var cos = new Tensor<T>(new[] { c.Patches, d });
-        var sin = new Tensor<T>(new[] { c.Patches, d });
+        var cosValues = new double[c.Patches * d];
+        var sinValues = new double[c.Patches * d];
         for (int i = 0; i < side; i++)
             for (int j = 0; j < side; j++)
             {
                 var row = Axis(i);
                 var column = Axis(j);
+                int patchOffset = (i * side + j) * d;
                 for (int k = 0; k < d; k++)
                 {
                     double angle = k < half ? row[k] : column[k - half];
-                    cos[i * side + j, k] = NumOps.FromDouble(Math.Cos(angle));
-                    sin[i * side + j, k] = NumOps.FromDouble(Math.Sin(angle));
+                    cosValues[patchOffset + k] = Math.Cos(angle);
+                    sinValues[patchOffset + k] = Math.Sin(angle);
                 }
             }
+        var cos = new Tensor<T>(new[] { c.Patches, d });
+        var sin = new Tensor<T>(new[] { c.Patches, d });
+        if (cosValues.Length > 0)
+        {
+            ConversionsHelper.FromDoubles<T>(cosValues, cos.AsWritableSpan());
+            ConversionsHelper.FromDoubles<T>(sinValues, sin.AsWritableSpan());
+        }
         var rotate = new Tensor<T>(new[] { d, d });
+        var rotateSpan = rotate.AsWritableSpan();
+        T negOne = NumOps.FromDouble(-1.0);
+        T one = NumOps.One;
         for (int k = 0; k < d; k += 2)
         {
-            rotate[k + 1, k] = NumOps.FromDouble(-1.0);
-            rotate[k, k + 1] = NumOps.One;
+            rotateSpan[(k + 1) * d + k] = negOne;
+            rotateSpan[k * d + (k + 1)] = one;
         }
         return (cos, sin, rotate);
     }
@@ -525,8 +536,10 @@ internal sealed class VimNetwork<T>
 
         // timm's lecun_normal_: a normal truncated at ±2σ, scaled so its variance is 1/fan-in.
         int fanIn = c.Channels * c.PatchSize * c.PatchSize;
-        var patch = new Vector<T>(c.Dim * fanIn + c.Dim);
-        for (int i = 0; i < c.Dim * fanIn; i++) patch[i] = NumOps.FromDouble(Truncated(Math.Sqrt(1.0 / fanIn) / 0.87962566103423978));
+        int weightCount = c.Dim * fanIn;
+        var patch = new Vector<T>(weightCount + c.Dim);
+        double lecunStd = Math.Sqrt(1.0 / fanIn) / 0.87962566103423978;
+        ConversionsHelper.FillFromSamples(patch.AsWritableSpan().Slice(0, weightCount), () => Truncated(lecunStd));
         PatchProjection.SetParameters(patch);
         if (ClassToken is not null) LoadValues(ClassToken, Repeat(c.Dim, _ => Truncated(0.02)));
         LoadValues(PositionTable, Repeat(c.Tokens * c.Dim, _ => Truncated(0.02)));

@@ -404,34 +404,19 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
         var random = RandomHelper.CreateSeededRandom(42);
         double scale = 0.02;
 
-        if (_visionClsToken is not null)
+        if (_visionClsToken is not null && _visionClsToken.Length > 0)
         {
-            for (int j = 0; j < _visionClsToken.Shape[1]; j++)
-            {
-                _visionClsToken[0, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-            }
+            ConversionsHelper.FillFromSamples(_visionClsToken.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
 
-        if (_visionPositionalEmbeddings is not null)
+        if (_visionPositionalEmbeddings is not null && _visionPositionalEmbeddings.Length > 0)
         {
-            for (int i = 0; i < _visionPositionalEmbeddings.Shape[0]; i++)
-            {
-                for (int j = 0; j < _visionPositionalEmbeddings.Shape[1]; j++)
-                {
-                    _visionPositionalEmbeddings[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_visionPositionalEmbeddings.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
 
-        if (_textPositionalEmbeddings is not null)
+        if (_textPositionalEmbeddings is not null && _textPositionalEmbeddings.Length > 0)
         {
-            for (int i = 0; i < _textPositionalEmbeddings.Shape[0]; i++)
-            {
-                for (int j = 0; j < _textPositionalEmbeddings.Shape[1]; j++)
-                {
-                    _textPositionalEmbeddings[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_textPositionalEmbeddings.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
     }
 
@@ -602,7 +587,13 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
         int numResponses = 5,
         double temperature = 0.9)
     {
-        var results = new List<(string Response, T Score)>();
+        if (numResponses <= 0)
+        {
+            return Enumerable.Empty<(string Response, T Score)>();
+        }
+
+        var responses = new string[numResponses];
+        var rawScores = new double[numResponses];
 
         // Cap maximum temperature to prevent degenerate outputs
         const double maxTemperature = 1.2;
@@ -613,11 +604,16 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
             // Calculate temperature with upper bound to prevent sampling issues
             double adjustedTemp = Math.Min(temperature + (i * tempIncrement), maxTemperature);
             var response = Generate(image, prompt, 256, adjustedTemp);
-            var score = NumOps.FromDouble(Math.Min(response.Length / 100.0, 1.0));
-            results.Add((response, score));
+            responses[i] = response;
+            rawScores[i] = Math.Min(response.Length / 100.0, 1.0);
         }
 
-        return results.OrderByDescending(r => NumOps.ToDouble(r.Score));
+        var scoresT = ConversionsHelper.FromDoubles<T>(rawScores);
+        var sortKeys = ConversionsHelper.ToDoubles<T>(scoresT);
+
+        return Enumerable.Range(0, numResponses)
+            .OrderByDescending(i => sortKeys[i])
+            .Select(i => (Response: responses[i], Score: scoresT[i]));
     }
 
     /// <inheritdoc/>
@@ -921,22 +917,23 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
     private int SampleToken(Vector<T> logits, double topP)
     {
         var probabilities = Softmax(logits.ToList());
+        var probDoubles = ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(probabilities.ToArray()));
 
-        var indexed = probabilities.Select((p, i) => (Prob: p, Index: i))
-            .OrderByDescending(x => NumOps.ToDouble(x.Prob))
+        var indexed = probDoubles.Select((p, i) => (Prob: p, Index: i))
+            .OrderByDescending(x => x.Prob)
             .ToList();
 
         double cumProb = 0;
-        var nucleus = new List<(T Prob, int Index)>();
+        var nucleus = new List<(double Prob, int Index)>();
         foreach (var item in indexed)
         {
             nucleus.Add(item);
-            cumProb += NumOps.ToDouble(item.Prob);
+            cumProb += item.Prob;
             if (cumProb >= topP)
                 break;
         }
 
-        double totalProb = nucleus.Sum(x => NumOps.ToDouble(x.Prob));
+        double totalProb = nucleus.Sum(x => x.Prob);
         // Use thread-safe random instead of creating RandomHelper.CreateSecureRandom() per call
         // (RandomHelper.CreateSecureRandom() produces identical sequences when called rapidly)
         double rand = Tensors.Helpers.RandomHelper.ThreadSafeRandom.NextDouble() * totalProb;
@@ -944,7 +941,7 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
         double runningSum = 0;
         foreach (var item in nucleus)
         {
-            runningSum += NumOps.ToDouble(item.Prob);
+            runningSum += item.Prob;
             if (runningSum >= rand)
                 return item.Index;
         }
@@ -1331,9 +1328,14 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
                 $"holds {tensor.Length}. The payload is corrupt or was written by an incompatible version.");
         }
 
-        for (int i = 0; i < length; i++)
+        if (length > 0)
         {
-            tensor[i] = NumOps.FromDouble(reader.ReadDouble());
+            var doubles = new double[length];
+            for (int i = 0; i < length; i++)
+            {
+                doubles[i] = reader.ReadDouble();
+            }
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(doubles), tensor.AsWritableSpan());
         }
 
         return tensor;
@@ -1366,12 +1368,15 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
         int rows = reader.ReadInt32();
         int columns = reader.ReadInt32();
         var matrix = new Matrix<T>(rows, columns);
-        for (int i = 0; i < rows; i++)
+        int count = checked(rows * columns);
+        if (count > 0)
         {
-            for (int j = 0; j < columns; j++)
+            var doubles = new double[count];
+            for (int i = 0; i < count; i++)
             {
-                matrix[i, j] = NumOps.FromDouble(reader.ReadDouble());
+                doubles[i] = reader.ReadDouble();
             }
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(doubles), matrix.AsWritableSpan());
         }
 
         return matrix;
@@ -1540,17 +1545,7 @@ public partial class LLaVANeuralNetwork<T> : MultimodalModelLayoutBase<T>, ILLaV
         }
 
         var tensor = new Tensor<T>(new[] { channels, size, size });
-        int idx = 0;
-        for (int c = 0; c < channels; c++)
-        {
-            for (int h = 0; h < size; h++)
-            {
-                for (int w = 0; w < size; w++)
-                {
-                    tensor[c, h, w] = NumOps.FromDouble(imageData[idx++]);
-                }
-            }
-        }
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(imageData), tensor.AsWritableSpan());
         return tensor;
     }
 

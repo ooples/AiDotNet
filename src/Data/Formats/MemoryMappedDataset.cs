@@ -35,8 +35,6 @@ namespace AiDotNet.Data.Formats;
 /// </remarks>
 public class MemoryMappedDataset<T> : IDisposable
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     /// <summary>
     /// Size in bytes of each element stored on disk (double = 8 bytes).
     /// </summary>
@@ -118,16 +116,11 @@ public class MemoryMappedDataset<T> : IDisposable
         if (index < 0 || index >= _numSamples)
             throw new ArgumentOutOfRangeException(nameof(index), $"Index must be in [0, {_numSamples - 1}].");
 
-        var data = new T[_elementsPerSample];
         long baseOffset = HeaderSize + (long)index * _elementsPerSample * ElementSize;
+        var doubles = new double[_elementsPerSample];
+        _accessor.ReadArray(baseOffset, doubles, 0, _elementsPerSample);
 
-        for (int i = 0; i < _elementsPerSample; i++)
-        {
-            double value = _accessor.ReadDouble(baseOffset + (long)i * ElementSize);
-            data[i] = NumOps.FromDouble(value);
-        }
-
-        return data;
+        return ConversionsHelper.FromDoubles<T>(doubles);
     }
 
     /// <summary>
@@ -255,10 +248,15 @@ public class MemoryMappedDataset<T> : IDisposable
 
         // Write data as doubles
         var dataSpan = data.Data.Span;
-        for (int i = 0; i < dataSpan.Length; i++)
+        var chunk = new double[Math.Min(dataSpan.Length, ConversionsHelper.ConversionChunkSize)];
+        for (int offset = 0; offset < dataSpan.Length; offset += chunk.Length)
         {
-            double value = NumOps.ToDouble(dataSpan[i]);
-            writer.Write(value);
+            int count = Math.Min(chunk.Length, dataSpan.Length - offset);
+            ConversionsHelper.ToDoubles<T>(dataSpan.Slice(offset, count), new Span<double>(chunk, 0, count));
+            for (int i = 0; i < count; i++)
+            {
+                writer.Write(chunk[i]);
+            }
         }
     }
 

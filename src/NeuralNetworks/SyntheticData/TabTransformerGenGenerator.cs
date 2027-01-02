@@ -941,10 +941,11 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     public override Dictionary<string, T> GetFeatureImportance()
     {
         var importance = new Dictionary<string, T>();
+        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(_numColumns, 1));
         for (int i = 0; i < _numColumns; i++)
         {
             string colName = i < _columns.Count ? _columns[i].Name : $"Column_{i}";
-            importance[colName] = NumOps.FromDouble(1.0 / Math.Max(_numColumns, 1));
+            importance[colName] = uniformValue;
         }
         return importance;
     }

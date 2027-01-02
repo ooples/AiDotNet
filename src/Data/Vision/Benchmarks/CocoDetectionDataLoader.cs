@@ -159,6 +159,7 @@ public class CocoDetectionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
         int pixelsPerImage = _imageSize * _imageSize * 3;
         var featuresData = new T[totalSamples * pixelsPerImage];
         var labelsData = new T[totalSamples * _maxDetections * 5];
+        var detBuffer = new double[_maxDetections * 5];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -184,12 +185,20 @@ public class CocoDetectionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             for (int d = 0; d < detCount; d++)
             {
                 var (classIdx, bx, by, bw, bh) = detections[d];
-                int dOffset = labelOffset + d * 5;
-                labelsData[dOffset + 0] = NumOps.FromDouble(classIdx);
-                labelsData[dOffset + 1] = NumOps.FromDouble(bx);
-                labelsData[dOffset + 2] = NumOps.FromDouble(by);
-                labelsData[dOffset + 3] = NumOps.FromDouble(bw);
-                labelsData[dOffset + 4] = NumOps.FromDouble(bh);
+                int dOffset = d * 5;
+                detBuffer[dOffset + 0] = classIdx;
+                detBuffer[dOffset + 1] = bx;
+                detBuffer[dOffset + 2] = by;
+                detBuffer[dOffset + 3] = bw;
+                detBuffer[dOffset + 4] = bh;
+            }
+
+            if (detCount > 0)
+            {
+                int count = detCount * 5;
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(detBuffer, 0, count),
+                    labelsData.AsSpan(labelOffset, count));
             }
         }
 

@@ -86,7 +86,8 @@ public class KittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         _sampleCount = totalSamples;
         int featureSize = _options.PointsPerSample * _channels;
         var featuresData = new T[totalSamples * featureSize];
-        var labelsData = new T[totalSamples];
+        var rawLabels = new double[totalSamples];
+        var sampleFeatures = new double[featureSize];
 
         // Find label directory (KITTI uses label_2/ for 3D detection)
         string labelDir = Path.Combine(splitDir, "label_2");
@@ -105,6 +106,7 @@ public class KittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
             int pointsToRead = Math.Min(totalPoints, _options.PointsPerSample);
 
             int featureOffset = i * featureSize;
+            int count = pointsToRead * _channels;
             for (int p = 0; p < pointsToRead; p++)
             {
                 int byteBase = p * floatsPerPoint * bytesPerFloat;
@@ -112,17 +114,28 @@ public class KittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
                 {
                     if (byteBase + (c + 1) * bytesPerFloat <= bytes.Length)
                     {
-                        float val = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
-                        featuresData[featureOffset + p * _channels + c] = NumOps.FromDouble(val);
+                        sampleFeatures[p * _channels + c] = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
+                    }
+                    else
+                    {
+                        sampleFeatures[p * _channels + c] = 0.0;
                     }
                 }
             }
 
+            if (count > 0)
+            {
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(sampleFeatures, 0, count),
+                    featuresData.AsSpan(featureOffset, count));
+            }
+
             // Parse label file: KITTI format is "type truncated occluded alpha bbox(4) dims(3) loc(3) ry [score]"
             // Extract dominant (most frequent non-DontCare) object class in the frame
-            labelsData[i] = NumOps.FromDouble(ParseKittiLabelFile(labelDir, binFiles[i]));
+            rawLabels[i] = ParseKittiLabelFile(labelDir, binFiles[i]);
         }
 
+        var labelsData = ConversionsHelper.FromDoubles<T>(rawLabels);
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, featureSize });
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, 1 });
         InitializeIndices(totalSamples);

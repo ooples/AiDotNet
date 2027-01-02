@@ -111,6 +111,8 @@ public class SemanticKittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
         int pps = _options.PointsPerSample;
         var featuresData = new T[totalSamples * pps * 3];
         var labelsData = new T[totalSamples * pps];
+        var sampleFeatures = new double[pps * 3];
+        var sampleLabels = new double[pps];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -124,6 +126,7 @@ public class SemanticKittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             int pointsToRead = Math.Min(totalPoints, pps);
 
             int featOff = i * pps * 3;
+            int featCount = pointsToRead * 3;
             for (int p = 0; p < pointsToRead; p++)
             {
                 int byteBase = p * floatsPerPoint * bytesPerFloat;
@@ -131,10 +134,20 @@ public class SemanticKittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
                 {
                     if (byteBase + (c + 1) * bytesPerFloat <= bytes.Length)
                     {
-                        float val = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
-                        featuresData[featOff + p * 3 + c] = NumOps.FromDouble(val);
+                        sampleFeatures[p * 3 + c] = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
+                    }
+                    else
+                    {
+                        sampleFeatures[p * 3 + c] = 0.0;
                     }
                 }
+            }
+
+            if (featCount > 0)
+            {
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(sampleFeatures, 0, featCount),
+                    featuresData.AsSpan(featOff, featCount));
             }
 
             // Read labels (uint32 per point, lower 16 bits = semantic label)
@@ -148,7 +161,14 @@ public class SemanticKittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
                 {
                     uint raw = BitConverter.ToUInt32(lblBytes, p * 4);
                     int semanticLabel = (int)(raw & 0xFFFF);
-                    labelsData[lblOff + p] = NumOps.FromDouble(semanticLabel % _options.NumClasses);
+                    sampleLabels[p] = semanticLabel % _options.NumClasses;
+                }
+
+                if (lblToRead > 0)
+                {
+                    ConversionsHelper.FromDoubles<T>(
+                        new ReadOnlySpan<double>(sampleLabels, 0, lblToRead),
+                        labelsData.AsSpan(lblOff, lblToRead));
                 }
             }
         }

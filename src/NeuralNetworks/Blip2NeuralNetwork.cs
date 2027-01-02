@@ -662,47 +662,26 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         double scale = 0.02;
 
         // Initialize query tokens
-        if (_queryTokens is not null)
+        if (_queryTokens is not null && _queryTokens.Length > 0)
         {
-            for (int i = 0; i < _queryTokens.Shape[0]; i++)
-            {
-                for (int j = 0; j < _queryTokens.Shape[1]; j++)
-                {
-                    _queryTokens[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_queryTokens.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
 
         // Initialize CLS token
-        if (_visionClsToken is not null)
+        if (_visionClsToken is not null && _visionClsToken.Length > 0)
         {
-            for (int j = 0; j < _visionClsToken.Shape[1]; j++)
-            {
-                _visionClsToken[0, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-            }
+            ConversionsHelper.FillFromSamples(_visionClsToken.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
 
         // Initialize positional embeddings
-        if (_visionPositionalEmbeddings is not null)
+        if (_visionPositionalEmbeddings is not null && _visionPositionalEmbeddings.Length > 0)
         {
-            for (int i = 0; i < _visionPositionalEmbeddings.Shape[0]; i++)
-            {
-                for (int j = 0; j < _visionPositionalEmbeddings.Shape[1]; j++)
-                {
-                    _visionPositionalEmbeddings[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_visionPositionalEmbeddings.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
 
-        if (_queryPositionalEmbeddings is not null)
+        if (_queryPositionalEmbeddings is not null && _queryPositionalEmbeddings.Length > 0)
         {
-            for (int i = 0; i < _queryPositionalEmbeddings.Shape[0]; i++)
-            {
-                for (int j = 0; j < _queryPositionalEmbeddings.Shape[1]; j++)
-                {
-                    _queryPositionalEmbeddings[i, j] = NumOps.FromDouble(random.NextDouble() * scale - scale / 2);
-                }
-            }
+            ConversionsHelper.FillFromSamples(_queryPositionalEmbeddings.AsWritableSpan(), () => random.NextDouble() * scale - scale / 2);
         }
     }
 
@@ -839,7 +818,8 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
 
         ValidateImageShape(image);
 
-        var captions = new List<(string Caption, T Score)>();
+        var generatedCaptions = new List<string>(Math.Max(0, numCaptions));
+        var rawScores = new List<T>(Math.Max(0, numCaptions));
 
         // Extract Q-Former features once
         var qformerFeatures = ExtractQFormerFeatures(image);
@@ -850,11 +830,17 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         {
             var caption = GenerateWithLm(projectedFeatures, prompt, maxLength, 1, temperature);
             var score = ScoreCaption(qformerFeatures, caption);
-            captions.Add((caption, score));
+            generatedCaptions.Add(caption);
+            rawScores.Add(score);
         }
 
+        var scoreArray = rawScores.ToArray();
+        var sortKeys = ConversionsHelper.ToDoubles<T>(scoreArray);
+
         // Sort by score descending
-        return captions.OrderByDescending(c => NumOps.ToDouble(c.Score));
+        return Enumerable.Range(0, scoreArray.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Select(i => (Caption: generatedCaptions[i], Score: scoreArray[i]));
     }
 
     /// <inheritdoc/>
@@ -1005,7 +991,7 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         var textEmbedding = GetTextEmbedding(query);
 
         // Stage 1: ITC-based retrieval
-        var candidates = new List<(int Index, T Score)>();
+        var rawScores = new T[featuresList.Count];
         for (int i = 0; i < featuresList.Count; i++)
         {
             // Get image embedding from Q-Former features
@@ -1014,12 +1000,15 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
                 qformerOutput, Math.Min(_numQueryTokens, qformerOutput.Shape[0]), _embeddingDimension, _embeddingDimension);
             embedding = VectorHelper.Normalize(embedding);
 
-            var score = ComputeSimilarity(textEmbedding, embedding);
-            candidates.Add((i, score));
+            rawScores[i] = ComputeSimilarity(textEmbedding, embedding);
         }
 
         // Sort by score
-        candidates = candidates.OrderByDescending(c => NumOps.ToDouble(c.Score)).ToList();
+        var sortKeys = ConversionsHelper.ToDoubles<T>(rawScores);
+        var candidates = Enumerable.Range(0, rawScores.Length)
+            .OrderByDescending(i => sortKeys[i])
+            .Select(i => (Index: i, Score: rawScores[i]))
+            .ToList();
 
         if (!useItmReranking)
         {
@@ -1053,11 +1042,9 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
             throw new InvalidOperationException("Text token embedding not initialized.");
 
         // Create input tensor
-        var inputTensor = Tensor<T>.CreateDefault([inputIds.Count], NumOps.Zero);
-        for (int i = 0; i < inputIds.Count; i++)
-        {
-            inputTensor[i] = NumOps.FromDouble(inputIds[i]);
-        }
+        var inputTensor = inputIds.Count > 0
+            ? new Tensor<int>(inputIds.ToArray(), [inputIds.Count]).Cast<T>()
+            : Tensor<T>.CreateDefault([0], NumOps.Zero);
 
         // BLIP-2 image-text contrastive text feature (Li et al. 2023, §3.2): the tokens run through the
         // Q-Former's text path -- the same self-attention and feed-forward blocks the queries use, without
@@ -1082,9 +1069,10 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
             var projInput = Tensor<T>.FromVector(clsEmbedding);
             var projected = _itcProjection.Forward(projInput);
             var result = new Vector<T>(_embeddingDimension);
-            for (int i = 0; i < _embeddingDimension; i++)
+            if (_embeddingDimension > 0)
             {
-                result[i] = projected[i];
+                var contiguous = projected.IsContiguous ? projected : projected.Contiguous();
+                contiguous.AsSpan().Slice(0, _embeddingDimension).CopyTo(result.AsWritableSpan());
             }
             return VectorHelper.Normalize(result);
         }
@@ -1343,11 +1331,16 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         // Text sequence length is not a claim about the number of learned visual queries.
         var embedding = new Vector<T>(_embeddingDimension);
         int tokens = output.Rank == 3 ? output.Dimensions[1] : 1;
-        for (int column = 0; column < _embeddingDimension; column++)
+        if (_embeddingDimension > 0)
         {
-            double sum = 0;
-            for (int token = 0; token < tokens; token++) sum += output.GetValue(token * _embeddingDimension + column);
-            embedding[column] = NumOps.FromDouble(sum / tokens);
+            var means = new double[_embeddingDimension];
+            for (int column = 0; column < _embeddingDimension; column++)
+            {
+                double sum = 0;
+                for (int token = 0; token < tokens; token++) sum += output.GetValue(token * _embeddingDimension + column);
+                means[column] = sum / tokens;
+            }
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(means), embedding.AsWritableSpan());
         }
 
         return VectorHelper.Normalize(embedding);
@@ -1412,21 +1405,16 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         int height = is3D ? image.Shape[1] : image.Shape[2];
         int width = is3D ? image.Shape[2] : image.Shape[3];
 
-        var onnxTensor = new OnnxTensors.DenseTensor<float>([1, channels, height, width]);
-
-        for (int c = 0; c < channels; c++)
+        int pixelCount = channels * height * width;
+        var contiguous = image.IsContiguous ? image : image.Contiguous();
+        var doubles = ConversionsHelper.ToDoubles(contiguous.AsSpan().Slice(0, pixelCount));
+        var floats = new float[pixelCount];
+        for (int i = 0; i < pixelCount; i++)
         {
-            for (int h = 0; h < height; h++)
-            {
-                for (int w = 0; w < width; w++)
-                {
-                    T value = is3D ? image[c, h, w] : image[0, c, h, w];
-                    onnxTensor[0, c, h, w] = (float)NumOps.ToDouble(value);
-                }
-            }
+            floats[i] = (float)doubles[i];
         }
 
-        return onnxTensor;
+        return new OnnxTensors.DenseTensor<float>(floats, [1, channels, height, width]);
     }
 
     #endregion
@@ -1543,31 +1531,33 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
                 int seqLen = seq.Count;
 
                 // Create input tensor for current sequence
-                var inputTensor = Tensor<T>.CreateDefault([seqLen], NumOps.Zero);
-                for (int i = 0; i < seqLen; i++)
-                {
-                    inputTensor[i] = NumOps.FromDouble(seq[i]);
-                }
+                var inputTensor = seqLen > 0
+                    ? new Tensor<int>(seq.ToArray(), [seqLen]).Cast<T>()
+                    : Tensor<T>.CreateDefault([0], NumOps.Zero);
 
                 // Get token embeddings
                 var embeddings = _textTokenEmbedding.Forward(inputTensor);
 
                 // Reshape embeddings to [seqLen, hiddenDim] for decoder, projecting to LM hidden dim
-                var decoderInput = Tensor<T>.CreateDefault([seqLen, _lmHiddenDim], NumOps.Zero);
                 int embDim = embeddings.Shape.Length > 1 ? embeddings.Shape[1] : _qformerHiddenDim;
-                for (int i = 0; i < seqLen; i++)
+                int copyDim = Math.Min(_lmHiddenDim, embDim);
+                Tensor<T> decoderInput;
+                if (seqLen <= 0 || copyDim <= 0)
                 {
-                    for (int j = 0; j < _lmHiddenDim; j++)
-                    {
-                        if (j < embDim)
-                        {
-                            decoderInput[i, j] = embeddings.Shape.Length > 1 ? embeddings[i, j] : embeddings[i];
-                        }
-                        else
-                        {
-                            decoderInput[i, j] = NumOps.Zero;
-                        }
-                    }
+                    decoderInput = Tensor<T>.CreateDefault([seqLen, _lmHiddenDim], NumOps.Zero);
+                }
+                else
+                {
+                    Tensor<T> leading = embeddings.Shape.Length > 1
+                        ? Engine.TensorSlice(embeddings, [0, 0], [seqLen, copyDim])
+                        : Engine.TensorBroadcastTo(
+                            Engine.Reshape(Engine.TensorSlice(embeddings, [0], [seqLen]), [seqLen, 1]),
+                            [seqLen, copyDim]);
+                    decoderInput = copyDim == _lmHiddenDim
+                        ? leading
+                        : Engine.TensorConcatenate(
+                            [leading, Tensor<T>.CreateDefault([seqLen, _lmHiddenDim - copyDim], NumOps.Zero)],
+                            axis: 1);
                 }
 
                 // Pass through decoder layers with visual features as encoder output
@@ -1578,17 +1568,16 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
                 }
 
                 // Get logits for last position only, then project to vocabulary via LM head
-                var lastPositionHidden = Tensor<T>.CreateDefault([_lmHiddenDim], NumOps.Zero);
-                for (int j = 0; j < _lmHiddenDim; j++)
-                {
-                    lastPositionHidden[j] = decoderOutput[seqLen - 1, j];
-                }
+                var lastPositionHidden = seqLen > 0 && _lmHiddenDim > 0
+                    ? Engine.Reshape(Engine.TensorSlice(decoderOutput, [seqLen - 1, 0], [1, _lmHiddenDim]), [_lmHiddenDim])
+                    : Tensor<T>.CreateDefault([_lmHiddenDim], NumOps.Zero);
 
                 var logits = _lmHead.Forward(lastPositionHidden);
                 var v = new Vector<T>(_vocabularySize);
-                for (int i = 0; i < _vocabularySize; i++)
+                if (_vocabularySize > 0)
                 {
-                    v[i] = logits[i];
+                    var logitsContiguous = logits.IsContiguous ? logits : logits.Contiguous();
+                    logitsContiguous.AsSpan().Slice(0, _vocabularySize).CopyTo(v.AsWritableSpan());
                 }
                 return v;
             },
@@ -1664,16 +1653,17 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
             throw new InvalidOperationException("Language model ONNX session not initialized.");
 
         // Prepare visual features for LLM
-        var visualFeatures = new OnnxTensors.DenseTensor<float>(
-            [1, features.Shape[0], features.Shape[1]]);
-
-        for (int q = 0; q < features.Shape[0]; q++)
+        int numQ = features.Shape[0];
+        int featDim = features.Shape[1];
+        int totalFeat = numQ * featDim;
+        var featContiguous = features.IsContiguous ? features : features.Contiguous();
+        var featDoubles = ConversionsHelper.ToDoubles(featContiguous.AsSpan().Slice(0, totalFeat));
+        var featFloats = new float[totalFeat];
+        for (int i = 0; i < totalFeat; i++)
         {
-            for (int d = 0; d < features.Shape[1]; d++)
-            {
-                visualFeatures[0, q, d] = (float)NumOps.ToDouble(features[q, d]);
-            }
+            featFloats[i] = (float)featDoubles[i];
         }
+        var visualFeatures = new OnnxTensors.DenseTensor<float>(featFloats, [1, numQ, featDim]);
 
         // Encode prompt if provided
         List<int> inputIds;
@@ -1721,17 +1711,8 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         var textEmbedding = GetTextEmbedding(caption);
 
         // Average Q-Former features
-        var queryMean = new Vector<T>(_embeddingDimension);
         int dim = Math.Min(_embeddingDimension, qformerFeatures.Shape[1]);
-        for (int d = 0; d < dim; d++)
-        {
-            T sum = NumOps.Zero;
-            for (int q = 0; q < _numQueryTokens; q++)
-            {
-                sum = NumOps.Add(sum, qformerFeatures[q, d]);
-            }
-            queryMean[d] = NumOps.Divide(sum, NumOps.FromDouble(_numQueryTokens));
-        }
+        var queryMean = QueryMean(qformerFeatures, _numQueryTokens, dim, _embeddingDimension);
 
         queryMean = VectorHelper.Normalize(queryMean);
         return ComputeSimilarity(textEmbedding, queryMean);
@@ -1744,18 +1725,8 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
     {
         // Simplified: return uniform attention weights
         int numPatches = (_imageSize / _patchSize) * (_imageSize / _patchSize);
-        var weights = Tensor<T>.CreateDefault([_numQueryTokens, numPatches], NumOps.Zero);
-
         T uniform = NumOps.FromDouble(1.0 / numPatches);
-        for (int q = 0; q < _numQueryTokens; q++)
-        {
-            for (int p = 0; p < numPatches; p++)
-            {
-                weights[q, p] = uniform;
-            }
-        }
-
-        return weights;
+        return Tensor<T>.CreateDefault([_numQueryTokens, numPatches], uniform);
     }
 
     /// <summary>
@@ -1764,30 +1735,13 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
     private Vector<T> AttentionToBoundingBox(Tensor<T> attentionWeights)
     {
         int gridSize = _imageSize / _patchSize;
+        int numPatches = gridSize * gridSize;
 
         // Average attention across queries
-        var avgAttention = new T[gridSize * gridSize];
-        for (int p = 0; p < gridSize * gridSize; p++)
-        {
-            T sum = NumOps.Zero;
-            for (int q = 0; q < _numQueryTokens; q++)
-            {
-                sum = NumOps.Add(sum, attentionWeights[q, p]);
-            }
-            avgAttention[p] = NumOps.Divide(sum, NumOps.FromDouble(_numQueryTokens));
-        }
+        var avgAttention = QueryMean(attentionWeights, _numQueryTokens, numPatches, numPatches);
 
         // Find max attention patch
-        int maxIdx = 0;
-        T maxVal = avgAttention[0];
-        for (int p = 1; p < avgAttention.Length; p++)
-        {
-            if (NumOps.GreaterThan(avgAttention[p], maxVal))
-            {
-                maxVal = avgAttention[p];
-                maxIdx = p;
-            }
-        }
+        int maxIdx = ConversionsHelper.ArgMax(avgAttention.AsSpan());
 
         // Convert to bounding box (simple: just the patch location)
         int row = maxIdx / gridSize;
@@ -1833,29 +1787,26 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
     /// </summary>
     private Dictionary<string, T> SoftmaxScores(Dictionary<string, T> scores)
     {
-        // Find max for numerical stability
-        T maxScore = scores.Values.First();
-        foreach (var score in scores.Values)
+        var normalized = new Dictionary<string, T>(scores.Count);
+        if (scores.Count == 0)
         {
-            if (NumOps.GreaterThan(score, maxScore))
-                maxScore = score;
+            return normalized;
         }
 
-        // Compute exp(score - max)
-        var expScores = new Dictionary<string, T>();
-        T sumExp = NumOps.Zero;
+        var keys = new string[scores.Count];
+        var values = new T[scores.Count];
+        int idx = 0;
         foreach (var kvp in scores)
         {
-            T expScore = NumOps.FromDouble(Math.Exp(NumOps.ToDouble(NumOps.Subtract(kvp.Value, maxScore))));
-            expScores[kvp.Key] = expScore;
-            sumExp = NumOps.Add(sumExp, expScore);
+            keys[idx] = kvp.Key;
+            values[idx] = kvp.Value;
+            idx++;
         }
 
-        // Normalize
-        var normalized = new Dictionary<string, T>();
-        foreach (var kvp in expScores)
+        var probs = Engine.Softmax(new Tensor<T>(values, [values.Length]), 0).AsSpan();
+        for (int i = 0; i < keys.Length; i++)
         {
-            normalized[kvp.Key] = NumOps.Divide(kvp.Value, sumExp);
+            normalized[keys[i]] = probs[i];
         }
 
         return normalized;
@@ -1961,125 +1912,90 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
     /// </summary>
     private Vector<T> GetBlip2ParameterGradients()
     {
-        var gradients = new List<T>();
+        var chunks = new List<T[]>();
+        int totalLength = 0;
 
-        // Gradients for query tokens (accumulated during backward)
-        if (_queryTokens is not null && _queryTokensGradients is not null)
+        void AppendTensor(Tensor<T>? gradTensor, Tensor<T>? fallbackTensor)
         {
-            for (int i = 0; i < _queryTokensGradients.Shape[0]; i++)
+            if (fallbackTensor is null) return;
+            if (gradTensor is not null)
             {
-                for (int j = 0; j < _queryTokensGradients.Shape[1]; j++)
-                {
-                    gradients.Add(_queryTokensGradients[i, j]);
-                }
+                var contiguous = gradTensor.IsContiguous ? gradTensor : gradTensor.Contiguous();
+                var arr = contiguous.ToArray();
+                chunks.Add(arr);
+                totalLength += arr.Length;
             }
-        }
-        else if (_queryTokens is not null)
-        {
-            // Fallback to zeros if gradients not accumulated
-            for (int i = 0; i < _queryTokens.Shape[0] * _queryTokens.Shape[1]; i++)
+            else
             {
-                gradients.Add(NumOps.Zero);
+                int count = fallbackTensor.Shape[0] * fallbackTensor.Shape[1];
+                var zeros = new T[count];
+                if (count > 0)
+                {
+                    new Span<T>(zeros).Fill(NumOps.Zero);
+                }
+                chunks.Add(zeros);
+                totalLength += count;
             }
         }
 
-        // Gradients for query positional embeddings
-        if (_queryPositionalEmbeddings is not null && _queryPositionalEmbeddingsGradients is not null)
+        void AppendLayerGradients(ILayer<T>? layer)
         {
-            for (int i = 0; i < _queryPositionalEmbeddingsGradients.Shape[0]; i++)
-            {
-                for (int j = 0; j < _queryPositionalEmbeddingsGradients.Shape[1]; j++)
-                {
-                    gradients.Add(_queryPositionalEmbeddingsGradients[i, j]);
-                }
-            }
+            if (layer is null) return;
+            var layerGrads = layer.GetParameterGradients();
+            if (layerGrads.Length == 0) return;
+            var arr = layerGrads.ToArray();
+            chunks.Add(arr);
+            totalLength += arr.Length;
         }
-        else if (_queryPositionalEmbeddings is not null)
-        {
-            // Fallback to zeros if gradients not accumulated
-            for (int i = 0; i < _queryPositionalEmbeddings.Shape[0] * _queryPositionalEmbeddings.Shape[1]; i++)
-            {
-                gradients.Add(NumOps.Zero);
-            }
-        }
+
+        // Gradients for query tokens and query positional embeddings
+        AppendTensor(_queryTokensGradients, _queryTokens);
+        AppendTensor(_queryPositionalEmbeddingsGradients, _queryPositionalEmbeddings);
 
         // Get layer gradients
         foreach (var layer in _qformerSelfAttentionLayers)
         {
-            var layerGrads = layer.GetParameterGradients();
-            for (int i = 0; i < layerGrads.Length; i++)
-            {
-                gradients.Add(layerGrads[i]);
-            }
+            AppendLayerGradients(layer);
         }
 
         foreach (var layer in _qformerCrossAttentionLayers)
         {
-            var layerGrads = layer.GetParameterGradients();
-            for (int i = 0; i < layerGrads.Length; i++)
-            {
-                gradients.Add(layerGrads[i]);
-            }
+            AppendLayerGradients(layer);
         }
 
         foreach (var layer in _qformerFeedForwardLayers)
         {
-            var layerGrads = layer.GetParameterGradients();
-            for (int i = 0; i < layerGrads.Length; i++)
-            {
-                gradients.Add(layerGrads[i]);
-            }
+            AppendLayerGradients(layer);
         }
 
         // Get projection head gradients
-        if (_itmHead is not null)
-        {
-            var headGrads = _itmHead.GetParameterGradients();
-            for (int i = 0; i < headGrads.Length; i++)
-            {
-                gradients.Add(headGrads[i]);
-            }
-        }
-
-        if (_itcProjection is not null)
-        {
-            var projGrads = _itcProjection.GetParameterGradients();
-            for (int i = 0; i < projGrads.Length; i++)
-            {
-                gradients.Add(projGrads[i]);
-            }
-        }
-
-        if (_languageModelProjection is not null)
-        {
-            var lmProjGrads = _languageModelProjection.GetParameterGradients();
-            for (int i = 0; i < lmProjGrads.Length; i++)
-            {
-                gradients.Add(lmProjGrads[i]);
-            }
-        }
+        AppendLayerGradients(_itmHead);
+        AppendLayerGradients(_itcProjection);
+        AppendLayerGradients(_languageModelProjection);
 
         // Get LM decoder layer gradients
         foreach (var layer in _lmDecoderLayers)
         {
-            var layerGrads = layer.GetParameterGradients();
-            for (int i = 0; i < layerGrads.Length; i++)
-            {
-                gradients.Add(layerGrads[i]);
-            }
+            AppendLayerGradients(layer);
         }
 
         // Get LM head gradients
-        if (_lmHead is not null)
+        AppendLayerGradients(_lmHead);
+
+        var result = new Vector<T>(totalLength);
+        var destination = result.AsWritableSpan();
+        int offset = 0;
+        for (int i = 0; i < chunks.Count; i++)
         {
-            var lmHeadGrads = _lmHead.GetParameterGradients();
-            for (int i = 0; i < lmHeadGrads.Length; i++)
+            var chunk = chunks[i];
+            if (chunk.Length > 0)
             {
-                gradients.Add(lmHeadGrads[i]);
+                new ReadOnlySpan<T>(chunk).CopyTo(destination.Slice(offset, chunk.Length));
+                offset += chunk.Length;
             }
         }
 
-        return new Vector<T>([.. gradients]);
+        return result;
     }
 
     /// <inheritdoc/>
@@ -2251,17 +2167,7 @@ public partial class Blip2NeuralNetwork<T> : MultimodalModelLayoutBase<T>, IBlip
         }
 
         var tensor = new Tensor<T>(new[] { channels, size, size });
-        int idx = 0;
-        for (int c = 0; c < channels; c++)
-        {
-            for (int h = 0; h < size; h++)
-            {
-                for (int w = 0; w < size; w++)
-                {
-                    tensor[c, h, w] = NumOps.FromDouble(imageData[idx++]);
-                }
-            }
-        }
+        ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(imageData), tensor.AsWritableSpan());
         return tensor;
     }
 

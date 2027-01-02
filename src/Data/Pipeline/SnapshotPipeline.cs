@@ -44,8 +44,6 @@ namespace AiDotNet.Data.Pipeline;
 /// </remarks>
 public class SnapshotPipeline<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     private readonly DataPipeline<Tensor<T>> _sourcePipeline;
     private readonly DiskCacheOptions _options;
     private readonly string _pipelineHash;
@@ -259,9 +257,18 @@ public class SnapshotPipeline<T>
         // Write data as doubles
         var span = tensor.Data.Span;
         writer.Write(span.Length);
-        for (int i = 0; i < span.Length; i++)
+        if (span.Length > 0)
         {
-            writer.Write(NumOps.ToDouble(span[i]));
+            var chunk = new double[Math.Min(span.Length, ConversionsHelper.ConversionChunkSize)];
+            for (int offset = 0; offset < span.Length; offset += chunk.Length)
+            {
+                int count = Math.Min(chunk.Length, span.Length - offset);
+                ConversionsHelper.ToDoubles<T>(span.Slice(offset, count), new Span<double>(chunk, 0, count));
+                for (int i = 0; i < count; i++)
+                {
+                    writer.Write(chunk[i]);
+                }
+            }
         }
 
         if (_options.CompressData && writeStream is GZipStream gzip)
@@ -322,10 +329,7 @@ public class SnapshotPipeline<T>
         // Read data
         int dataLength = reader.ReadInt32();
         var data = new T[dataLength];
-        for (int i = 0; i < dataLength; i++)
-        {
-            data[i] = NumOps.FromDouble(reader.ReadDouble());
-        }
+        ConversionsHelper.FillFromSamples<T>(data, reader.ReadDouble);
 
         return new Tensor<T>(data, shape);
     }

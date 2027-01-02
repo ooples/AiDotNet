@@ -363,9 +363,9 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 xt = DenoisingStep(xt, predictedNoise, t);
             }
 
-            for (int j = 0; j < _dataWidth; j++)
+            if (_dataWidth > 0)
             {
-                result[i, j] = xt[j];
+                result.SetRow(i, xt);
             }
         }
 
@@ -490,12 +490,7 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     {
         var timeEmbed = CreateTimestepEmbedding(t);
 
-        int totalLen = xt.Length + timeEmbed.Length;
-        var input = new Vector<T>(totalLen);
-        for (int i = 0; i < xt.Length; i++) input[i] = xt[i];
-        for (int i = 0; i < timeEmbed.Length; i++) input[xt.Length + i] = timeEmbed[i];
-
-        var current = VectorToTensor(input);
+        var current = SyntheticTensorOps<T>.Concat1D(VectorToTensor(xt), VectorToTensor(timeEmbed));
         foreach (var layer in Layers)
         {
             current = layer.Forward(current);
@@ -520,28 +515,31 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     private Vector<T> DenoisingStep(Vector<T> xt, Vector<T> predictedNoise, int t)
     {
+        if (_dataWidth <= 0)
+        {
+            return new Vector<T>(0);
+        }
+
         double alphaT = _alphas[t];
         double alphaBarT = _alphasCumprod[t];
         double betaT = _betas[t];
 
-        var result = new Vector<T>(_dataWidth);
-        double coeff1 = 1.0 / Math.Sqrt(alphaT);
-        double coeff2 = betaT / Math.Sqrt(1.0 - alphaBarT);
+        T coeff1 = NumOps.FromDouble(1.0 / Math.Sqrt(alphaT));
+        T coeff2 = NumOps.FromDouble(betaT / Math.Sqrt(1.0 - alphaBarT));
+        var xtTensor = SyntheticTensorOps<T>.FitLength(VectorToTensor(xt), _dataWidth);
+        var noisePredTensor = SyntheticTensorOps<T>.FitLength(VectorToTensor(predictedNoise), _dataWidth);
 
-        for (int j = 0; j < _dataWidth; j++)
+        var mean = Engine.TensorMultiplyScalar(
+            Engine.TensorSubtract(xtTensor, Engine.TensorMultiplyScalar(noisePredTensor, coeff2)),
+            coeff1);
+
+        if (t > 0)
         {
-            double mean = coeff1 * (NumOps.ToDouble(xt[j]) - coeff2 * NumOps.ToDouble(predictedNoise[j]));
-
-            if (t > 0)
-            {
-                double sigma = Math.Sqrt(betaT);
-                mean += sigma * NumOps.ToDouble(SampleStandardNormal());
-            }
-
-            result[j] = NumOps.FromDouble(mean);
+            var z = SeededNoiseTensors.StandardNormal<T>(new[] { _dataWidth }, _random);
+            mean = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(z, NumOps.FromDouble(Math.Sqrt(betaT))));
         }
 
-        return result;
+        return mean.ToVector();
     }
 
     #endregion
@@ -672,14 +670,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #endregion
 
     #region Random Sampling Utilities
-
-    private T SampleStandardNormal()
-    {
-        double u1 = 1.0 - _random.NextDouble();
-        double u2 = _random.NextDouble();
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return NumOps.FromDouble(z);
-    }
 
     private Vector<T> CreateStandardNormalVector(int length)
         => SeededNoiseTensors.StandardNormalVector<T>(length, _random);

@@ -363,11 +363,14 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
 
         // Build node features tensor
         var nodeFeatures = new Tensor<T>([numNodes, numFeatures]);
-        for (int i = 0; i < numNodes; i++)
+        var nodeFeatureSpan = nodeFeatures.AsWritableSpan();
+        if (numFeatures > 0)
         {
-            for (int j = 0; j < numFeatures; j++)
+            for (int i = 0; i < numNodes; i++)
             {
-                nodeFeatures[i, j] = NumOps.FromDouble(features[i][j]);
+                ConversionsHelper.FromDoubles<T>(
+                    new ReadOnlySpan<double>(features[i], 0, numFeatures),
+                    nodeFeatureSpan.Slice(i * numFeatures, numFeatures));
             }
         }
 

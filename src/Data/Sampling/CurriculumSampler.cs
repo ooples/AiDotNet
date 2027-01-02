@@ -282,26 +282,26 @@ public class SelfPacedSampler<T> : EpochAdaptiveSamplerBase<T>
     protected override IEnumerable<int> GetIndicesCore()
     {
         double lambdaValue = NumOps.ToDouble(_lambda);
+        double[] lossValues = ConversionsHelper.ToDoubles<T>(_losses);
 
         // Compute selection weight for each sample
         // Weight = 1 if loss < lambda, 0 otherwise (hard thresholding)
         var eligibleIndices = new List<int>();
-        for (int i = 0; i < _losses.Length; i++)
+        for (int i = 0; i < lossValues.Length; i++)
         {
-            double loss = NumOps.ToDouble(_losses[i]);
-            if (loss <= lambdaValue)
+            if (lossValues[i] <= lambdaValue)
             {
                 eligibleIndices.Add(i);
             }
         }
 
         // If too few samples are eligible, include more
-        if (eligibleIndices.Count < _losses.Length / 10) // At least 10%
+        if (eligibleIndices.Count < lossValues.Length / 10) // At least 10%
         {
             // Sort by loss and take the easiest samples
-            var sortedIndices = Enumerable.Range(0, _losses.Length)
-                .OrderBy(i => NumOps.ToDouble(_losses[i]))
-                .Take(_losses.Length / 10 + 1)
+            var sortedIndices = Enumerable.Range(0, lossValues.Length)
+                .OrderBy(i => lossValues[i])
+                .Take(lossValues.Length / 10 + 1)
                 .ToList();
             eligibleIndices = sortedIndices;
         }

@@ -71,17 +71,7 @@ public static class DiffusionNoiseHelper<T>
             throw new ArgumentNullException(nameof(rng));
 
         var tensor = new Tensor<T>(shape);
-        var span = tensor.AsWritableSpan();
-
-        // Box-Muller transform for normal distribution
-        for (int i = 0; i < span.Length; i += 2)
-        {
-            var (z0, z1) = BoxMullerTransform(rng);
-            span[i] = NumOps.FromDouble(z0);
-            if (i + 1 < span.Length)
-                span[i + 1] = NumOps.FromDouble(z1);
-        }
-
+        FillGaussian(tensor.AsWritableSpan(), rng);
         return tensor;
     }
 
@@ -114,16 +104,55 @@ public static class DiffusionNoiseHelper<T>
             throw new ArgumentNullException(nameof(rng));
 
         var vector = new Vector<T>(length);
+        FillGaussian(vector.AsWritableSpan(), rng);
+        return vector;
+    }
 
-        for (int i = 0; i < length; i += 2)
+    private static void FillGaussian(Span<T> destination, Random rng)
+    {
+        if (destination.IsEmpty)
+            return;
+
+        if (typeof(T) == typeof(double))
         {
-            var (z0, z1) = BoxMullerTransform(rng);
-            vector[i] = NumOps.FromDouble(z0);
-            if (i + 1 < length)
-                vector[i + 1] = NumOps.FromDouble(z1);
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i += 2)
+            {
+                var (z0, z1) = BoxMullerTransform(rng);
+                Unsafe.Add(ref dst, i) = z0;
+                if (i + 1 < destination.Length)
+                    Unsafe.Add(ref dst, i + 1) = z1;
+            }
+            return;
         }
 
-        return vector;
+        if (typeof(T) == typeof(float))
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i += 2)
+            {
+                var (z0, z1) = BoxMullerTransform(rng);
+                Unsafe.Add(ref dst, i) = (float)z0;
+                if (i + 1 < destination.Length)
+                    Unsafe.Add(ref dst, i + 1) = (float)z1;
+            }
+            return;
+        }
+
+        int chunkCapacity = ConversionsHelper.ConversionChunkSize & ~1;
+        var buffer = new double[Math.Min(destination.Length, chunkCapacity)];
+        for (int offset = 0; offset < destination.Length; offset += buffer.Length)
+        {
+            int count = Math.Min(buffer.Length, destination.Length - offset);
+            for (int i = 0; i < count; i += 2)
+            {
+                var (z0, z1) = BoxMullerTransform(rng);
+                buffer[i] = z0;
+                if (i + 1 < count)
+                    buffer[i + 1] = z1;
+            }
+            ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(buffer, 0, count), destination.Slice(offset, count));
+        }
     }
 
     /// <summary>

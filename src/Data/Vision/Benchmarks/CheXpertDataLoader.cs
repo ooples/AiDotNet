@@ -162,10 +162,7 @@ public class CheXpertDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
             }
 
             int labelOffset = i * NumClasses;
-            for (int j = 0; j < NumClasses; j++)
-            {
-                labelsData[labelOffset + j] = NumOps.FromDouble(labels[j]);
-            }
+            ConversionsHelper.FromDoubles<T>(labels, labelsData.AsSpan(labelOffset, NumClasses));
         }
 
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, _imageSize, _imageSize, 1 });

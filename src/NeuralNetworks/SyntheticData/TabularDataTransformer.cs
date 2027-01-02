@@ -694,61 +694,68 @@ public class TabularDataTransformer<T> : IModelSerializer
     }
 
     /// <summary>
-    /// Encodes one categorical column as one-hot rows [rows, categories], one cell at a time
-    /// through <see cref="TransformCategoricalValue"/>.
+    /// Encodes one categorical column as one-hot rows [rows, categories].
     /// </summary>
     private Tensor<T> TransformCategoricalColumn(Matrix<T> data, int col, ColumnTransformInfo transform)
     {
-        var columnLayout = new ColumnTransformInfo(isContinuous: false, index: transform.Index, startOffset: 0, width: transform.Width);
-        var block = new Matrix<T>(data.Rows, transform.Width);
-        for (int row = 0; row < data.Rows; row++)
-        {
-            TransformCategoricalValue(data, row, col, columnLayout, block);
-        }
-
-        return Tensor<T>.FromMatrix(block);
-    }
-
-    private void TransformCategoricalValue(Matrix<T> data, int row, int col,
-        ColumnTransformInfo transform, Matrix<T> result)
-    {
         var info = _categoricalColumnInfos[transform.Index];
-        double value = NumOps.ToDouble(data[row, col]);
-        int offset = transform.StartOffset;
+        int rows = data.Rows;
+        int numCategories = info.NumCategories;
+        if (rows == 0 || numCategories == 0)
+        {
+            return new Tensor<T>(new[] { rows, numCategories });
+        }
 
         // A categorical cell holds its category's index, as CTGANDataSampler groups the rows and the inverse transform
         // writes them. Looking the value up by name alone encoded every row of a column declared with label categories
         // ("A", "B", "C") over index data as all zeros, so the critic never saw a real row's category. A value that is
         // not an index of the declared categories is still matched by name.
-        double rounded = Math.Round(value);
-        int catIdx;
-        bool known;
-        if (Math.Abs(rounded - value) < 1e-9 && rounded >= 0 && rounded < info.NumCategories)
+        var values = ConversionsHelper.ToDoubles<T>(data.GetColumn(col).AsSpan());
+        var indices = new int[rows];
+        var knownMask = new int[rows];
+        bool allKnown = true;
+
+        for (int row = 0; row < rows; row++)
         {
-            catIdx = (int)rounded;
-            known = true;
-        }
-        else
-        {
-            known = info.CategoryToIndex.TryGetValue(value.ToString(CultureInfo.InvariantCulture), out catIdx);
+            double value = values[row];
+            double rounded = Math.Round(value);
+            int catIdx;
+            bool known;
+            if (Math.Abs(rounded - value) < 1e-9 && rounded >= 0 && rounded < numCategories)
+            {
+                catIdx = (int)rounded;
+                known = true;
+            }
+            else
+            {
+                known = info.CategoryToIndex.TryGetValue(value.ToString(CultureInfo.InvariantCulture), out catIdx);
+            }
+
+            if (known)
+            {
+                indices[row] = catIdx;
+                knownMask[row] = 1;
+            }
+            else
+            {
+                indices[row] = 0;
+                knownMask[row] = 0;
+                allKnown = false;
+            }
         }
 
-        // One-hot encode
-        if (known)
+        var engine = AiDotNetEngine.Current;
+        var oneHot = engine.TensorOneHot<T>(new Tensor<int>(indices, new[] { rows }), numCategories)
+            .Reshape(new[] { rows, numCategories });
+        if (allKnown)
         {
-            for (int c = 0; c < info.NumCategories; c++)
-            {
-                result[row, offset + c] = c == catIdx ? NumOps.One : NumOps.Zero;
-            }
+            return oneHot;
         }
-        else
-        {
-            // Unknown category: all zeros
-            for (int c = 0; c < info.NumCategories; c++)
-            {
-                result[row, offset + c] = NumOps.Zero;
-            }
-        }
+
+        var mask = engine.TensorBroadcastTo(
+            new Tensor<int>(knownMask, new[] { rows, 1 }).Cast<T>(),
+            new[] { rows, numCategories });
+        return engine.TensorMultiply(oneHot, mask);
     }
 
     #endregion

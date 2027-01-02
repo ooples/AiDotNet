@@ -107,11 +107,17 @@ public sealed class ModelNet40ClassificationDataLoader<T> : PointCloudDatasetLoa
 
     private void FillSampleFeatures(List<double[]> rows, int[] indices, int featureDim, int sampleIndex, T[] featuresData)
     {
+        if (indices.Length == 0 || featureDim <= 0)
+        {
+            return;
+        }
+
         int sampleOffset = sampleIndex * _options.PointsPerSample * featureDim;
+        var buffer = new double[indices.Length * featureDim];
         for (int i = 0; i < indices.Length; i++)
         {
             int rowIndex = indices[i];
-            int destOffset = sampleOffset + i * featureDim;
+            int destOffset = i * featureDim;
 
             if (rowIndex < 0 || rowIndex >= rows.Count)
             {
@@ -119,25 +125,19 @@ public sealed class ModelNet40ClassificationDataLoader<T> : PointCloudDatasetLoa
             }
 
             double[] row = rows[rowIndex];
-            double x = row.Length > 0 ? row[0] : 0.0;
-            double y = row.Length > 1 ? row[1] : 0.0;
-            double z = row.Length > 2 ? row[2] : 0.0;
-
-            featuresData[destOffset] = NumOps.FromDouble(x);
-            featuresData[destOffset + 1] = NumOps.FromDouble(y);
-            featuresData[destOffset + 2] = NumOps.FromDouble(z);
+            buffer[destOffset] = row.Length > 0 ? row[0] : 0.0;
+            buffer[destOffset + 1] = row.Length > 1 ? row[1] : 0.0;
+            buffer[destOffset + 2] = row.Length > 2 ? row[2] : 0.0;
 
             if (_options.IncludeNormals)
             {
-                double nx = row.Length > 3 ? row[3] : 0.0;
-                double ny = row.Length > 4 ? row[4] : 0.0;
-                double nz = row.Length > 5 ? row[5] : 0.0;
-
-                featuresData[destOffset + 3] = NumOps.FromDouble(nx);
-                featuresData[destOffset + 4] = NumOps.FromDouble(ny);
-                featuresData[destOffset + 5] = NumOps.FromDouble(nz);
+                buffer[destOffset + 3] = row.Length > 3 ? row[3] : 0.0;
+                buffer[destOffset + 4] = row.Length > 4 ? row[4] : 0.0;
+                buffer[destOffset + 5] = row.Length > 5 ? row[5] : 0.0;
             }
         }
+
+        ConversionsHelper.FromDoubles<T>(buffer, featuresData.AsSpan(sampleOffset, buffer.Length));
     }
 
     private async Task<List<ModelNetSample>> LoadSamplesAsync(

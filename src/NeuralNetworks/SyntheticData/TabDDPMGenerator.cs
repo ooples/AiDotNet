@@ -460,9 +460,11 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                     DrawNoisyCategories(GetMatrixRow(categoricalSamples, i), _options.NumCategoricalDiffusionSteps - 1));
             }
 
-            for (int j = 0; j < _numNumericalFeatures; j++)
+            if (_numNumericalFeatures > 0)
             {
-                numericalSamples[i, j] = SampleStandardNormal();
+                SeededNoiseTensors.WriteStandardNormal(
+                    numericalSamples.AsWritableSpan().Slice(i * _numNumericalFeatures, _numNumericalFeatures),
+                    _random);
             }
         }
 
@@ -1135,18 +1137,6 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         TValue mean = Engine.TensorMean(column);
         double sumOfSquares = ops.ToDouble(TensorReductionHelper.SumOfSquares(Engine, Engine.TensorSubtractScalar(column, mean)));
         return (ops.ToDouble(mean) * scale, sumOfSquares * scale * scale);
-    }
-
-    #endregion
-
-    #region Random Sampling Utilities
-
-    private T SampleStandardNormal()
-    {
-        double u1 = 1.0 - _random.NextDouble();
-        double u2 = _random.NextDouble();
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return NumOps.FromDouble(z);
     }
 
     #endregion
