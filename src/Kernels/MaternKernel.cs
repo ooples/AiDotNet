@@ -221,14 +221,10 @@ public class MaternKernel<T> : IKernelFunction<T>
         }
 
         // General nu needs the modified Bessel function K_nu, which has no engine op yet.
-        // Compute Euclidean distance
-        double r = 0;
-        for (int i = 0; i < x1.Length; i++)
-        {
-            double diff = _numOps.ToDouble(x1[i]) - _numOps.ToDouble(x2[i]);
-            r += diff * diff;
-        }
-        r = Math.Sqrt(r);
+        // Compute Euclidean distance via Engine ops
+        var generalEngine = AiDotNetEngine.Current;
+        var diff = generalEngine.Subtract(x1, x2);
+        double r = Math.Sqrt(_numOps.ToDouble(generalEngine.DotProduct(diff, diff)));
 
         double result = ComputeMatern(r);
         return _numOps.FromDouble(result);
