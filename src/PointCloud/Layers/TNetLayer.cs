@@ -53,9 +53,11 @@ namespace AiDotNet.PointCloud.Layers;
 // remaining features (numFeatures > transformDim) are concatenated back unchanged. So
 // ApplyTransformation returns [numPoints, numFeatures] - the input's own dimensions. _transformDim sizes an internal matrix, not the output, which is why it does not appear
 // in this contract. Matching layouts let the generator derive Same(role) for both axes.
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
-    Note = "Point cloud as [numPoints, numFeatures]; the first _transformDim features are the transformed coordinates.")]
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
+    BatchOptional = true,
+    Note = "Point cloud as [numPoints, numFeatures] or [batchSize, numPoints, numFeatures]; the first _transformDim features are the transformed coordinates.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
+    BatchOptional = true)]
 [AutoParameters]
 public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
 {
@@ -198,7 +200,7 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
             transformVector = layer.Forward(transformVector);
         }
 
-        var transform = BuildTransformMatrix(transformVector);
+        var transform = BuildTransformMatrix(transformVector, input.Rank == 3 ? input.Shape[0] : (int?)null);
         _transformMatrix = transform;
         _pendingOrthogonalityLoss = IsTrainingMode ? OrthogonalityRegularizer(transform) : null;
 
@@ -207,18 +209,26 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// <c>A = reshape(fc_out, [K, K]) + I</c>, built from engine operations so the gradient reaches the
-    /// T-Net's own MLP and FC weights.
+    /// <c>A = reshape(fc_out, [K, K]) + I</c> (or <c>[B, K, K] + I</c> for batched inputs), built from engine
+    /// operations so the gradient reaches the T-Net's own MLP and FC weights.
     /// </summary>
-    /// <remarks>
-    /// The previous version copied the FC output element by element into a <c>Matrix&lt;T&gt;</c> and
-    /// multiplied in scalar loops into a fresh array. Neither step was recorded on the tape, so after a
-    /// training step both T-Nets AND every layer in front of the feature T-Net moved by exactly 0.
-    /// </remarks>
-    private Tensor<T> BuildTransformMatrix(Tensor<T> transformVector)
+    private Tensor<T> BuildTransformMatrix(Tensor<T> transformVector, int? batchSize = null)
     {
-        int expected = _transformDim * _transformDim;
-        if (transformVector.Length != expected)
+        int matrixElements = _transformDim * _transformDim;
+        if (batchSize is int b)
+        {
+            int expectedBatched = b * matrixElements;
+            if (transformVector.Length != expectedBatched)
+            {
+                throw new InvalidOperationException("Transform vector has unexpected length.");
+            }
+
+            var batchedMatrix = Engine.Reshape(transformVector, [b, _transformDim, _transformDim]);
+            var batchedIdentity = Engine.Reshape(CreateIdentity(_transformDim), [1, _transformDim, _transformDim]);
+            return Engine.TensorAdd(batchedMatrix, batchedIdentity);
+        }
+
+        if (transformVector.Length != matrixElements)
         {
             throw new InvalidOperationException("Transform vector has unexpected length.");
         }
@@ -227,9 +237,22 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
         return Engine.TensorAdd(matrix, CreateIdentity(_transformDim));
     }
 
-    /// <summary><c>||I - A A^T||_F^2</c> on the tape, as a one-element tensor.</summary>
+    /// <summary><c>||I - A A^T||_F^2</c> (averaged over batch when batched) on the tape, as a one-element tensor.</summary>
     private Tensor<T> OrthogonalityRegularizer(Tensor<T> transform)
     {
+        if (transform.Rank == 3)
+        {
+            int batchSize = transform.Shape[0];
+            var transformT = Engine.TensorPermute(transform, [0, 2, 1]);
+            var batchedGram = Engine.TensorMatMul(transform, transformT);
+            var batchedIdentity = Engine.Reshape(CreateIdentity(_transformDim), [1, _transformDim, _transformDim]);
+            var batchedDeviation = Engine.TensorSubtract(batchedIdentity, batchedGram);
+            var batchedSquared = Engine.TensorMultiply(batchedDeviation, batchedDeviation);
+            var batchedSum = Engine.ReduceSum(batchedSquared, [0, 1, 2], keepDims: false);
+            var batchedMean = Engine.TensorMultiplyScalar(batchedSum, NumOps.FromDouble(1.0 / Math.Max(1, batchSize)));
+            return Engine.Reshape(batchedMean, [1]);
+        }
+
         var gram = Engine.TensorMatMul(transform, Engine.TensorTranspose(transform));
         var deviation = Engine.TensorSubtract(CreateIdentity(_transformDim), gram);
         var squared = Engine.TensorMultiply(deviation, deviation);
@@ -250,11 +273,26 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// <c>out[:, :K] = x[:, :K] A</c> (each point's leading K features times the transform) with the
+    /// <c>out[:, :K] = x[:, :K] A</c> (or <c>out[:, :, :K] = x[:, :, :K] A</c> for batched inputs) with the
     /// remaining features passed through, all on the tape.
     /// </summary>
     private Tensor<T> ApplyTransformation(Tensor<T> input, Tensor<T> transform)
     {
+        if (input.Rank == 3)
+        {
+            int batchSize = input.Shape[0];
+            int batchedPoints = input.Shape[1];
+            int batchedFeatures = input.Shape[2];
+            if (batchedFeatures == _transformDim)
+            {
+                return Engine.TensorMatMul(input, transform);
+            }
+
+            var batchedLeading = Engine.TensorSlice(input, [0, 0, 0], [batchSize, batchedPoints, _transformDim]);
+            var batchedRemaining = Engine.TensorSlice(input, [0, 0, _transformDim], [batchSize, batchedPoints, batchedFeatures - _transformDim]);
+            return Engine.Concat([Engine.TensorMatMul(batchedLeading, transform), batchedRemaining], 2);
+        }
+
         int numPoints = input.Shape[0];
         int numFeatures = input.Shape[1];
         if (numFeatures == _transformDim)

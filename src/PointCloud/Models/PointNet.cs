@@ -289,9 +289,11 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <inheritdoc />
     public override Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputFeatureDim)
+        bool isValid2D = input.Shape.Length == 2 && input.Shape[1] == _inputFeatureDim;
+        bool isValid3D = input.Shape.Length == 3 && input.Shape[2] == _inputFeatureDim;
+        if (!isValid2D && !isValid3D)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [B, N, {_inputFeatureDim}].", nameof(input));
         }
 
         Tensor<T> x = input;
@@ -339,9 +341,11 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <inheritdoc />
     public Tensor<T> ExtractPointFeatures(Tensor<T> pointCloud)
     {
-        if (pointCloud.Shape.Length != 2 || pointCloud.Shape[1] != _inputFeatureDim)
+        bool isValid2D = pointCloud.Shape.Length == 2 && pointCloud.Shape[1] == _inputFeatureDim;
+        bool isValid3D = pointCloud.Shape.Length == 3 && pointCloud.Shape[2] == _inputFeatureDim;
+        if (!isValid2D && !isValid3D)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [B, N, {_inputFeatureDim}].", nameof(pointCloud));
         }
 
         Tensor<T> x = pointCloud;
