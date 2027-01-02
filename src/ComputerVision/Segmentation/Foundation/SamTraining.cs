@@ -532,10 +532,12 @@ internal sealed class SamTraining<T>
             _engine.TensorMultiplyScalar(_engine.TensorSubtract(one, truth), NumOps.FromDouble(1 - _alpha)));
         var focal = _engine.ReduceMean(_engine.TensorMultiply(alphaT, _engine.TensorMultiply(modulating, ce)), axes, false);
         var scalarOne = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.One }));
-        var intersection = _engine.ReduceSum(_engine.TensorMultiply(p, truth), axes, false);
-        var sums = _engine.TensorAdd(_engine.ReduceSum(p, axes, false), _engine.ReduceSum(truth, axes, false));
+        var smoothMean = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.FromDouble(1.0 / Math.Max(1, logits.Length)) }));
+        var intersectionMean = _engine.ReduceMean(_engine.TensorMultiply(p, truth), axes, false);
+        var sumsMean = _engine.TensorAdd(_engine.ReduceMean(p, axes, false), _engine.ReduceMean(truth, axes, false));
         var dice = _engine.TensorSubtract(scalarOne, _engine.TensorDivide(
-            _engine.TensorAdd(_engine.TensorMultiplyScalar(intersection, NumOps.FromDouble(2)), scalarOne), _engine.TensorAdd(sums, scalarOne)));
+            _engine.TensorAdd(_engine.TensorMultiplyScalar(intersectionMean, NumOps.FromDouble(2)), smoothMean),
+            _engine.TensorAdd(sumsMean, smoothMean)));
         return _engine.TensorAdd(_engine.TensorMultiplyScalar(focal, NumOps.FromDouble(_focalWeight)),
             _engine.TensorMultiplyScalar(dice, NumOps.FromDouble(_diceWeight)));
     }

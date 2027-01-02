@@ -687,7 +687,7 @@ internal sealed class SamNetwork<T>
         int inner = qp.Shape[2], heads = attention.Heads, hd = inner / heads;
         Tensor<T> Heads(Tensor<T> x, int t) => _engine.Reshape(_engine.TensorPermute(_engine.Reshape(x, new[] { n, t, heads, hd }), new[] { 0, 2, 1, 3 }),
             new[] { n * heads, t, hd });
-        var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(Heads(qp, tq), _engine.TensorPermute(Heads(Rows(attention.Key, k), tk), new[] { 0, 2, 1 })),
+        var scores = _engine.TensorMultiplyScalar(_engine.TensorMatMul(Heads(qp, tq), _engine.TensorPermute(Heads(Rows(attention.Key, k), tk), new[] { 0, 2, 1 })),
             NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
         if (keyValidity is not null)
         {
@@ -696,7 +696,7 @@ internal sealed class SamNetwork<T>
             scores = _engine.TensorWhere(validity, scores,
                 Tensor<T>.CreateDefault(scores.Shape.ToArray(), NumOps.FromDouble(double.NegativeInfinity)));
         }
-        var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Heads(Rows(attention.Value, v), tk));
+        var context = _engine.TensorMatMul(_engine.Softmax(scores, axis: 2), Heads(Rows(attention.Value, v), tk));
         context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(context, new[] { n, heads, tq, hd }), new[] { 0, 2, 1, 3 }), new[] { n, tq, inner });
         return Rows(attention.Output, context);
     }
@@ -804,7 +804,7 @@ internal sealed class SamNetwork<T>
             t = Activation(layers[1].Forward(t));
             weights[i] = _engine.Reshape(layers[2].Forward(t), new[] { n, 1, low });
         }
-        var masks = _engine.Reshape(_engine.BatchMatMul(_engine.TensorConcatenate(weights, 1), _engine.Reshape(up, new[] { n, low, side * side })),
+        var masks = _engine.Reshape(_engine.TensorMatMul(_engine.TensorConcatenate(weights, 1), _engine.Reshape(up, new[] { n, low, side * side })),
             new[] { n, m, side, side });
         var iou = _engine.Reshape(_engine.TensorSlice(queries, new[] { 0, 0, 0 }, new[] { n, 1, p }), new[] { n, p });
         for (int i = 0; i < IouHead.Length; i++)
@@ -840,7 +840,7 @@ internal sealed class SamNetwork<T>
         t = _engine.ReLU(hq.Mlp[0].Forward(t));
         t = _engine.ReLU(hq.Mlp[1].Forward(t));
         var weights = _engine.Reshape(hq.Mlp[2].Forward(t), new[] { n, 1, low });
-        var hqMask = _engine.Reshape(_engine.BatchMatMul(weights, _engine.Reshape(features, new[] { n, low, side * side })), new[] { n, 1, side, side });
+        var hqMask = _engine.Reshape(_engine.TensorMatMul(weights, _engine.Reshape(features, new[] { n, low, side * side })), new[] { n, 1, side, side });
         var predicted = iou.Cast<double>().Contiguous().ToArray();
         var samMasks = new Tensor<T>[n];
         var samIou = new Tensor<T>[n];
