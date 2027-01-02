@@ -341,10 +341,16 @@ public class GuidedBackpropExplanation<T>
     /// <summary>Gets the most important input features.</summary>
     public IEnumerable<(int Index, T Gradient)> GetTopFeatures(int k = 10)
     {
-        return Enumerable.Range(0, GuidedGradients.Length)
-            .Select(i => (Index: i, Gradient: GuidedGradients[i]))
-            .OrderByDescending(x => NumOps.ToDouble(x.Gradient))
-            .Take(k);
+        var values = GuidedGradients.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(GuidedGradients));
+        int count = Math.Min(k, order.Length);
+        var result = new (int Index, T Gradient)[count];
+        for (int i = 0; i < count; i++)
+        {
+            int idx = order[i];
+            result[i] = (idx, values[idx]);
+        }
+        return result;
     }
 
     /// <summary>Normalizes gradients to [0, 1] range.</summary>

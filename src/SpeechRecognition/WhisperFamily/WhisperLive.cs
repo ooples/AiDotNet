@@ -169,7 +169,18 @@ public partial class WhisperLive<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
         private readonly WhisperLive<T> _model; private readonly string? _language; private readonly List<Tensor<T>> _chunks = new(); private bool _disposed;
         public WhisperLiveStreamingSession(WhisperLive<T> model, string? language) { _model = model; _language = language; }
         public void FeedAudio(Tensor<T> audioChunk) { if (_disposed) throw new ObjectDisposedException(nameof(WhisperLiveStreamingSession)); _chunks.Add(audioChunk); }
-        public TranscriptionResult<T> GetPartialResult() { if (_disposed) throw new ObjectDisposedException(nameof(WhisperLiveStreamingSession)); if (_chunks.Count == 0) return new TranscriptionResult<T> { Language = _language ?? string.Empty }; int totalLen = 0; foreach (var c in _chunks) totalLen += c.Length; var combined = new Tensor<T>(new[] { totalLen }); int offset = 0; foreach (var c in _chunks) { for (int i = 0; i < c.Length; i++) combined[offset + i] = c[i]; offset += c.Length; } return _model.Transcribe(combined, _language); }
+        public TranscriptionResult<T> GetPartialResult()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(WhisperLiveStreamingSession));
+            if (_chunks.Count == 0) return new TranscriptionResult<T> { Language = _language ?? string.Empty };
+            Tensor<T> combined;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                var flatChunks = _chunks.Select(ch => ch.Reshape(ch.Length)).ToArray();
+                combined = AiDotNetEngine.Current.TensorConcatenate(flatChunks, 0);
+            }
+            return _model.Transcribe(combined, _language);
+        }
         public TranscriptionResult<T> Finalize() { if (_disposed) throw new ObjectDisposedException(nameof(WhisperLiveStreamingSession)); var result = GetPartialResult(); _disposed = true; return result; }
         public void Dispose() { _disposed = true; }
     }

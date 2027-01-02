@@ -131,8 +131,8 @@ public partial class OLMoASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T
             for (int step = 0; step < limit; step++)
             {
                 var logits = network.Logits(sequence, encoded);
-                int last = logits.Shape[0] - 1, best = 0;
-                for (int v = 1; v < logits.Shape[1]; v++) if (NumOps.GreaterThan(logits[last, v], logits[last, best])) best = v;
+                var lastRow = Engine.TensorSlice(logits, new[] { logits.Shape[0] - 1, 0 }, new[] { 1, logits.Shape[1] });
+                int best = AudioEngineOps.FirstArgMaxSequential(Engine, lastRow);
                 if (best == EndOfText) break;
                 sequence.Add(best);
                 if (best < FirstSpecial) tokens.Add(best);

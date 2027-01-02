@@ -493,20 +493,22 @@ public class OcclusionExplanation<T>
     /// <returns>Positions and sensitivity values of top regions.</returns>
     public IEnumerable<(int[] Position, T Sensitivity)> GetMostImportantRegions(int k = 10)
     {
-        var regions = new List<(int[] Position, T Sensitivity)>();
-
-        for (int h = 0; h < SensitivityMap.Shape[0]; h++)
+        int height = SensitivityMap.Shape[0];
+        int width = SensitivityMap.Shape[1];
+        var flat = SensitivityMap.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(SensitivityMap);
+        int count = Math.Min(k, order.Length);
+        int stride0 = Strides[0];
+        int stride1 = Strides[Math.Min(1, Strides.Length - 1)];
+        var result = new (int[] Position, T Sensitivity)[count];
+        for (int i = 0; i < count; i++)
         {
-            for (int w = 0; w < SensitivityMap.Shape[1]; w++)
-            {
-                regions.Add((new[] { h * Strides[0], w * Strides[Math.Min(1, Strides.Length - 1)] },
-                            SensitivityMap[h, w]));
-            }
+            int idx = order[i];
+            int h = idx / width;
+            int w = idx % width;
+            result[i] = (new[] { h * stride0, w * stride1 }, flat[idx]);
         }
-
-        return regions
-            .OrderByDescending(r => NumOps.ToDouble(r.Sensitivity))
-            .Take(k);
+        return result;
     }
 
     /// <summary>

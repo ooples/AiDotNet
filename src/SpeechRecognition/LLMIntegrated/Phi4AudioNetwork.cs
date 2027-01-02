@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -284,9 +285,10 @@ internal sealed class Phi4AudioNetwork<T>
     private Tensor<T> Bias(int length)
     {
         int max = Configuration.RelativeBiasMaxDistance;
-        var index = new Tensor<int>(new[] { length * length });
+        var indexData = new int[length * length];
         for (int i = 0; i < length; i++)
-            for (int j = 0; j < length; j++) index[i * length + j] = Math.Max(-max, Math.Min(max - 1, j - i)) + max;
+            for (int j = 0; j < length; j++) indexData[i * length + j] = Math.Max(-max, Math.Min(max - 1, j - i)) + max;
+        var index = new Tensor<int>(indexData, new[] { length * length });
         var rows = _engine.TensorIndexSelect(RelativeBias.Weights, index, 0);                                  // [L·L, heads]
         return _engine.TensorPermute(_engine.Reshape(rows, new[] { length, length, Configuration.EncoderHeads }), new[] { 2, 0, 1 });
     }
@@ -397,8 +399,7 @@ internal sealed class Phi4AudioNetwork<T>
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], width }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, row);
             if (best == end) break;
             answer.Add(best);
             input = TokenEmbeddings(new[] { best });

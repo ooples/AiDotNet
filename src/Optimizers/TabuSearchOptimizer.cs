@@ -292,13 +292,13 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
             {
                 var model = currentSolution.DeepCopy();
 
-                var newParams = new Vector<T>(g.Count);
+                var newParamsData = new T[g.Count];
                 foreach (var gene in g)
                 {
-                    newParams[gene.Index] = gene.Value;
+                    newParamsData[gene.Index] = gene.Value;
                 }
 
-                return InterfaceGuard.Parameterizable(model).WithParameters(newParams);
+                return InterfaceGuard.Parameterizable(model).WithParameters(new Vector<T>(newParamsData));
             };
 
         var individual = new ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>(
@@ -411,12 +411,12 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
 
             for (int k = 0; k < neighbours; k++)
             {
-                var candidate = new Vector<T>(n);
+                var perturbations = new double[n];
                 for (int i = 0; i < n; i++)
                 {
-                    candidate[i] = NumOps.Add(
-                        current[i], NumOps.FromDouble(radius * NextGaussian(random)));
+                    perturbations[i] = radius * NextGaussian(random);
                 }
+                var candidate = Engine.Add(current, new Vector<T>(ConversionsHelper.FromDoubles<T>(perturbations)));
 
                 T value = search.Evaluate(candidate);
 

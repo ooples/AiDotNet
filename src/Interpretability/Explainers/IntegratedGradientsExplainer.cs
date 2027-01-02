@@ -459,12 +459,16 @@ public class IntegratedGradientsExplanation<T> : AiDotNet.Interpretability.IFeat
     /// </summary>
     public List<(string name, T attribution)> GetSortedAttributions()
     {
-        var result = new List<(string, T)>();
-        for (int i = 0; i < Attributions.Length; i++)
+        var attrs = Attributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        var result = new List<(string, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Attributions[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], attrs[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item2))).ToList();
+        return result;
     }
 
     /// <summary>

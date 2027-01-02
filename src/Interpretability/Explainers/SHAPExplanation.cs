@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.Interpretability.Helpers;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Interpretability.Explainers;
@@ -103,12 +104,18 @@ public class SHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttribution<
     /// </summary>
     public IEnumerable<(int Index, string? Name, T Value)> GetSortedFeatures()
     {
-        return Enumerable.Range(0, NumFeatures)
-            .Select(i => (
-                Index: i,
-                Name: FeatureNames?[i],
-                Value: ShapValues[i]))
-            .OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Value)));
+        var values = ShapValues.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(ShapValues)));
+        var result = new (int Index, string? Name, T Value)[NumFeatures];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < NumFeatures)
+                result[pos++] = (idx, FeatureNames?[idx], values[idx]);
+        }
+        return result;
     }
 
     /// <summary>
@@ -223,12 +230,17 @@ public class GlobalSHAPExplanation<T>
     public IEnumerable<(int Index, string? Name, T Importance)> GetFeatureImportance()
     {
         var meanAbsShap = GetMeanAbsoluteShapValues();
-        return Enumerable.Range(0, NumFeatures)
-            .Select(i => (
-                Index: i,
-                Name: FeatureNames?[i],
-                Importance: meanAbsShap[i]))
-            .OrderByDescending(x => NumOps.ToDouble(x.Importance));
+        var values = meanAbsShap.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(meanAbsShap));
+        var result = new (int Index, string? Name, T Importance)[NumFeatures];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < NumFeatures)
+                result[pos++] = (idx, FeatureNames?[idx], values[idx]);
+        }
+        return result;
     }
 
     /// <summary>

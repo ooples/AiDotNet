@@ -356,10 +356,16 @@ public class GuidedGradCAMExplanation<T>
     /// <summary>Gets top activated features.</summary>
     public IEnumerable<(int Index, T Activation)> GetTopFeatures(int k = 10)
     {
-        return Enumerable.Range(0, GuidedGradCAM.Length)
-            .Select(i => (Index: i, Activation: GuidedGradCAM[i]))
-            .OrderByDescending(x => NumOps.ToDouble(x.Activation))
-            .Take(k);
+        var values = GuidedGradCAM.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(GuidedGradCAM));
+        int count = Math.Min(k, order.Length);
+        var result = new (int Index, T Activation)[count];
+        for (int i = 0; i < count; i++)
+        {
+            int idx = order[i];
+            result[i] = (idx, values[idx]);
+        }
+        return result;
     }
 
     /// <summary>Returns string representation.</summary>

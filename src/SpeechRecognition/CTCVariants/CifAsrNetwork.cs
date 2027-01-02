@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Features;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
@@ -117,28 +118,7 @@ internal sealed class CifAsrNetwork<T>
     /// delta-deltas (Kaldi's window of 2), each band normalized to zero mean and unit variance over the utterance.</summary>
     /// <summary>The input features <c>[1, 3, frames, mels]</c> of a 16 kHz waveform: log filterbanks, their deltas and
     /// delta-deltas (Kaldi's window of 2), each band normalized to zero mean and unit variance over the utterance.</summary>
-    public Tensor<T> Features(Tensor<T> waveform)
-    {
-        var fbank = _fbank.Forward(waveform);
-        int frames = fbank.Shape[0], mels = _o.Mels;
-        if (frames == 0) throw new ArgumentException("The waveform is shorter than one analysis window.", nameof(waveform));
-        var channels = new double[3][,];
-        channels[0] = new double[frames, mels];
-        for (int t = 0; t < frames; t++) for (int m = 0; m < mels; m++) channels[0][t, m] = NumOps.ToDouble(fbank[t, m]);
-        channels[1] = Deltas(channels[0]);
-        channels[2] = Deltas(channels[1]);
-        var features = new Tensor<T>(new[] { 1, 3, frames, mels });
-        for (int k = 0; k < 3; k++)
-            for (int m = 0; m < mels; m++)
-            {
-                double mean = 0, square = 0;
-                for (int t = 0; t < frames; t++) { mean += channels[k][t, m]; square += channels[k][t, m] * channels[k][t, m]; }
-                mean /= frames;
-                double deviation = Math.Sqrt(Math.Max(square / frames - mean * mean, 0)) + 1e-5;
-                for (int t = 0; t < frames; t++) features[0, k, t, m] = NumOps.FromDouble((channels[k][t, m] - mean) / deviation);
-            }
-        return features;
-    }
+    public Tensor<T> Features(Tensor<T> waveform) => FeatureTensor(waveform);
 
     private static double[,] Deltas(double[,] x)
     {
@@ -261,8 +241,12 @@ internal sealed class CifAsrNetwork<T>
         int n = x.Shape[0], heads = _o.Heads, dk = _o.Width / heads;
         var x1 = b.Norm1.Forward(x);
         Tensor<T> Heads(Tensor<T> y) => _engine.TensorPermute(_engine.Reshape(y, new[] { n, heads, dk }), new[] { 1, 0, 2 });
-        var proximity = new Tensor<T>(new[] { heads, n, n });
-        for (int h = 0; h < heads; h++) for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) proximity[h, i, j] = NumOps.FromDouble(-Math.Log(1 + Math.Abs(i - j)));
+        var idx = _engine.TensorArange<int>(0, n).Cast<T>();
+        var rowIdx = _engine.TensorBroadcastTo(_engine.Reshape(idx, new[] { 1, n, 1 }), new[] { 1, n, n });
+        var colIdx = _engine.TensorBroadcastTo(_engine.Reshape(idx, new[] { 1, 1, n }), new[] { 1, n, n });
+        var diff = _engine.TensorAbs(_engine.TensorSubtract(rowIdx, colIdx));
+        var baseProx = _engine.TensorNegate(_engine.TensorLog(_engine.TensorAddScalar(diff, NumOps.One)));
+        var proximity = _engine.TensorTile(baseProx, new[] { heads, 1, 1 });
         var scores = _engine.TensorAdd(_engine.BatchMatMul(_engine.TensorMultiplyScalar(Heads(b.Query.Forward(x1)), NumOps.FromDouble(Math.Pow(dk, -0.5))),
             _engine.TensorPermute(Heads(b.Key.Forward(x1)), new[] { 0, 2, 1 })), proximity);
         var context = _engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Heads(b.Value.Forward(x1)));
@@ -294,16 +278,15 @@ internal sealed class CifAsrNetwork<T>
     {
         var tokens = new List<int>();
         var alphas = Alphas(encoded);
-        double total = 0;
-        for (int i = 0; i < alphas.Length; i++) total += NumOps.ToDouble(alphas.GetFlat(i));
+        double total = NumOps.ToDouble(_engine.ReduceSum(alphas, new[] { 0, 1 }, keepDims: false).GetFlat(0));
         int fires = (int)Math.Floor(total + 1e-9);
         if (total - fires > _o.TailThreshold) fires++;
         if (fires == 0) return tokens;
         var logits = Decode(ParaformerNetwork<T>.Integrate(_engine, encoded, alphas, fires));
-        for (int n = 0; n < logits.Shape[0] && tokens.Count < maxTokens; n++)
+        var bestTokens = AudioEngineOps.RowFirstArgMax(_engine, logits);
+        for (int n = 0; n < bestTokens.Length && tokens.Count < maxTokens; n++)
         {
-            int best = 0;
-            for (int v = 1; v < logits.Shape[1]; v++) if (NumOps.GreaterThan(logits[n, v], logits[n, best])) best = v;
+            int best = bestTokens[n];
             if (best == _o.EndToken) break;
             if (best != 0 && best != _o.PadToken) tokens.Add(best);
         }

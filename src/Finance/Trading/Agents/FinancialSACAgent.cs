@@ -418,10 +418,9 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     private Tensor<T> StandardNormals(int n)
     {
         int a = TradingOptions.ActionSize;
-        var noise = new Tensor<T>([n, a]);
-        var span = noise.AsWritableSpan();
-        for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(NextStandardNormal());
-        return noise;
+        var raw = new double[n * a];
+        for (int i = 0; i < raw.Length; i++) raw[i] = NextStandardNormal();
+        return new Tensor<T>([n, a], new Vector<T>(Array.ConvertAll(raw, NumOps.FromDouble)));
     }
 
     #endregion

@@ -258,30 +258,23 @@ public partial class EfficientConformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
         int previousToken = -1;
         int frameCount = logProbabilities.Rank >= 2 ? logProbabilities.Shape[^2] : 1;
         int vocabularySize = logProbabilities.Shape[^1];
+        if (frameCount == 0 || vocabularySize == 0)
+            return (tokens, 0.0);
+
+        var frames = Engine.Reshape(
+            Engine.TensorSlice(
+                Engine.Reshape(logProbabilities, new[] { logProbabilities.Length }),
+                new[] { 0 },
+                new[] { frameCount * vocabularySize }),
+            new[] { frameCount, vocabularySize });
+        var probs = Engine.Softmax(frames, axis: -1);
+        var bestTokens = AudioEngineOps.RowFirstArgMax(Engine, frames);
+        var maxProbs = Engine.ReduceMax(probs, new[] { 1 }, keepDims: false, out _).Cast<double>().ToArray();
 
         for (int frame = 0; frame < frameCount; frame++)
         {
-            int maxIndex = 0;
-            double maxValue = double.NegativeInfinity;
-            int frameOffset = frame * vocabularySize;
-            for (int token = 0; token < vocabularySize; token++)
-            {
-                double value = NumOps.ToDouble(logProbabilities[frameOffset + token]);
-                if (value > maxValue)
-                {
-                    maxValue = value;
-                    maxIndex = token;
-                }
-            }
-
-            double sumExp = 0;
-            for (int token = 0; token < vocabularySize; token++)
-            {
-                double value = NumOps.ToDouble(logProbabilities[frameOffset + token]);
-                sumExp += Math.Exp(value - maxValue);
-            }
-
-            double frameConfidence = 1.0 / sumExp;
+            int maxIndex = bestTokens[frame];
+            double frameConfidence = maxProbs[frame];
             if (maxIndex != previousToken && maxIndex > 0)
             {
                 tokens.Add(maxIndex);

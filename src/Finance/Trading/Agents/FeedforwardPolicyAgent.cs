@@ -90,10 +90,12 @@ public sealed partial class FeedforwardPolicyAgent<T> : IPortfolioAgent<T>
     internal static Tensor<T> CreateRandom(int[] shape, double stddev, int seed)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
-        var t = new Tensor<T>(shape);
-        for (int i = 0; i < t.Length; i++)
-            t[i] = NumOps.FromDouble((rng.NextDouble() * 2 - 1) * stddev);
-        return t;
+        int total = 1;
+        for (int d = 0; d < shape.Length; d++) total *= shape[d];
+        var raw = new double[total];
+        for (int i = 0; i < total; i++)
+            raw[i] = (rng.NextDouble() * 2 - 1) * stddev;
+        return new Tensor<T>(shape, new Vector<T>(Array.ConvertAll(raw, NumOps.FromDouble)));
     }
 
     /// <summary>
@@ -116,8 +118,9 @@ public sealed partial class FeedforwardPolicyAgent<T> : IPortfolioAgent<T>
         Tensor<T>? noise = null;
         if (explore)
         {
-            noise = new Tensor<T>(new[] { _actionDim, 1 });
-            for (int a = 0; a < _actionDim; a++) noise[a, 0] = NumOps.FromDouble(_sigma * _rng.NextGaussian());
+            var raw = new double[_actionDim];
+            for (int a = 0; a < _actionDim; a++) raw[a] = _sigma * _rng.NextGaussian();
+            noise = new Tensor<T>(new[] { _actionDim, 1 }, new Vector<T>(Array.ConvertAll(raw, NumOps.FromDouble)));
         }
 
         // Pure inference: no rollout is recorded here, so evaluating the policy (e.g. a greedy backtest that

@@ -154,36 +154,21 @@ internal sealed class SpiralNetwork<T>
     /// per_feature).</summary>
     public double[,] Features(IReadOnlyList<double> waveform)
     {
-        int n = waveform.Count;
-        double mean = waveform.Average(), std = Math.Sqrt(waveform.Sum(v => (v - mean) * (v - mean)) / Math.Max(1, n));
-        var samples = new Tensor<T>(new[] { n });
-        for (int i = 0; i < n; i++) samples[i] = NumOps.FromDouble(std > 1e-8 ? (waveform[i] - mean) / std : 0.0);
-        var mel = _mel.Forward(samples);
-        int frames = mel.Shape[0], bins = mel.Shape[1];
+        var waveArr = waveform is double[] arr ? arr : waveform.ToArray();
+        var normalized = FeatureTensor(new Tensor<double>(waveArr, new[] { waveArr.Length }).Cast<T>());
+        int frames = normalized.Shape[0], bins = normalized.Shape[1];
+        var flat = normalized.Cast<double>().ToArray();
         var features = new double[frames, bins];
-        for (int b = 0; b < bins; b++)
-        {
-            double m = 0, square = 0;
-            for (int t = 0; t < frames; t++) m += NumOps.ToDouble(mel[t, b]);
-            m /= frames;
-            for (int t = 0; t < frames; t++)
-            {
-                double v = NumOps.ToDouble(mel[t, b]) - m;
-                square += v * v;
-            }
-            double s = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++) features[t, b] = s > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - m) / s : 0.0;
-        }
+        Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }
 
     public Tensor<T> ToTensor(double[,] features)
     {
         int frames = features.GetLength(0), bins = features.GetLength(1);
-        var x = new Tensor<T>(new[] { frames, bins });
-        for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++) x[t, b] = NumOps.FromDouble(features[t, b]);
-        return x;
+        var flat = new double[frames * bins];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        return new Tensor<double>(flat, new[] { frames, bins }).Cast<T>();
     }
 
     /// <summary>The encoder output <c>[L, width]</c> of features <c>[frames, bins]</c>.</summary>

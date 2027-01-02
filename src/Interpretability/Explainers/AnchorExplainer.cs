@@ -140,6 +140,10 @@ public class AnchorExplainer<T> : ILocalExplainer<T, AnchorExplanation<T>>
         AnchorExplanation<T>? bestAnchor = null;
         var featureRules = CreateFeatureRules(instance);
 
+        var engine = AiDotNetEngine.Current;
+        double precisionThreshold = NumOps.ToDouble(_precisionThreshold);
+        double bestCoverageVal = double.NegativeInfinity;
+
         for (int size = 1; size <= _maxAnchorSize; size++)
         {
             var candidates = new List<(HashSet<int> features, Dictionary<int, (T min, T max)> rules, T precision, T coverage)>();
@@ -166,40 +170,71 @@ public class AnchorExplainer<T> : ILocalExplainer<T, AnchorExplanation<T>>
                 }
             }
 
-            // Sort by precision (descending), then coverage (descending)
-            candidates.Sort((a, b) =>
+            if (candidates.Count == 0)
+                break;
+
+            var candPrecArr = new T[candidates.Count];
+            var candCovArr = new T[candidates.Count];
+            for (int c = 0; c < candidates.Count; c++)
             {
-                int precCompare = NumOps.ToDouble(b.precision).CompareTo(NumOps.ToDouble(a.precision));
+                candPrecArr[c] = candidates[c].precision;
+                candCovArr[c] = candidates[c].coverage;
+            }
+            var candPrecD = engine.TensorCast<T, double>(new Tensor<T>(candPrecArr, new[] { candidates.Count })).ToArray();
+            var candCovD = engine.TensorCast<T, double>(new Tensor<T>(candCovArr, new[] { candidates.Count })).ToArray();
+
+            // Sort by precision (descending), then coverage (descending)
+            var order = new int[candidates.Count];
+            for (int c = 0; c < candidates.Count; c++)
+                order[c] = c;
+            Array.Sort(order, (a, b) =>
+            {
+                int precCompare = candPrecD[b].CompareTo(candPrecD[a]);
                 if (precCompare != 0) return precCompare;
-                return NumOps.ToDouble(b.coverage).CompareTo(NumOps.ToDouble(a.coverage));
+                return candCovD[b].CompareTo(candCovD[a]);
             });
 
             // Keep top beam_width candidates
-            beam = candidates.Take(_beamWidth).ToList();
-
-            // Check if any candidate meets precision threshold
-            foreach (var (features, rules, precision, coverage) in beam)
+            int takeCount = Math.Min(_beamWidth, order.Length);
+            beam = new List<(HashSet<int> features, Dictionary<int, (T min, T max)> rules, T precision, T coverage)>(takeCount);
+            bool allMeetThreshold = true;
+            for (int i = 0; i < takeCount; i++)
             {
-                if (NumOps.GreaterThanOrEquals(precision, _precisionThreshold))
+                int idx = order[i];
+                var cand = candidates[idx];
+                beam.Add(cand);
+
+                double precVal = candPrecD[idx];
+                double covVal = candCovD[idx];
+                if (precVal >= precisionThreshold)
                 {
                     if (bestAnchor == null ||
-                        NumOps.GreaterThan(coverage, bestAnchor.Coverage) ||
-                        (NumOps.Compare(coverage, bestAnchor.Coverage) == 0 &&
-                         features.Count < bestAnchor.AnchorFeatures.Count))
+                        covVal > bestCoverageVal ||
+                        (covVal == bestCoverageVal &&
+                         cand.features.Count < bestAnchor.AnchorFeatures.Count))
                     {
-                        bestAnchor = CreateExplanation(features, rules, precision, coverage);
+                        bestAnchor = CreateExplanation(cand.features, cand.rules, cand.precision, cand.coverage);
+                        bestCoverageVal = covVal;
                     }
+                }
+                else
+                {
+                    allMeetThreshold = false;
                 }
             }
 
-            if (bestAnchor != null && beam.All(b => NumOps.GreaterThanOrEquals(b.precision, _precisionThreshold)))
+            if (bestAnchor is not null && allMeetThreshold)
                 break;
         }
 
         // If no anchor meets threshold, return the best we found
         if (bestAnchor == null && beam.Count > 0)
         {
-            var best = beam.OrderByDescending(b => NumOps.ToDouble(b.precision)).First();
+            var beamPrecArr = new T[beam.Count];
+            for (int i = 0; i < beam.Count; i++)
+                beamPrecArr[i] = beam[i].precision;
+            var bestOrder = ExplainerTensorOps<T>.StableDescendingOrder(new Tensor<T>(beamPrecArr, new[] { beam.Count }));
+            var best = beam[bestOrder[0]];
             bestAnchor = CreateExplanation(best.features, best.rules, best.precision, best.coverage);
         }
 
@@ -305,29 +340,53 @@ public class AnchorExplainer<T> : ILocalExplainer<T, AnchorExplanation<T>>
     /// </summary>
     private Vector<T> GenerateRandomSample(Vector<T> instance, Dictionary<int, (T min, T max)> rules, Random rand)
     {
-        var sample = new T[_numFeatures];
+        var engine = AiDotNetEngine.Current;
+        var instDoubles = engine.TensorCast<T, double>(Tensor<T>.FromVector(instance)).ToArray();
+        double[]? minsDoubles = _featureMins is not null
+            ? engine.TensorCast<T, double>(new Tensor<T>(_featureMins, new[] { _featureMins.Length })).ToArray()
+            : null;
+        double[]? maxsDoubles = _featureMaxs is not null
+            ? engine.TensorCast<T, double>(new Tensor<T>(_featureMaxs, new[] { _featureMaxs.Length })).ToArray()
+            : null;
 
+        var ruleBounds = new Dictionary<int, (double min, double max)>(rules.Count);
+        if (rules.Count > 0)
+        {
+            var ruleEntries = rules.ToArray();
+            var rMins = new T[ruleEntries.Length];
+            var rMaxs = new T[ruleEntries.Length];
+            for (int i = 0; i < ruleEntries.Length; i++)
+            {
+                rMins[i] = ruleEntries[i].Value.min;
+                rMaxs[i] = ruleEntries[i].Value.max;
+            }
+            var rMinsD = engine.TensorCast<T, double>(new Tensor<T>(rMins, new[] { rMins.Length })).ToArray();
+            var rMaxsD = engine.TensorCast<T, double>(new Tensor<T>(rMaxs, new[] { rMaxs.Length })).ToArray();
+            for (int i = 0; i < ruleEntries.Length; i++)
+            {
+                ruleBounds[ruleEntries[i].Key] = (rMinsD[i], rMaxsD[i]);
+            }
+        }
+
+        var sampleDoubles = new double[_numFeatures];
         for (int f = 0; f < _numFeatures; f++)
         {
-            if (rules.ContainsKey(f))
+            if (ruleBounds.TryGetValue(f, out var bounds))
             {
                 // Keep anchor feature within rule bounds
-                var (min, max) = rules[f];
-                double minVal = NumOps.ToDouble(min);
-                double maxVal = NumOps.ToDouble(max);
-                sample[f] = NumOps.FromDouble(minVal + rand.NextDouble() * (maxVal - minVal));
+                sampleDoubles[f] = bounds.min + rand.NextDouble() * (bounds.max - bounds.min);
             }
             else
             {
                 // Randomize non-anchor features
-                double instVal = NumOps.ToDouble(instance[f]);
-                double featureMin = _featureMins != null ? NumOps.ToDouble(_featureMins[f]) : instVal - Math.Abs(instVal) * 2 - 1;
-                double featureMax = _featureMaxs != null ? NumOps.ToDouble(_featureMaxs[f]) : instVal + Math.Abs(instVal) * 2 + 1;
-                sample[f] = NumOps.FromDouble(featureMin + rand.NextDouble() * (featureMax - featureMin));
+                double instVal = instDoubles[f];
+                double featureMin = minsDoubles is not null ? minsDoubles[f] : instVal - Math.Abs(instVal) * 2 - 1;
+                double featureMax = maxsDoubles is not null ? maxsDoubles[f] : instVal + Math.Abs(instVal) * 2 + 1;
+                sampleDoubles[f] = featureMin + rand.NextDouble() * (featureMax - featureMin);
             }
         }
 
-        return new Vector<T>(sample);
+        return engine.TensorCast<double, T>(new Tensor<double>(sampleDoubles, new[] { _numFeatures })).ToVector();
     }
 
     /// <summary>

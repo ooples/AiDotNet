@@ -1192,12 +1192,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         var shape = onnxTensor.Dimensions.ToArray();
         var result = new Tensor<T>(shape);
         var span = onnxTensor.ToArray();
-
-        for (int i = 0; i < span.Length; i++)
-        {
-            result.Data.Span[i] = NumOps.FromDouble(span[i]);
-        }
-
+        NumOps.FromFloatSpan(span.AsSpan(), result.Data.Span);
         return result;
     }
 

@@ -278,10 +278,18 @@ public class NeuronAttributionResult<T>
     /// </summary>
     public IEnumerable<(int Index, string Name, T Attribution, T Activation)> GetTopNeurons(int k = 10)
     {
-        return Enumerable.Range(0, Attributions.Length)
-            .Select(i => (Index: i, Name: NeuronNames[i], Attribution: Attributions[i], Activation: Activations[i]))
-            .OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Attribution)))
-            .Take(k);
+        var attrs = Attributions.ToArray();
+        var acts = Activations.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        int count = Math.Min(k, order.Length);
+        var result = new (int Index, string Name, T Attribution, T Activation)[count];
+        for (int i = 0; i < count; i++)
+        {
+            int idx = order[i];
+            result[i] = (idx, NeuronNames[idx], attrs[idx], acts[idx]);
+        }
+        return result;
     }
 
     /// <summary>

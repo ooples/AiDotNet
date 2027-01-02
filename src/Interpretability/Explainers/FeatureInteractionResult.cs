@@ -1,5 +1,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Interpretability.Helpers;
 
 namespace AiDotNet.Interpretability.Explainers;
 
@@ -47,23 +48,39 @@ public class FeatureInteractionResult<T>
 
         // Overall interactions
         lines.Add("Overall Interactions:");
-        for (int i = 0; i < FeatureNames.Length; i++)
+        if (FeatureNames.Length > 0 && OverallHStatistics.Length > 0)
         {
-            double h = NumOps.ToDouble(OverallHStatistics[i]);
-            lines.Add($"  {FeatureNames[i]}: H = {h:F4} ({InterpretHStatistic(h)})");
+            var overallDoubles = AiDotNetEngine.Current
+                .TensorCast<T, double>(new Tensor<T>(OverallHStatistics, new[] { OverallHStatistics.Length }))
+                .ToArray();
+            for (int i = 0; i < FeatureNames.Length; i++)
+            {
+                double h = overallDoubles[i];
+                lines.Add($"  {FeatureNames[i]}: H = {h:F4} ({InterpretHStatistic(h)})");
+            }
         }
 
         // Top pairwise interactions
         lines.Add("");
         lines.Add("Top Pairwise Interactions:");
-        var topPairs = PairwiseHStatistics
-            .OrderByDescending(kvp => NumOps.ToDouble(kvp.Value))
-            .Take(10);
-
-        foreach (var kvp in topPairs)
+        var pairEntries = PairwiseHStatistics.ToArray();
+        if (pairEntries.Length > 0)
         {
-            double h = NumOps.ToDouble(kvp.Value);
-            lines.Add($"  {FeatureNames[kvp.Key.Item1]} x {FeatureNames[kvp.Key.Item2]}: H = {h:F4} ({InterpretHStatistic(h)})");
+            var pairValues = new T[pairEntries.Length];
+            for (int i = 0; i < pairEntries.Length; i++)
+                pairValues[i] = pairEntries[i].Value;
+
+            var pairTensor = new Tensor<T>(pairValues, new[] { pairValues.Length });
+            var order = ExplainerTensorOps<T>.StableDescendingOrder(pairTensor);
+            var pairDoubles = AiDotNetEngine.Current.TensorCast<T, double>(pairTensor).ToArray();
+            int count = Math.Min(10, order.Length);
+            for (int i = 0; i < count; i++)
+            {
+                int idx = order[i];
+                var kvp = pairEntries[idx];
+                double h = pairDoubles[idx];
+                lines.Add($"  {FeatureNames[kvp.Key.Item1]} x {FeatureNames[kvp.Key.Item2]}: H = {h:F4} ({InterpretHStatistic(h)})");
+            }
         }
 
         return string.Join(Environment.NewLine, lines);

@@ -427,12 +427,16 @@ public class LRPExplanation<T>
     /// </summary>
     public List<(string name, T relevance)> GetSortedRelevance()
     {
-        var result = new List<(string, T)>();
-        for (int i = 0; i < RelevanceScores.Length; i++)
+        var scores = RelevanceScores.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(RelevanceScores)));
+        var result = new List<(string, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], RelevanceScores[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], scores[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item2))).ToList();
+        return result;
     }
 
     /// <summary>
@@ -440,9 +444,18 @@ public class LRPExplanation<T>
     /// </summary>
     public List<(string name, T relevance)> GetPositiveRelevance()
     {
-        return GetSortedRelevance()
-            .Where(x => NumOps.GreaterThan(x.relevance, NumOps.Zero))
-            .ToList();
+        var scores = RelevanceScores.ToArray();
+        var tensor = Tensor<T>.FromVector(RelevanceScores);
+        var doubles = AiDotNetEngine.Current.TensorCast<T, double>(tensor).ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(AiDotNetEngine.Current.TensorAbs(tensor));
+        var result = new List<(string, T)>();
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (doubles[idx] > 0)
+                result.Add((FeatureNames[idx], scores[idx]));
+        }
+        return result;
     }
 
     /// <summary>
@@ -450,10 +463,18 @@ public class LRPExplanation<T>
     /// </summary>
     public List<(string name, T relevance)> GetNegativeRelevance()
     {
-        return GetSortedRelevance()
-            .Where(x => NumOps.LessThan(x.relevance, NumOps.Zero))
-            .OrderBy(x => NumOps.ToDouble(x.relevance))
-            .ToList();
+        var scores = RelevanceScores.ToArray();
+        var tensor = Tensor<T>.FromVector(RelevanceScores);
+        var doubles = AiDotNetEngine.Current.TensorCast<T, double>(tensor).ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(AiDotNetEngine.Current.TensorAbs(tensor));
+        var result = new List<(string, T)>();
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (doubles[idx] < 0)
+                result.Add((FeatureNames[idx], scores[idx]));
+        }
+        return result;
     }
 
     /// <summary>

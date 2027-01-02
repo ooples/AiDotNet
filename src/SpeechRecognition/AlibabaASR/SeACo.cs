@@ -225,19 +225,18 @@ public partial class SeACo<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
     {
         int vocabulary = _options.VocabSize, noBias = _options.ResolveHotwordMaskTokenId();
         double lambda = _options.BiasMergeLambda;
-        var tokens = new int[asr.Shape[0]];
-        for (int n = 0; n < tokens.Length; n++)
-        {
-            int detected = 0;
-            for (int v = 1; v <= vocabulary; v++) if (NumOps.GreaterThan(biased[n, v], biased[n, detected])) detected = v;
-            double bestScore = double.NegativeInfinity;
-            for (int v = 0; v < vocabulary; v++)
-            {
-                double p = NumOps.ToDouble(asr[n, v]);
-                if (detected != noBias) p = lambda * NumOps.ToDouble(biased[n, v]) + (1 - lambda) * p;
-                if (p > bestScore) { bestScore = p; tokens[n] = v; }
-            }
-        }
+        int count = asr.Shape[0];
+        if (count == 0) return Array.Empty<int>();
+        var detected = AudioEngineOps.RowFirstArgMax(Engine, biased);
+        var asrBest = AudioEngineOps.RowFirstArgMax(Engine, asr);
+        var biasedVocab = Engine.TensorSlice(biased, new[] { 0, 0 }, new[] { count, vocabulary });
+        var merged = Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(biasedVocab, NumOps.FromDouble(lambda)),
+            Engine.TensorMultiplyScalar(asr, NumOps.FromDouble(1.0 - lambda)));
+        var mergedBest = AudioEngineOps.RowFirstArgMax(Engine, merged);
+        var tokens = new int[count];
+        for (int n = 0; n < count; n++)
+            tokens[n] = detected[n] == noBias ? asrBest[n] : mergedBest[n];
         return tokens;
     }
 
@@ -434,16 +433,17 @@ public partial class SeACo<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
         var targetShape = labels.Shape.ToArray();
         if (targetShape.Length == 0) targetShape = new[] { biasClasses };
         else targetShape[^1] = biasClasses;
-        var target = new Tensor<T>(targetShape);
-        var span = labels.Data.Span;
+        var matrix = Engine.Reshape(labels, new[] { rows, sourceCols });
+        var bestCols = AudioEngineOps.RowFirstArgMax(Engine, matrix);
+        var targetData = new T[rows * biasClasses];
+        T one = NumOps.One;
+        int maskId = _options.ResolveHotwordMaskTokenId();
         for (int r = 0; r < rows; r++)
         {
-            int best = 0;
-            for (int c = 1; c < sourceCols; c++) if (NumOps.GreaterThan(span[r * sourceCols + c], span[r * sourceCols + best])) best = c;
-            int targetClass = isHotwordPosition(r) ? Math.Min(best, _options.VocabSize - 1) : _options.ResolveHotwordMaskTokenId();
-            target.Data.Span[(r * biasClasses) + targetClass] = NumOps.One;
+            int targetClass = isHotwordPosition(r) ? Math.Min(bestCols[r], _options.VocabSize - 1) : maskId;
+            targetData[(r * biasClasses) + targetClass] = one;
         }
-        return target;
+        return new Tensor<T>(targetData, targetShape);
     }
 
     // The bias loss of one utterance [1, 1]: the label-smoothed loss of the bias logits at the transcript's positions (the

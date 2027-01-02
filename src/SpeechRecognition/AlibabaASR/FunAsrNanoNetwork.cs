@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -155,8 +156,7 @@ internal sealed class FunAsrNanoNetwork<T>
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], _o.LlmHiddenDim }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < _o.VocabSize; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, row);
             if (best == EndToken) break;
             answer.Add(best);
             input = TokenEmbeddings(new[] { best });
@@ -187,12 +187,12 @@ internal sealed class FunAsrNanoNetwork<T>
     public int[] CtcGreedy(Tensor<T> encoded)
     {
         var logProbabilities = CtcLogProbabilities(encoded);
-        int frames = logProbabilities.Shape[0], vocabulary = logProbabilities.Shape[1], previous = -1;
+        int frames = logProbabilities.Shape[0], previous = -1;
+        var bestPerFrame = AudioEngineOps.RowFirstArgMax(_engine, logProbabilities);
         var tokens = new List<int>();
         for (int f = 0; f < frames; f++)
         {
-            int best = 0;
-            for (int v = 1; v < vocabulary; v++) if (NumOps.GreaterThan(logProbabilities[f, v], logProbabilities[f, best])) best = v;
+            int best = bestPerFrame[f];
             if (best != previous && best != Blank) tokens.Add(best);
             previous = best;
         }

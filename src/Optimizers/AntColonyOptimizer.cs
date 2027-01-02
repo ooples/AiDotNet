@@ -486,11 +486,19 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
 
         for (int k = 0; k < archiveSize; k++)
         {
-            var point = new Vector<T>(n);
-            for (int i = 0; i < n; i++)
+            Vector<T> point;
+            if (k == 0)
             {
-                double offset = k == 0 ? 0.0 : NextGaussian(random);
-                point[i] = NumOps.Add(initialParameters[i], NumOps.FromDouble(offset));
+                point = initialParameters.Clone();
+            }
+            else
+            {
+                var offsets = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    offsets[i] = NextGaussian(random);
+                }
+                point = Engine.Add(initialParameters, new Vector<T>(ConversionsHelper.FromDoubles<T>(offsets)));
             }
 
             archive.Add((point, Convert.ToDouble(search.Evaluate(point))));
@@ -515,24 +523,23 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
             for (int ant = 0; ant < ants; ant++)
             {
                 int guide = ChooseGuide(random, weights, weightTotal);
-                var candidate = new Vector<T>(n);
+                var guidePoint = archive[guide].Point;
+                var spreadVec = new Vector<T>(n);
+                for (int other = 0; other < archiveSize; other++)
+                {
+                    var diff = Engine.Abs(Engine.Subtract(archive[other].Point, guidePoint));
+                    spreadVec = Engine.Add(spreadVec, diff);
+                }
 
+                double[] spreadDoubles = ConversionsHelper.ToDoubles<T>(spreadVec.AsSpan());
+                double scaleFactor = widthScale / Math.Max(1, archiveSize - 1);
+                var offsets = new double[n];
                 for (int i = 0; i < n; i++)
                 {
-                    // The sampling width is the mean distance from the guide to the rest of the
-                    // archive, so the colony narrows as the archive agrees.
-                    double spread = 0.0;
-                    for (int other = 0; other < archiveSize; other++)
-                    {
-                        spread += Math.Abs(Convert.ToDouble(
-                            NumOps.Subtract(archive[other].Point[i], archive[guide].Point[i])));
-                    }
-
-                    spread = widthScale * spread / Math.Max(1, archiveSize - 1);
-
-                    candidate[i] = NumOps.Add(
-                        archive[guide].Point[i], NumOps.FromDouble(spread * NextGaussian(random)));
+                    offsets[i] = spreadDoubles[i] * scaleFactor * NextGaussian(random);
                 }
+
+                var candidate = Engine.Add(guidePoint, new Vector<T>(ConversionsHelper.FromDoubles<T>(offsets)));
 
                 double value = Convert.ToDouble(search.Evaluate(candidate));
 

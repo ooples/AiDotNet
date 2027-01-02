@@ -128,26 +128,12 @@ internal sealed class AvHubertNetwork<T>
     /// </summary>
     public double[,] AudioFeatures(IReadOnlyList<double> waveform)
     {
-        var samples = new Tensor<T>(new[] { waveform.Count });
-        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i]);
-        var bank = _filterbank.Forward(samples);
-        int frames = bank.Shape[0] / _c.StackedFrames, bins = _c.FilterbankBins, width = AudioWidth;
+        var waveArr = waveform is double[] arr ? arr : waveform.ToArray();
+        var normalized = AudioFeatureTensor(new Tensor<double>(waveArr, new[] { waveArr.Length }).Cast<T>());
+        int frames = normalized.Shape[0], width = normalized.Shape[1];
+        var flat = normalized.Cast<double>().ToArray();
         var features = new double[frames, width];
-        for (int t = 0; t < frames; t++)
-        {
-            double mean = 0, square = 0;
-            for (int s = 0; s < _c.StackedFrames; s++)
-                for (int b = 0; b < bins; b++)
-                {
-                    double v = NumOps.ToDouble(bank[t * _c.StackedFrames + s, b]);
-                    features[t, s * bins + b] = v;
-                    mean += v;
-                }
-            mean /= width;
-            for (int i = 0; i < width; i++) square += (features[t, i] - mean) * (features[t, i] - mean);
-            double std = Math.Sqrt(square / width + 1e-5);
-            for (int i = 0; i < width; i++) features[t, i] = (features[t, i] - mean) / std;
-        }
+        Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }
 
@@ -201,22 +187,9 @@ internal sealed class AvHubertNetwork<T>
     public Tensor<T> EncodeAudio(double[,] features, bool[]? mask)
     {
         int frames = features.GetLength(0), width = AudioWidth;
-        var x = new Tensor<T>(new[] { frames, width });
-        var keep = new Tensor<T>(new[] { frames, width });
-        for (int t = 0; t < frames; t++)
-            for (int i = 0; i < width; i++)
-            {
-                bool masked = mask is not null && mask[t];
-                x[t, i] = masked ? NumOps.Zero : NumOps.FromDouble(features[t, i]);
-                keep[t, i] = masked ? NumOps.Zero : NumOps.One;
-            }
-        if (mask is not null && mask.Any(m => m))
-        {
-            var embedding = AudioMaskEmbedding.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));   // [1, 104]
-            var drop = _engine.TensorSubtract(new Tensor<T>(keep._shape, new Vector<T>(Enumerable.Repeat(NumOps.One, keep.Length).ToArray())), keep);
-            x = _engine.TensorAdd(x, _engine.TensorMultiply(drop, _engine.TensorBroadcastTo(embedding, new[] { frames, width })));
-        }
-        return AudioEncoder.Forward(x);
+        var flat = new double[frames * width];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        return EncodeAudio(new Tensor<double>(flat, new[] { frames, width }).Cast<T>(), mask);
     }
 
     /// <summary>

@@ -432,12 +432,16 @@ public class DeepLIFTExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </summary>
     public List<(string name, T attribution)> GetSortedAttributions()
     {
-        var result = new List<(string, T)>();
-        for (int i = 0; i < Attributions.Length; i++)
+        var values = Attributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        var result = new List<(string, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Attributions[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], values[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item2))).ToList();
+        return result;
     }
 
     /// <summary>
@@ -445,9 +449,18 @@ public class DeepLIFTExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </summary>
     public List<(string name, T attribution)> GetPositiveContributions()
     {
-        return GetSortedAttributions()
-            .Where(x => NumOps.GreaterThan(x.attribution, NumOps.Zero))
-            .ToList();
+        var values = Attributions.ToArray();
+        var tensor = Tensor<T>.FromVector(Attributions);
+        var doubles = AiDotNetEngine.Current.TensorCast<T, double>(tensor).ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(AiDotNetEngine.Current.TensorAbs(tensor));
+        var result = new List<(string, T)>();
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (doubles[idx] > 0)
+                result.Add((FeatureNames[idx], values[idx]));
+        }
+        return result;
     }
 
     /// <summary>
@@ -455,10 +468,18 @@ public class DeepLIFTExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </summary>
     public List<(string name, T attribution)> GetNegativeContributions()
     {
-        return GetSortedAttributions()
-            .Where(x => NumOps.LessThan(x.attribution, NumOps.Zero))
-            .OrderBy(x => NumOps.ToDouble(x.attribution))
-            .ToList();
+        var values = Attributions.ToArray();
+        var tensor = Tensor<T>.FromVector(Attributions);
+        var doubles = AiDotNetEngine.Current.TensorCast<T, double>(tensor).ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(AiDotNetEngine.Current.TensorAbs(tensor));
+        var result = new List<(string, T)>();
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (doubles[idx] < 0)
+                result.Add((FeatureNames[idx], values[idx]));
+        }
+        return result;
     }
 
     /// <summary>
