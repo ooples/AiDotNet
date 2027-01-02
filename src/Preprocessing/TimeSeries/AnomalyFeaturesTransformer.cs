@@ -157,10 +157,8 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
                 if (isEdge && Options.EdgeHandling == EdgeHandling.NaN)
                 {
                     int measuresCount = CountEnabledFeatures() * inputFeatures;
-                    for (int i = 0; i < measuresCount; i++)
-                    {
-                        output[outT, outputIdx++] = GetNaN();
-                    }
+                    FillRowNaN(output, outT, outputIdx, measuresCount);
+                    outputIdx += measuresCount;
                     continue;
                 }
 
@@ -541,10 +539,8 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
                 if (isEdge && Options.EdgeHandling == EdgeHandling.NaN)
                 {
                     int measuresCount = featuresPerWindow * inputFeatures;
-                    for (int i = 0; i < measuresCount; i++)
-                    {
-                        output[outT, outputIdx++] = GetNaN();
-                    }
+                    FillRowNaN(output, outT, outputIdx, measuresCount);
+                    outputIdx += measuresCount;
                     continue;
                 }
 
@@ -657,19 +653,7 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
 
     private double[] ExtractWindow(Tensor<T> data, int endTime, int feature, int windowSize)
     {
-        int actualSize = Math.Min(windowSize, endTime + 1);
-        actualSize = Math.Max(1, actualSize);
-
-        int startTime = endTime - actualSize + 1;
-        var window = new double[actualSize];
-
-        for (int i = 0; i < actualSize; i++)
-        {
-            int t = startTime + i;
-            window[i] = t < 0 ? double.NaN : NumOps.ToDouble(GetValue(data, t, feature));
-        }
-
-        return window;
+        return ExtractWindowDouble(data, endTime, feature, Math.Max(1, windowSize));
     }
 
     #endregion
@@ -683,10 +667,8 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
         if (validValues.Length < 2)
         {
             int numFeatures = CountEnabledFeatures();
-            for (int i = 0; i < numFeatures; i++)
-            {
-                output[outT, outputIdx++] = GetNaN();
-            }
+            FillRowNaN(output, outT, outputIdx, numFeatures);
+            outputIdx += numFeatures;
             return;
         }
 
@@ -791,10 +773,8 @@ public class AnomalyFeaturesTransformer<T> : TimeSeriesTransformerBase<T>
         if (validValues.Length < 2)
         {
             int numFeatures = CountEnabledFeatures();
-            for (int i = 0; i < numFeatures; i++)
-            {
-                output[outT, outputIdx++] = GetNaN();
-            }
+            FillRowNaN(output, outT, outputIdx, numFeatures);
+            outputIdx += numFeatures;
             return;
         }
 

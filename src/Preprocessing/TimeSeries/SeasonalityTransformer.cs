@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using System.Globalization;
 using AiDotNet.Enums;
@@ -365,18 +366,26 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
     /// </summary>
     private void ComputeFourierFeatures(int timeIndex, int totalTimeSteps, Tensor<T> output, int outputRow, ref int outputIdx)
     {
+        int count = _seasonalPeriods.Length * _fourierTerms * 2;
+        if (count == 0)
+        {
+            return;
+        }
+
+        var values = new double[count];
+        int idx = 0;
         foreach (int period in _seasonalPeriods)
         {
             for (int k = 1; k <= _fourierTerms; k++)
             {
                 double angle = 2 * Math.PI * k * timeIndex / period;
-
-                // Sin feature
-                output[outputRow, outputIdx++] = NumOps.FromDouble(Math.Sin(angle));
-                // Cos feature
-                output[outputRow, outputIdx++] = NumOps.FromDouble(Math.Cos(angle));
+                values[idx++] = Math.Sin(angle);
+                values[idx++] = Math.Cos(angle);
             }
         }
+
+        ConversionsHelper.FromDoubles<T>(values, output.AsWritableSpan().Slice(outputRow * output.Shape[1] + outputIdx, count));
+        outputIdx += count;
     }
 
     /// <summary>
@@ -527,22 +536,28 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
         int calendarFeatureCount = CountCalendarEventFeatures();
         int tradingFeatureCount = CountTradingFeatures();
 
-        // Fill time features with NaN or normalized index
-        for (int i = 0; i < timeFeatureCount; i++)
+        var rowSpan = output.AsWritableSpan().Slice(outputRow * output.Shape[1]);
+        T normalizedIndex = NumOps.FromDouble((double)timeIndex / Math.Max(1, totalTimeSteps - 1));
+
+        // Fill time features with normalized index
+        if (timeFeatureCount > 0)
         {
-            output[outputRow, outputIdx++] = NumOps.FromDouble((double)timeIndex / Math.Max(1, totalTimeSteps - 1));
+            rowSpan.Slice(outputIdx, timeFeatureCount).Fill(normalizedIndex);
+            outputIdx += timeFeatureCount;
         }
 
         // Fill calendar features with 0 (no date info)
-        for (int i = 0; i < calendarFeatureCount; i++)
+        if (calendarFeatureCount > 0)
         {
-            output[outputRow, outputIdx++] = NumOps.FromDouble(0.0);
+            rowSpan.Slice(outputIdx, calendarFeatureCount).Fill(NumOps.Zero);
+            outputIdx += calendarFeatureCount;
         }
 
         // Fill trading features with normalized index
-        for (int i = 0; i < tradingFeatureCount; i++)
+        if (tradingFeatureCount > 0)
         {
-            output[outputRow, outputIdx++] = NumOps.FromDouble((double)timeIndex / Math.Max(1, totalTimeSteps - 1));
+            rowSpan.Slice(outputIdx, tradingFeatureCount).Fill(normalizedIndex);
+            outputIdx += tradingFeatureCount;
         }
     }
 
@@ -629,14 +644,22 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
         // Fourier features
         if ((_enabledFeatures & SeasonalityFeatures.FourierFeatures) != 0)
         {
-            foreach (int period in _seasonalPeriods)
+            int fourierCount = _seasonalPeriods.Length * _fourierTerms * 2;
+            if (fourierCount > 0)
             {
-                for (int k = 1; k <= _fourierTerms; k++)
+                var fourierValues = new double[fourierCount];
+                int idx = 0;
+                foreach (int period in _seasonalPeriods)
                 {
-                    double angle = 2 * Math.PI * k * timeIndex / period;
-                    features[outputIdx++] = NumOps.FromDouble(Math.Sin(angle));
-                    features[outputIdx++] = NumOps.FromDouble(Math.Cos(angle));
+                    for (int k = 1; k <= _fourierTerms; k++)
+                    {
+                        double angle = 2 * Math.PI * k * timeIndex / period;
+                        fourierValues[idx++] = Math.Sin(angle);
+                        fourierValues[idx++] = Math.Cos(angle);
+                    }
                 }
+                ConversionsHelper.FromDoubles<T>(fourierValues, features.AsSpan(outputIdx, fourierCount));
+                outputIdx += fourierCount;
             }
         }
 
@@ -650,13 +673,12 @@ public class SeasonalityTransformer<T> : TimeSeriesTransformerBase<T>
         else
         {
             // Fill with index-based values
-            int timeFeatureCount = CountTimeFeatures();
-            int calendarFeatureCount = CountCalendarEventFeatures();
-            int tradingFeatureCount = CountTradingFeatures();
-
-            for (int i = 0; i < timeFeatureCount + calendarFeatureCount + tradingFeatureCount; i++)
+            int totalIndexFeatures = CountTimeFeatures() + CountCalendarEventFeatures() + CountTradingFeatures();
+            if (totalIndexFeatures > 0)
             {
-                features[outputIdx++] = NumOps.FromDouble((double)timeIndex / Math.Max(1, estimatedTotalTimeSteps - 1));
+                T normalizedIndex = NumOps.FromDouble((double)timeIndex / Math.Max(1, estimatedTotalTimeSteps - 1));
+                features.AsSpan(outputIdx, totalIndexFeatures).Fill(normalizedIndex);
+                outputIdx += totalIndexFeatures;
             }
         }
 
