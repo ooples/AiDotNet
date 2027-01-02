@@ -43,6 +43,7 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
 {
     private readonly (IDistillationStrategy<T> Strategy, double Weight)[] _strategies;
+    private readonly Vector<T> _weightVector;
     private readonly bool _allSupportTensorExecution;
     private readonly bool _allSupportCompiledPlan;
 
@@ -76,6 +77,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
             throw new ArgumentException("At least one strategy must be provided", nameof(strategies));
 
         var snapshot = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
+        var rawWeights = new double[snapshot.Length];
         double weightSum = 0.0;
         for (int i = 0; i < snapshot.Length; i++)
         {
@@ -91,6 +93,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
                     + "itself, not as a hybrid's child.", nameof(strategies));
             if (weight < 0 || weight > 1 || double.IsNaN(weight))
                 throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
+            rawWeights[i] = weight;
             weightSum += weight;
         }
 
@@ -100,6 +103,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         // A private snapshot: the cached capabilities below describe these children, so a caller's later write to its
         // array must not swap a child under them.
         _strategies = snapshot;
+        _weightVector = Tensor<double>.FromVector(new Vector<double>(rawWeights)).Cast<T>().ToVector();
         bool allTensor = true;
         bool allCompiled = true;
         for (int i = 0; i < _strategies.Length; i++)
@@ -167,16 +171,14 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
         ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
 
-        T totalLoss = NumOps.Zero;
-
-        foreach (var (strategy, weight) in _strategies)
+        var losses = new Vector<T>(_strategies.Length);
+        var lossSpan = losses.AsWritableSpan();
+        for (int i = 0; i < _strategies.Length; i++)
         {
-            T strategyLoss = strategy.ComputeLoss(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
-            T weightedLoss = NumOps.Multiply(strategyLoss, NumOps.FromDouble(weight));
-            totalLoss = NumOps.Add(totalLoss, weightedLoss);
+            lossSpan[i] = _strategies[i].Strategy.ComputeLoss(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
         }
 
-        return totalLoss;
+        return Engine.DotProduct(losses, _weightVector);
     }
 
     /// <summary>
@@ -187,34 +189,16 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
         ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
 
-        int batchSize = studentBatchOutput.Rows;
-        int outputDim = studentBatchOutput.Columns;
-        var totalGradient = new Matrix<T>(batchSize, outputDim);
-
-        // Initialize to zero
-        for (int r = 0; r < batchSize; r++)
+        var weightSpan = _weightVector.AsSpan();
+        Matrix<T>? totalGradient = null;
+        for (int i = 0; i < _strategies.Length; i++)
         {
-            for (int c = 0; c < outputDim; c++)
-            {
-                totalGradient[r, c] = NumOps.Zero;
-            }
+            var strategyGradient = _strategies[i].Strategy.ComputeGradient(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
+            var weightedGrad = Engine.MatrixMultiplyScalar(strategyGradient, weightSpan[i]);
+            totalGradient = totalGradient is null ? weightedGrad : Engine.MatrixAdd(totalGradient, weightedGrad);
         }
 
-        foreach (var (strategy, weight) in _strategies)
-        {
-            var strategyGradient = strategy.ComputeGradient(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
-
-            for (int r = 0; r < batchSize; r++)
-            {
-                for (int c = 0; c < outputDim; c++)
-                {
-                    T weightedGrad = NumOps.Multiply(strategyGradient[r, c], NumOps.FromDouble(weight));
-                    totalGradient[r, c] = NumOps.Add(totalGradient[r, c], weightedGrad);
-                }
-            }
-        }
-
-        return totalGradient;
+        return totalGradient ?? new Matrix<T>(studentBatchOutput.Rows, studentBatchOutput.Columns);
     }
 
     /// <summary>

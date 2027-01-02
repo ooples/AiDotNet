@@ -178,6 +178,15 @@ public abstract class AdaptiveDistillationStrategyBase<T>
         int batchSize = studentBatchOutput.Rows;
         int outputDim = studentBatchOutput.Columns;
         var batchGradient = new Matrix<T>(batchSize, outputDim);
+        var batchGradientSpan = batchGradient.AsWritableSpan();
+
+        // A 1e-5 step is below the useful resolution of the float-valued loss and
+        // produces a noisy temperature-chain derivative. Keep the tighter step for
+        // double while using a representable central difference for float.
+        double eps = typeof(T) == typeof(float) ? 1e-3 : 1e-5;
+        T epsT = NumOps.FromDouble(eps);
+        T alphaT = NumOps.FromDouble(Alpha);
+        T oneMinusAlpha = NumOps.FromDouble(1.0 - Alpha);
 
         for (int r = 0; r < batchSize; r++)
         {
@@ -186,7 +195,6 @@ public abstract class AdaptiveDistillationStrategyBase<T>
             Vector<T>? trueLabels = trueLabelsBatch?.GetRow(r);
 
             int n = studentOutput.Length;
-            var gradient = new Vector<T>(n);
 
             // Compute adaptive temperature for this sample
             double adaptiveTemp = ComputeAdaptiveTemperature(studentOutput, teacherOutput);
@@ -194,23 +202,12 @@ public abstract class AdaptiveDistillationStrategyBase<T>
             // Soft gradient with adaptive temperature (∂L/∂z at constant T)
             var studentSoft = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp);
             var teacherSoft = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp);
-
-            for (int i = 0; i < n; i++)
-            {
-                var diff = NumOps.Subtract(studentSoft[i], teacherSoft[i]);
-                gradient[i] = NumOps.Multiply(diff, NumOps.FromDouble(adaptiveTemp));
-            }
+            var gradient = Engine.Multiply(Engine.Subtract(studentSoft, teacherSoft), NumOps.FromDouble(adaptiveTemp));
 
             // Chain rule through adaptive temperature: ∂L/∂T × ∂T/∂z_k
             // Both ∂L/∂T and ∂T/∂z_k are computed numerically so this works
             // correctly for ALL subclass temperature mappings (accuracy, entropy,
             // confidence) without assuming any specific formula.
-            // A 1e-5 step is below the useful resolution of the float-valued loss and
-            // produces a noisy temperature-chain derivative. Keep the tighter step for
-            // double while using a representable central difference for float.
-            double eps = typeof(T) == typeof(float) ? 1e-3 : 1e-5;
-
-            // ∂L/∂T: perturb temperature
             var studentSoftPlus = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp + eps);
             var teacherSoftPlus = DistillationHelper<T>.Softmax(teacherOutput, adaptiveTemp + eps);
             var studentSoftMinus = DistillationHelper<T>.Softmax(studentOutput, adaptiveTemp - eps);
@@ -224,57 +221,49 @@ public abstract class AdaptiveDistillationStrategyBase<T>
                 NumOps.FromDouble((adaptiveTemp - eps) * (adaptiveTemp - eps)));
             double dLdT = (NumOps.ToDouble(lossPlus) - NumOps.ToDouble(lossMinus)) / (2 * eps);
 
-            // ∂T/∂z_k: perturb each logit and measure temperature change
+            // ∂T/∂z_k: perturb each logit and measure temperature change using precomputed +/- vectors
+            var studentTensor = Tensor<T>.FromVector(studentOutput);
+            var plusAll = Engine.TensorAddScalar(studentTensor, epsT).ToVector();
+            var minusAll = Engine.TensorSubtractScalar(studentTensor, epsT).ToVector();
+            var studentSpan = studentOutput.AsSpan();
+            var plusSpan = plusAll.AsSpan();
+            var minusSpan = minusAll.AsSpan();
+            var perturbed = new Vector<T>(n);
+            var perturbedSpan = perturbed.AsWritableSpan();
+            studentSpan.CopyTo(perturbedSpan);
+            var tempGrads = new double[n];
+
             for (int k = 0; k < n; k++)
             {
-                var perturbedPlus = new Vector<T>(n);
-                var perturbedMinus = new Vector<T>(n);
-                for (int i = 0; i < n; i++)
-                {
-                    perturbedPlus[i] = studentOutput[i];
-                    perturbedMinus[i] = studentOutput[i];
-                }
-                perturbedPlus[k] = NumOps.Add(perturbedPlus[k], NumOps.FromDouble(eps));
-                perturbedMinus[k] = NumOps.Subtract(perturbedMinus[k], NumOps.FromDouble(eps));
-
-                double tPlus = ComputeAdaptiveTemperature(perturbedPlus, teacherOutput);
-                double tMinus = ComputeAdaptiveTemperature(perturbedMinus, teacherOutput);
-                double dTdzk = (tPlus - tMinus) / (2 * eps);
-
-                double tempGrad = dLdT * dTdzk;
-                gradient[k] = NumOps.Add(gradient[k], NumOps.FromDouble(tempGrad));
+                T original = studentSpan[k];
+                perturbedSpan[k] = plusSpan[k];
+                double tPlus = ComputeAdaptiveTemperature(perturbed, teacherOutput);
+                perturbedSpan[k] = minusSpan[k];
+                double tMinus = ComputeAdaptiveTemperature(perturbed, teacherOutput);
+                perturbedSpan[k] = original;
+                tempGrads[k] = dLdT * ((tPlus - tMinus) / (2 * eps));
             }
+
+            var tempGradVec = Tensor<double>.FromVector(new Vector<double>(tempGrads)).Cast<T>().ToVector();
+            gradient = Engine.Add(gradient, tempGradVec);
 
             // Add hard gradient if labels provided
             if (trueLabels != null)
             {
                 var studentProbs = DistillationHelper<T>.Softmax(studentOutput, 1.0);
-                T alphaT = NumOps.FromDouble(Alpha);
-                T oneMinusAlpha = NumOps.FromDouble(1.0 - Alpha);
-
-                for (int i = 0; i < n; i++)
-                {
-                    T hardGrad = NumOps.Subtract(studentProbs[i], trueLabels[i]);
-                    gradient[i] = NumOps.Add(
-                        NumOps.Multiply(alphaT, hardGrad),
-                        NumOps.Multiply(oneMinusAlpha, gradient[i]));
-                }
+                var hardGrad = Engine.Subtract(studentProbs, trueLabels);
+                gradient = Engine.Add(
+                    Engine.Multiply(hardGrad, alphaT),
+                    Engine.Multiply(gradient, oneMinusAlpha));
             }
 
             // Store in batch gradient matrix
-            for (int c = 0; c < outputDim; c++)
-            {
-                batchGradient[r, c] = gradient[c];
-            }
+            gradient.AsSpan().CopyTo(batchGradientSpan.Slice(r * outputDim, outputDim));
         }
 
         // Average gradients over the batch
         T oneOverBatch = NumOps.Divide(NumOps.One, NumOps.FromDouble(batchSize));
-        for (int r2 = 0; r2 < batchSize; r2++)
-            for (int c = 0; c < outputDim; c++)
-                batchGradient[r2, c] = NumOps.Multiply(batchGradient[r2, c], oneOverBatch);
-
-        return batchGradient;
+        return Engine.MatrixMultiplyScalar(batchGradient, oneOverBatch);
     }
 
     /// <summary>
