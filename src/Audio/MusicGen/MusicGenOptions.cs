@@ -239,6 +239,8 @@ public class MusicGenOptions : AiDotNet.Models.Options.ModelOptions
     /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/> for this model.</remarks>
     public override double EmaDecay { get; set; } = 0.99;
 
+    internal override bool UsesBaseWeightEma => false;
+
     /// <summary>Gets or sets how many optimizer updates pass between EMA updates (10, the reference's).</summary>
     public int EmaEveryUpdates { get; set; } = 10;
 

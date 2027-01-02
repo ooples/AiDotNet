@@ -155,6 +155,8 @@ public class GLM4VoiceOptions : TtsModelOptions
     /// <see cref="AiDotNet.Models.Options.ModelOptions.EmaDecay"/>, which it replaces for this model.</remarks>
     public override double EmaDecay { get; set; } = 0.99;
 
+    internal override bool UsesBaseWeightEma => false;
+
     /// <summary>The commitment coefficient (0.25) and the quantize loss's scale (10): the release's
     /// <c>quantize_commit_coefficient</c> and <c>quantize_loss_scale</c>.</summary>
     public double CommitCoefficient { get; set; } = 0.25;

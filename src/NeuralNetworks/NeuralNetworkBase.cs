@@ -31765,7 +31765,9 @@ public abstract partial class NeuralNetworkBase<T>
         get
         {
             if (_isWeightAverageCopy) return 0.0;
-            double decay = GetOptions()?.EmaDecay ?? 0.0;
+            var options = GetOptions();
+            if (options is null || !options.UsesBaseWeightEma) return 0.0;
+            double decay = options.EmaDecay;
             if (double.IsNaN(decay) || decay < 0.0 || decay >= 1.0)
                 throw new InvalidOperationException(
                     $"EmaDecay must be in [0, 1); it is {decay}. 0 keeps no average.");

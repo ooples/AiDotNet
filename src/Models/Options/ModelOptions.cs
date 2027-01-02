@@ -68,6 +68,13 @@ public abstract class ModelOptions
     public virtual double EmaDecay { get; set; }
 
     /// <summary>
+    /// Whether <see cref="EmaDecay"/> controls the generic base weight average in <c>NeuralNetworkBase</c>.
+    /// Derived options whose <see cref="EmaDecay"/> governs a model-specific average (such as a codebook or
+    /// distillation target) return <see langword="false"/> so the base class does not maintain a duplicate average.
+    /// </summary>
+    internal virtual bool UsesBaseWeightEma => true;
+
+    /// <summary>
     /// Gets or sets whether predictions use the averaged weights that <see cref="EmaDecay"/> keeps, rather than the
     /// latest weights. Has no effect while <see cref="EmaDecay"/> is 0, since the average then equals the weights.
     /// </summary>

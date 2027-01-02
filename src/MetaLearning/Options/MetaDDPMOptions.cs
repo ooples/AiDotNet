@@ -93,6 +93,8 @@ public class MetaDDPMOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
     /// </summary>
     public override double EmaDecay { get; set; } = 0.999;
 
+    internal override bool UsesBaseWeightEma => false;
+
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>
     public MetaDDPMOptions(IFullModel<T, TInput, TOutput> metaModel)
