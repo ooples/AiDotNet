@@ -189,47 +189,7 @@ public sealed class BranchAndBoundSolver<T>
 
             // Branch: x_j <= floor(v) and x_j >= ceil(v). The fractional point satisfies neither,
             // and every whole-number point satisfies exactly one, so nothing is lost.
-            T value = relaxed.Solution[branchVariable];
-            T floorValue = NumOps.FromDouble(Math.Floor(NumOps.ToDouble(value)));
-            T ceilingValue = NumOps.FromDouble(Math.Ceiling(NumOps.ToDouble(value)));
-
-            var lowerBranch = node.Clone();
-            if (!TryGetUpperBound(program.Relaxation, node, branchVariable, out T currentUpper) ||
-                NumOps.LessThan(floorValue, currentUpper))
-            {
-                lowerBranch.UpperValues[branchVariable] = floorValue;
-                lowerBranch.HasUpper[branchVariable] = true;
-            }
-            else
-            {
-                lowerBranch.UpperValues[branchVariable] = currentUpper;
-                lowerBranch.HasUpper[branchVariable] = true;
-            }
-
-            if (!TryGetLowerBound(program.Relaxation, node, branchVariable, out T effectiveLower) ||
-                !NumOps.GreaterThan(effectiveLower, lowerBranch.UpperValues[branchVariable]))
-            {
-                frontier.Enqueue(lowerBranch, relaxed.ObjectiveValue);
-            }
-
-            var upperBranch = node.Clone();
-            if (!TryGetLowerBound(program.Relaxation, node, branchVariable, out T currentLower) ||
-                NumOps.GreaterThan(ceilingValue, currentLower))
-            {
-                upperBranch.LowerValues[branchVariable] = ceilingValue;
-                upperBranch.HasLower[branchVariable] = true;
-            }
-            else
-            {
-                upperBranch.LowerValues[branchVariable] = currentLower;
-                upperBranch.HasLower[branchVariable] = true;
-            }
-
-            if (!TryGetUpperBound(program.Relaxation, node, branchVariable, out T effectiveUpper) ||
-                !NumOps.GreaterThan(upperBranch.LowerValues[branchVariable], effectiveUpper))
-            {
-                frontier.Enqueue(upperBranch, relaxed.ObjectiveValue);
-            }
+            EnqueueBranches(program.Relaxation, node, relaxed.Solution, relaxed.ObjectiveValue, branchVariable, frontier);
         }
 
         if (!hasIncumbent)
@@ -251,6 +211,47 @@ public sealed class BranchAndBoundSolver<T>
             : LinearProgramStatus.Optimal;
 
         return new LinearProgramSolution<T>(status, incumbent, incumbentObjective, nodesExplored);
+    }
+
+    private static void EnqueueBranches(
+        LinearProgram<T> relaxation,
+        NodeBounds node,
+        Vector<T> solution,
+        T priority,
+        int branchVariable,
+        PriorityQueue<NodeBounds, T> frontier)
+    {
+        T value = solution[branchVariable];
+        T floorValue = NumOps.FromDouble(Math.Floor(NumOps.ToDouble(value)));
+        T ceilingValue = NumOps.FromDouble(Math.Ceiling(NumOps.ToDouble(value)));
+
+        var lowerBranch = node.Clone();
+        T tightenedUpper = !TryGetUpperBound(relaxation, node, branchVariable, out T currentUpper) ||
+            NumOps.LessThan(floorValue, currentUpper)
+            ? floorValue
+            : currentUpper;
+        lowerBranch.UpperValues[branchVariable] = tightenedUpper;
+        lowerBranch.HasUpper[branchVariable] = true;
+
+        if (!TryGetLowerBound(relaxation, node, branchVariable, out T effectiveLower) ||
+            !NumOps.GreaterThan(effectiveLower, tightenedUpper))
+        {
+            frontier.Enqueue(lowerBranch, priority);
+        }
+
+        var upperBranch = node.Clone();
+        T tightenedLower = !TryGetLowerBound(relaxation, node, branchVariable, out T currentLower) ||
+            NumOps.GreaterThan(ceilingValue, currentLower)
+            ? ceilingValue
+            : currentLower;
+        upperBranch.LowerValues[branchVariable] = tightenedLower;
+        upperBranch.HasLower[branchVariable] = true;
+
+        if (!TryGetUpperBound(relaxation, node, branchVariable, out T effectiveUpper) ||
+            !NumOps.GreaterThan(tightenedLower, effectiveUpper))
+        {
+            frontier.Enqueue(upperBranch, priority);
+        }
     }
 
     /// <summary>
