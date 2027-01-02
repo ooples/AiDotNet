@@ -265,7 +265,7 @@ public class FeatureInteractionExplainer<T> : IGlobalExplainer<T, FeatureInterac
             scores[k] = interactions[k].Item3;
 
         var order = ExplainerTensorOps<T>.StableDescendingOrder(new Tensor<T>(scores, new[] { scores.Length }));
-        int count = Math.Min(topK, order.Length);
+        int count = Math.Max(0, Math.Min(topK, order.Length));
         var result = new List<(int, int, T)>(count);
         for (int k = 0; k < count; k++)
             result.Add(interactions[order[k]]);

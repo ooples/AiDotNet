@@ -497,7 +497,7 @@ public class OcclusionExplanation<T>
         int width = SensitivityMap.Shape[1];
         var flat = SensitivityMap.ToArray();
         var order = ExplainerTensorOps<T>.StableDescendingOrder(SensitivityMap);
-        int count = Math.Min(k, order.Length);
+        int count = Math.Max(0, Math.Min(k, order.Length));
         int stride0 = Strides[0];
         int stride1 = Strides[Math.Min(1, Strides.Length - 1)];
         var result = new (int[] Position, T Sensitivity)[count];

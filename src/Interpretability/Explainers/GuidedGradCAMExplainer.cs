@@ -358,7 +358,7 @@ public class GuidedGradCAMExplanation<T>
     {
         var values = GuidedGradCAM.ToArray();
         var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(GuidedGradCAM));
-        int count = Math.Min(k, order.Length);
+        int count = Math.Max(0, Math.Min(k, order.Length));
         var result = new (int Index, T Activation)[count];
         for (int i = 0; i < count; i++)
         {

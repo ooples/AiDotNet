@@ -398,7 +398,7 @@ public class LayerAttributionResult<T>
         var acts = Activations.ToArray();
         var order = ExplainerTensorOps<T>.StableDescendingOrder(
             AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
-        int count = Math.Min(k, order.Length);
+        int count = Math.Max(0, Math.Min(k, order.Length));
         var result = new (int Index, T Attribution, T Activation)[count];
         for (int i = 0; i < count; i++)
         {
