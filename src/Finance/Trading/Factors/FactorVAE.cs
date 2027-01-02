@@ -627,10 +627,12 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         int count = mean.Length;
         var uniforms = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { 2 * count }, target =>
         {
-            for (int k = 0; k < 2 * count; k++)
+            var raw = new double[2 * count];
+            for (int k = 0; k < raw.Length; k++)
             {
-                target[k] = NumOps.FromDouble(k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble());
+                raw[k] = k % 2 == 0 ? 1.0 - _random.NextDouble() : _random.NextDouble();
             }
+            Array.ConvertAll(raw, NumOps.FromDouble).AsSpan().CopyTo(target.AsWritableSpan());
         });
 
         var pairs = Engine.Reshape(uniforms, new[] { count, 2 });

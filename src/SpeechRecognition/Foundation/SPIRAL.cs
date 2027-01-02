@@ -310,15 +310,15 @@ public partial class SPIRAL<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
     // skipped while their sizes are unresolved).
     private void UpdateTeacher(double alpha)
     {
+        T alphaT = NumOps.FromDouble(alpha);
+        T oneMinusAlphaT = NumOps.FromDouble(1.0 - alpha);
         for (int i = 0; i < _teacherLayers.Count; i++)
         {
             var student = _studentLayers[i].GetParameters();
             var teacher = _teacherLayers[i].GetParameters();
             if (student.Length == 0 || teacher.Length != student.Length) continue;
-            var blended = new T[student.Length];
-            for (int k = 0; k < blended.Length; k++)
-                blended[k] = NumOps.FromDouble(alpha * NumOps.ToDouble(teacher[k]) + (1 - alpha) * NumOps.ToDouble(student[k]));
-            _teacherLayers[i].SetParameters(new Vector<T>(blended));
+            var blended = Engine.Add(Engine.Multiply(teacher, alphaT), Engine.Multiply(student, oneMinusAlphaT));
+            _teacherLayers[i].SetParameters(blended);
         }
     }
 

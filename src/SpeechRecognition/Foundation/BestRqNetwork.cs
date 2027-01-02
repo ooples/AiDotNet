@@ -138,35 +138,17 @@ internal sealed class BestRqNetwork<T>
     /// deviation of 1").</summary>
     public double[,] Features(IReadOnlyList<double> waveform)
     {
-        double sumSq = 0;
-        for (int i = 0; i < waveform.Count; i++)
-            sumSq += waveform[i] * waveform[i];
-        double rms = waveform.Count > 0 ? Math.Sqrt(sumSq / waveform.Count) : 0;
-        double invScale = rms > 1e-12 ? 1.0 / rms : 1.0;
-
-        var samples = new Tensor<T>(new[] { waveform.Count });
-        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i] * invScale);
-        Tensor<T> mel;
+        var waveArr = waveform is double[] arr ? arr : waveform.ToArray();
+        Tensor<T> normalized;
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         {
-            mel = _mel.Forward(samples);
+            normalized = FeatureTensor(new Tensor<double>(waveArr, new[] { waveArr.Length }).Cast<T>());
         }
-        int frames = mel.Shape[0], bins = mel.Shape[1];
+        int frames = normalized.Shape[0], bins = normalized.Shape[1];
         var features = new double[frames, bins];
-        for (int b = 0; b < bins; b++)
-        {
-            double mean = 0, square = 0;
-            for (int t = 0; t < frames; t++) mean += NumOps.ToDouble(mel[t, b]);
-            mean /= frames;
-            for (int t = 0; t < frames; t++)
-            {
-                double v = NumOps.ToDouble(mel[t, b]) - mean;
-                square += v * v;
-            }
-            double std = Math.Sqrt(square / frames);
-            for (int t = 0; t < frames; t++)
-                features[t, b] = std > 1e-8 ? (NumOps.ToDouble(mel[t, b]) - mean) / std : 0.0;
-        }
+        if (frames == 0 || bins == 0) return features;
+        var flat = ConversionsHelper.ToDoubles<T>((normalized.IsContiguous ? normalized : normalized.Contiguous()).AsSpan());
+        Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }
 
@@ -244,23 +226,12 @@ internal sealed class BestRqNetwork<T>
     /// <summary>The encoder output <c>[L, EncoderDim]</c> of features <c>[frames, bins]</c>.</summary>
     public Tensor<T> Encode(double[,] features, bool training)
     {
-        int frames = features.GetLength(0), bins = features.GetLength(1), d = _o.EncoderDim;
-        var mel = new Tensor<T>(new[] { 1, 1, frames, bins });
-        for (int t = 0; t < frames; t++)
-            for (int b = 0; b < bins; b++)
-                mel[0, 0, t, b] = NumOps.FromDouble(features[t, b]);
-        var x = _engine.ReLU(FirstConv.Forward(mel));
-        x = _engine.ReLU(SecondConv.Forward(x));                                                               // [1, D, L, F']
-        int length = x.Shape[2];
-        if (length <= 0) throw new ArgumentException("The audio is too short for the feature encoder.");
-        var steps = _engine.Reshape(_engine.TensorPermute(x, new[] { 0, 2, 1, 3 }), new[] { length, d * _subsampledBins });
-        var h = InputProjection.Forward(steps);
-        foreach (var block in Blocks)
-        {
-            block.SetTrainingMode(training);
-            h = block.Forward(h);
-        }
-        return h;
+        int frames = features.GetLength(0), bins = features.GetLength(1);
+        if (frames == 0 || bins == 0)
+            return Encode(new Tensor<T>(new[] { frames, bins }), training);
+        var flat = new double[frames * bins];
+        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        return Encode(new Tensor<double>(flat, new[] { frames, bins }).Cast<T>(), training);
     }
 
     /// <summary>The CTC logits <c>[L, VocabSize]</c>: the fine-tuning projection and the CTC layer on the encoder.</summary>
@@ -284,16 +255,19 @@ internal sealed class BestRqNetwork<T>
             var labels = Quantize(features, n);
             var logits = PretrainingHeads[n].Forward(encoded);                                                // [L, codes]
             int length = Math.Min(logits.Shape[0], labels.Length), stack = _o.StackedFrames;
-            var weights = new Tensor<T>(logits._shape);
+            int cols = logits.Shape[1];
+            var wData = new T[logits.Shape[0] * cols];
+            T negOne = NumOps.FromDouble(-1.0);
             count = 0;
             for (int g = 0; g < length; g++)
             {
                 bool any = false;
                 for (int s = 0; s < stack; s++) any |= mask[g * stack + s];
                 if (!any) continue;
-                weights[g, labels[g]] = NumOps.FromDouble(-1.0);
+                wData[(g * cols) + labels[g]] = negOne;
                 count++;
             }
+            var weights = new Tensor<T>(wData, logits._shape);
             var term = _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(logits, axis: -1), weights), new[] { 0, 1 }, keepDims: false);
             total = total is null ? term : _engine.TensorAdd(total, term);
         }
@@ -304,20 +278,49 @@ internal sealed class BestRqNetwork<T>
     /// <summary><see cref="Features"/> of a waveform as engine operations.</summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
+        if (waveform.Length == 0)
+            return new Tensor<T>(new[] { 0, _o.NumMels });
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         // The unit-RMS scaling Features applies: the mel's log offset keeps the later normalization from undoing a gain.
-        var allAxes = Enumerable.Range(0, waveform.Rank).ToArray();
-        var rms = _engine.TensorSqrt(_engine.ReduceMean(_engine.TensorMultiply(waveform, waveform), allAxes, keepDims: true));
-        var scale = _engine.TensorWhere(_engine.TensorGreaterThan(rms, NumOps.FromDouble(1e-12)), rms,
-            _engine.TensorAddScalar(new Tensor<T>(rms.Shape.ToArray()), NumOps.One));
-        var mel = _mel.Forward(_engine.TensorDivide(waveform, _engine.TensorBroadcastTo(scale, waveform.Shape.ToArray())));
+        var waveDouble = new Tensor<double>(
+            ConversionsHelper.ToDoubles<T>((waveform.IsContiguous ? waveform : waveform.Contiguous()).AsSpan()),
+            waveform.Shape.ToArray());
+        var allAxes = Enumerable.Range(0, waveDouble.Rank).ToArray();
+        var rms = _engine.TensorSqrt(_engine.ReduceMean(_engine.TensorMultiply(waveDouble, waveDouble), allAxes, keepDims: true));
+        var scale = _engine.TensorWhere(_engine.TensorGreaterThan(rms, 1e-12), rms,
+            _engine.TensorAddScalar(new Tensor<double>(rms.Shape.ToArray()), 1.0));
+        var scaledWaveD = _engine.TensorDivide(waveDouble, _engine.TensorBroadcastTo(scale, waveDouble.Shape.ToArray()));
+        var scaledWave = new Tensor<T>(waveDouble.Shape.ToArray());
+        ConversionsHelper.FromDoubles<T>(scaledWaveD.Contiguous().AsSpan(), scaledWave.AsWritableSpan());
+        scaledWave.MarkModified();
+
+        var mel = _mel.Forward(scaledWave);
         int frames = mel.Shape[0], bins = mel.Shape[1];
-        var mean = _engine.TensorBroadcastTo(_engine.ReduceMean(mel, new[] { 0 }, keepDims: true), new[] { frames, bins });
-        var centered = _engine.TensorSubtract(mel, mean);
+        if (frames == 0 || bins == 0)
+            return new Tensor<T>(new[] { frames, bins });
+
+        // Compute per-bin mean and variance in double so constant/silent float bins normalize to exact 0
+        // and eps=1e-16 never underflows to 0 on Half; use TensorWhere to prevent 0*NaN=NaN.
+        var melShape = new[] { frames, bins };
+        var melDouble = new Tensor<double>(
+            ConversionsHelper.ToDoubles<T>((mel.IsContiguous ? mel : mel.Contiguous()).AsSpan()),
+            melShape);
+        var mean = _engine.TensorBroadcastTo(_engine.ReduceMean(melDouble, new[] { 0 }, keepDims: true), melShape);
+        var centered = _engine.TensorSubtract(melDouble, mean);
         var variance = _engine.ReduceMean(_engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: true);
-        var eps = NumOps.FromDouble(1e-16);
-        var std = _engine.TensorBroadcastTo(_engine.TensorSqrt(_engine.TensorAddScalar(variance, eps)), new[] { frames, bins });
-        var valid = _engine.TensorBroadcastTo(_engine.TensorGreaterThan(variance, eps), new[] { frames, bins });
-        return _engine.TensorMultiply(_engine.TensorDivide(centered, std), valid);
+        const double eps = 1e-16;
+        var std = _engine.TensorBroadcastTo(_engine.TensorSqrt(_engine.TensorAddScalar(variance, eps)), melShape);
+        var valid = _engine.TensorBroadcastTo(_engine.TensorGreaterThan(variance, eps), melShape);
+        var normalizedDouble = _engine.TensorWhere(
+            valid,
+            _engine.TensorDivide(centered, std),
+            _engine.TensorZerosLike(centered));
+        var result = new Tensor<T>(melShape);
+        ConversionsHelper.FromDoubles<T>(normalizedDouble.Contiguous().AsSpan(), result.AsWritableSpan());
+        result.MarkModified();
+        return result;
     }
 
     public Tensor<T> Encode(Tensor<T> features, bool training)

@@ -68,24 +68,15 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         foreach (var parameter in context.Parameters)
         {
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient)) continue;
-            var gradientSpan = gradient.AsSpan();
-            var valueSpan = parameter.AsSpan();
-            var g = new double[parameter.Length];
-            var values = new double[parameter.Length];
-            for (int i = 0; i < g.Length; i++)
-            {
-                g[i] = NumOps.ToDouble(gradientSpan[i]);
-                values[i] = NumOps.ToDouble(valueSpan[i]);
-            }
+            var g = ConversionsHelper.ToDoubles<T>(gradient.AsSpan());
+            var values = ConversionsHelper.ToDoubles<T>(parameter.AsSpan());
             parameters.Add(parameter);
             groups.Add((values, g, _state.GetOrAdd(parameter, () => (new double[g.Length], new double[g.Length], new double[g.Length]))));
         }
         if (!Step(groups, parameters)) return;
         for (int k = 0; k < parameters.Count; k++)
         {
-            var span = parameters[k].AsWritableSpan();
-            var values = groups[k].Values;
-            for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(values[i]);
+            ConversionsHelper.FromDoubles<T>(groups[k].Values, parameters[k].AsWritableSpan());
         }
     }
 

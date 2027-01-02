@@ -370,8 +370,10 @@ public partial class Informer<T> : ForecastingModelBase<T>
         var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, onnxInput) };
         using var results = OnnxSession.Run(inputs);
         var output = results.First().AsTensor<float>();
-        var outputArray = output.ToArray().Select(x => NumOps.FromDouble(x)).ToArray();
-        return new Tensor<T>(outputArray, output.Dimensions.ToArray());
+        var floatData = output.ToArray();
+        var outputTensor = new Tensor<T>(output.Dimensions.ToArray());
+        NumOps.FromFloatSpan(floatData.AsSpan(), outputTensor.Data.Span);
+        return outputTensor;
     }
 
     #endregion

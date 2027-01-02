@@ -266,11 +266,13 @@ public partial class CodeSwitchingASR<T> : AudioNeuralNetworkBase<T>, ISpeechRec
         if (IsOnnxMode || _network is null)
         {
             // No native LID decoder to consult: a flat distribution rather than a confident guess.
-            foreach (var lang in SupportedLanguages) result[lang] = NumOps.FromDouble(1.0 / SupportedLanguages.Count);
+            T uniform = NumOps.FromDouble(1.0 / SupportedLanguages.Count);
+            foreach (var lang in SupportedLanguages) result[lang] = uniform;
             return result;
         }
         var mean = MeanLanguage(Decode(audio).Languages);
-        for (int k = 0; k < mean.Length; k++) result[SupportedLanguages[k]] = NumOps.FromDouble(mean[k]);
+        var meanT = new Tensor<double>(mean, new[] { mean.Length }).Cast<T>().ToArray();
+        for (int k = 0; k < meanT.Length; k++) result[SupportedLanguages[k]] = meanT[k];
         return result;
     }
 

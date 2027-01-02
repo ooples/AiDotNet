@@ -449,9 +449,18 @@ public class FeatureAblationExplanation<T> : AiDotNet.Interpretability.IFeatureA
     /// </summary>
     public IEnumerable<(string Name, int[] Group, T Attribution)> GetSortedFeatures()
     {
-        return Enumerable.Range(0, NumGroups)
-            .Select(i => (Name: FeatureNames[i], Group: FeatureGroups[i], Attribution: Attributions[i]))
-            .OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Attribution)));
+        var attrs = Attributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        var result = new (string Name, int[] Group, T Attribution)[NumGroups];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < NumGroups)
+                result[pos++] = (FeatureNames[idx], FeatureGroups[idx], attrs[idx]);
+        }
+        return result;
     }
 
     /// <summary>
@@ -546,13 +555,19 @@ public class GlobalFeatureAblationResult<T>
     /// </summary>
     public IEnumerable<(string Name, T MeanAbsAttribution, T MeanAttribution, T Std)> GetSortedFeatures()
     {
-        return Enumerable.Range(0, FeatureNames.Length)
-            .Select(i => (
-                Name: FeatureNames[i],
-                MeanAbsAttribution: MeanAbsoluteAttributions[i],
-                MeanAttribution: MeanAttributions[i],
-                Std: StdAttributions[i]))
-            .OrderByDescending(x => NumOps.ToDouble(x.MeanAbsAttribution));
+        var meanAbs = MeanAbsoluteAttributions.ToArray();
+        var mean = MeanAttributions.ToArray();
+        var std = StdAttributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(Tensor<T>.FromVector(MeanAbsoluteAttributions));
+        var result = new (string Name, T MeanAbsAttribution, T MeanAttribution, T Std)[FeatureNames.Length];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < FeatureNames.Length)
+                result[pos++] = (FeatureNames[idx], meanAbs[idx], mean[idx], std[idx]);
+        }
+        return result;
     }
 
     /// <summary>

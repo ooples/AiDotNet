@@ -1120,12 +1120,8 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
 
         // currentLen < predictionHorizon: zero-pad. Rare in practice and only
         // relevant when an external caller bypasses the helper layer sizing.
-        var padded = new Tensor<T>(new[] { output.Shape[0], _predictionHorizon, output.Shape[2] });
-        for (int b = 0; b < output.Shape[0]; b++)
-            for (int t = 0; t < currentLen; t++)
-                for (int f = 0; f < output.Shape[2]; f++)
-                    padded[b, t, f] = output[b, t, f];
-        return padded;
+        var zeros = new Tensor<T>(new[] { output.Shape[0], _predictionHorizon - currentLen, output.Shape[2] });
+        return Engine.TensorConcatenate(new[] { output, zeros }, 1);
     }
 
     #endregion

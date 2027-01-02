@@ -269,10 +269,19 @@ public class GradientSHAPExplainer<T> : ILocalExplainer<T, GradientSHAPExplanati
             // Random alpha for stochastic integration
             double alpha = (step + rand.NextDouble()) / _numSteps;
 
-            var noisyInput = _addNoise
-                ? engine.Add(input, new Vector<T>(Enumerable.Range(0, numFeatures)
-                    .Select(_ => NumOps.FromDouble(rand.NextGaussian() * _noiseStdDev)).ToArray()))
-                : input;
+            Vector<T> noisyInput;
+            if (_addNoise)
+            {
+                var noiseDoubles = new double[numFeatures];
+                for (int f = 0; f < numFeatures; f++)
+                    noiseDoubles[f] = rand.NextGaussian() * _noiseStdDev;
+                var noiseVec = engine.TensorCast<double, T>(new Tensor<double>(noiseDoubles, new[] { numFeatures })).ToVector();
+                noisyInput = engine.Add(input, noiseVec);
+            }
+            else
+            {
+                noisyInput = input;
+            }
             var delta = engine.Subtract(noisyInput, baseline);
             var point = engine.Add(baseline, engine.Multiply(delta, NumOps.FromDouble(alpha)));
 
@@ -375,12 +384,17 @@ public class GradientSHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttr
     /// </summary>
     public List<(string name, T attribution, T variance)> GetSortedAttributions()
     {
-        var result = new List<(string, T, T)>();
-        for (int i = 0; i < Attributions.Length; i++)
+        var attrs = Attributions.ToArray();
+        var vars = AttributionVariances.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Attributions)));
+        var result = new List<(string, T, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Attributions[i], AttributionVariances[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], attrs[idx], vars[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item2))).ToList();
+        return result;
     }
 
     /// <summary>
@@ -389,19 +403,22 @@ public class GradientSHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttr
     /// <param name="numStdDev">Number of standard deviations for interval (default: 2).</param>
     public List<(string name, T lower, T attribution, T upper)> GetAttributionsWithConfidence(double numStdDev = 2)
     {
-        var result = new List<(string, T, T, T)>();
-        for (int i = 0; i < Attributions.Length; i++)
+        var engine = AiDotNetEngine.Current;
+        var attrTensor = Tensor<T>.FromVector(Attributions);
+        var stdTensor = engine.TensorSqrt(Tensor<T>.FromVector(AttributionVariances));
+        var marginTensor = engine.TensorMultiplyScalar(stdTensor, NumOps.FromDouble(numStdDev));
+        var lowerArr = engine.TensorSubtract(attrTensor, marginTensor).ToArray();
+        var upperArr = engine.TensorAdd(attrTensor, marginTensor).ToArray();
+        var attrArr = Attributions.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(engine.TensorAbs(attrTensor));
+
+        var result = new List<(string, T, T, T)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            double attr = NumOps.ToDouble(Attributions[i]);
-            double std = Math.Sqrt(NumOps.ToDouble(AttributionVariances[i]));
-            result.Add((
-                FeatureNames[i],
-                NumOps.FromDouble(attr - numStdDev * std),
-                Attributions[i],
-                NumOps.FromDouble(attr + numStdDev * std)
-            ));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], lowerArr[idx], attrArr[idx], upperArr[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item3))).ToList();
+        return result;
     }
 
     /// <summary>
