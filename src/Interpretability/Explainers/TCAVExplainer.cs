@@ -377,58 +377,66 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
     private Vector<T> SolvePositiveDefinite(Matrix<T> A, Vector<T> b)
     {
         int n = A.Rows;
-        var L = new Matrix<T>(n, n);
+        if (n == 0)
+            return new Vector<T>(0);
+
+        double[] a = Tensor<T>.FromRowMatrix(A).Cast<double>().ToArray();
+        double[] rhs = b.AsTensor().Cast<double>().ToArray();
+        var l = new double[n * n];
 
         // Cholesky decomposition
         for (int i = 0; i < n; i++)
         {
+            int iRow = i * n;
             for (int j = 0; j <= i; j++)
             {
-                double sum = NumOps.ToDouble(A[i, j]);
+                int jRow = j * n;
+                double sum = a[iRow + j];
                 for (int k = 0; k < j; k++)
                 {
-                    sum -= NumOps.ToDouble(L[i, k]) * NumOps.ToDouble(L[j, k]);
+                    sum -= l[iRow + k] * l[jRow + k];
                 }
 
                 if (i == j)
                 {
-                    L[i, j] = NumOps.FromDouble(Math.Sqrt(Math.Max(sum, 1e-10)));
+                    l[iRow + j] = Math.Sqrt(Math.Max(sum, 1e-10));
                 }
                 else
                 {
-                    double ljj = NumOps.ToDouble(L[j, j]);
-                    L[i, j] = NumOps.FromDouble(ljj > 1e-10 ? sum / ljj : 0);
+                    double ljj = l[jRow + j];
+                    l[iRow + j] = ljj > 1e-10 ? sum / ljj : 0;
                 }
             }
         }
 
         // Solve L * y = b
-        var y = new Vector<T>(n);
+        var y = new double[n];
         for (int i = 0; i < n; i++)
         {
-            double sum = NumOps.ToDouble(b[i]);
+            int iRow = i * n;
+            double sum = rhs[i];
             for (int j = 0; j < i; j++)
             {
-                sum -= NumOps.ToDouble(L[i, j]) * NumOps.ToDouble(y[j]);
+                sum -= l[iRow + j] * y[j];
             }
-            double lii = NumOps.ToDouble(L[i, i]);
-            y[i] = NumOps.FromDouble(lii > 1e-10 ? sum / lii : 0);
+            double lii = l[iRow + i];
+            y[i] = lii > 1e-10 ? sum / lii : 0;
         }
 
         // Solve L^T * x = y
-        var x = new Vector<T>(n);
+        var x = new double[n];
         for (int i = n - 1; i >= 0; i--)
         {
-            double sum = NumOps.ToDouble(y[i]);
+            double sum = y[i];
             for (int j = i + 1; j < n; j++)
             {
-                sum -= NumOps.ToDouble(L[j, i]) * NumOps.ToDouble(x[j]);
+                sum -= l[j * n + i] * x[j];
             }
-            double lii = NumOps.ToDouble(L[i, i]);
-            x[i] = NumOps.FromDouble(lii > 1e-10 ? sum / lii : 0);
+            double lii = l[i * n + i];
+            x[i] = lii > 1e-10 ? sum / lii : 0;
         }
 
-        return x;
+        return new Tensor<double>(x, new[] { n }).Cast<T>().ToVector();
     }
 
     /// <summary>

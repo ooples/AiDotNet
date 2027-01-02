@@ -295,31 +295,46 @@ public class ContrastiveExplainer<T> : ILocalExplainer<T, ContrastiveExplanation
     /// </summary>
     private List<PertinentFeature<T>> FindPertinentNegatives(Vector<T> instance, int factClass, int foilClass)
     {
-        var pertinentNegatives = new List<PertinentFeature<T>>();
+        var found = new List<(int FeatureIndex, double FlipValue, double MinFlipDistance, double Change)>();
+        double[] origVals = instance.AsTensor().Cast<double>().ToArray();
+        T[] origT = instance.ToArray();
+        double[]? minVals = _featureMins != null ? new Tensor<T>(_featureMins, new[] { _featureMins.Length }).Cast<double>().ToArray() : null;
+        double[]? maxVals = _featureMaxs != null ? new Tensor<T>(_featureMaxs, new[] { _featureMaxs.Length }).Cast<double>().ToArray() : null;
 
         for (int f = 0; f < _numFeatures; f++)
         {
-            double originalVal = NumOps.ToDouble(instance[f]);
-            double minVal = _featureMins != null ? NumOps.ToDouble(_featureMins[f]) : originalVal - Math.Abs(originalVal) - 1;
-            double maxVal = _featureMaxs != null ? NumOps.ToDouble(_featureMaxs[f]) : originalVal + Math.Abs(originalVal) + 1;
+            double originalVal = origVals[f];
+            double minVal = minVals != null ? minVals[f] : originalVal - Math.Abs(originalVal) - 1;
+            double maxVal = maxVals != null ? maxVals[f] : originalVal + Math.Abs(originalVal) + 1;
 
             // Skip if min > max (invalid range)
             if (minVal > maxVal)
                 continue;
 
+            // Build positive/negative perturbation candidates for this feature and batch-convert to T
+            var candDoubles = new List<double>();
+            for (double delta = _perturbationStep; delta <= maxVal - minVal; delta += _perturbationStep)
+            {
+                candDoubles.Add(Math.Min(maxVal, originalVal + delta));
+                candDoubles.Add(Math.Max(minVal, originalVal - delta));
+            }
+
+            if (candDoubles.Count == 0)
+                continue;
+
+            T[] candT = new Tensor<double>(candDoubles.ToArray(), new[] { candDoubles.Count }).Cast<T>().ToArray();
+            var modifiedArr = (T[])origT.Clone();
+
             // Search for value that would flip to foil
             double? flipValue = null;
             double minFlipDistance = double.MaxValue;
 
-            // Try values in both directions
-            for (double delta = _perturbationStep; delta <= maxVal - minVal; delta += _perturbationStep)
+            for (int c = 0; c < candDoubles.Count; c += 2)
             {
                 // Try positive direction
-                double testVal = Math.Min(maxVal, originalVal + delta);
-                var modified = instance.Clone();
-                modified[f] = NumOps.FromDouble(testVal);
-                var modifiedMatrix = CreateSingleRowMatrix(modified);
-                var pred = _predictFunction(modifiedMatrix);
+                double testVal = candDoubles[c];
+                modifiedArr[f] = candT[c];
+                var pred = _predictFunction(CreateSingleRowMatrix(new Vector<T>(modifiedArr)));
 
                 int predictedClass = GetPredictedClass(pred);
                 if (predictedClass == foilClass && Math.Abs(testVal - originalVal) < minFlipDistance)
@@ -329,10 +344,9 @@ public class ContrastiveExplainer<T> : ILocalExplainer<T, ContrastiveExplanation
                 }
 
                 // Try negative direction
-                testVal = Math.Max(minVal, originalVal - delta);
-                modified[f] = NumOps.FromDouble(testVal);
-                modifiedMatrix = CreateSingleRowMatrix(modified);
-                pred = _predictFunction(modifiedMatrix);
+                testVal = candDoubles[c + 1];
+                modifiedArr[f] = candT[c + 1];
+                pred = _predictFunction(CreateSingleRowMatrix(new Vector<T>(modifiedArr)));
 
                 predictedClass = GetPredictedClass(pred);
                 if (predictedClass == foilClass && Math.Abs(testVal - originalVal) < minFlipDistance)
@@ -347,25 +361,42 @@ public class ContrastiveExplainer<T> : ILocalExplainer<T, ContrastiveExplanation
 
             if (flipValue.HasValue)
             {
-                double change = flipValue.Value - originalVal;
-                string direction = change > 0 ? "increased" : "decreased";
-
-                pertinentNegatives.Add(new PertinentFeature<T>
-                {
-                    FeatureIndex = f,
-                    FeatureName = _featureNames != null && f < _featureNames.Length ? _featureNames[f] : $"Feature {f}",
-                    CurrentValue = instance[f],
-                    ContrastValue = NumOps.FromDouble(flipValue.Value),
-                    ImpactOnFact = NumOps.FromDouble(minFlipDistance),
-                    Explanation = $"If {direction} by {Math.Abs(change):F2}, would predict '{GetClassName(foilClass)}'"
-                });
+                found.Add((f, flipValue.Value, minFlipDistance, flipValue.Value - originalVal));
             }
         }
 
-        return pertinentNegatives
-            .OrderBy(p => NumOps.ToDouble(p.ImpactOnFact))
-            .Take(5)
-            .ToList();
+        var selected = found.OrderBy(p => p.MinFlipDistance).Take(5).ToList();
+        if (selected.Count == 0)
+            return new List<PertinentFeature<T>>();
+
+        var flipArr = new double[selected.Count];
+        var distArr = new double[selected.Count];
+        for (int i = 0; i < selected.Count; i++)
+        {
+            flipArr[i] = selected[i].FlipValue;
+            distArr[i] = selected[i].MinFlipDistance;
+        }
+        T[] flipT = new Tensor<double>(flipArr, new[] { selected.Count }).Cast<T>().ToArray();
+        T[] distT = new Tensor<double>(distArr, new[] { selected.Count }).Cast<T>().ToArray();
+
+        var pertinentNegatives = new List<PertinentFeature<T>>(selected.Count);
+        for (int i = 0; i < selected.Count; i++)
+        {
+            var entry = selected[i];
+            int f = entry.FeatureIndex;
+            string direction = entry.Change > 0 ? "increased" : "decreased";
+            pertinentNegatives.Add(new PertinentFeature<T>
+            {
+                FeatureIndex = f,
+                FeatureName = _featureNames != null && f < _featureNames.Length ? _featureNames[f] : $"Feature {f}",
+                CurrentValue = origT[f],
+                ContrastValue = flipT[i],
+                ImpactOnFact = distT[i],
+                Explanation = $"If {direction} by {Math.Abs(entry.Change):F2}, would predict '{GetClassName(foilClass)}'"
+            });
+        }
+
+        return pertinentNegatives;
     }
 
     /// <summary>

@@ -166,9 +166,12 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
         double targetValue = NumOps.ToDouble(targetPrediction[0]);
 
         // Initialize counterfactual as copy of instance
+        T[] instanceArr = instance.ToArray();
+        double[] instanceDoubles = instance.AsTensor().Cast<double>().ToArray();
         var counterfactual = new T[_numFeatures];
-        for (int i = 0; i < _numFeatures; i++)
-            counterfactual[i] = instance[i];
+        var cfDoubles = new double[_numFeatures];
+        Array.Copy(instanceArr, counterfactual, _numFeatures);
+        Array.Copy(instanceDoubles, cfDoubles, _numFeatures);
 
         CounterfactualExplanation<T>? bestResult = null;
         double bestDistance = double.MaxValue;
@@ -185,8 +188,8 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
         for (int restart = 0; restart < numRestarts; restart++)
         {
             // Reset counterfactual
-            for (int i = 0; i < _numFeatures; i++)
-                counterfactual[i] = instance[i];
+            Array.Copy(instanceArr, counterfactual, _numFeatures);
+            Array.Copy(instanceDoubles, cfDoubles, _numFeatures);
 
             // Select which features to modify (up to maxChanges)
             var mutableFeatures = SelectMutableFeatures(rand);
@@ -195,9 +198,7 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
             bool reached = false;
             for (int iter = 0; iter < _maxIterations; iter++)
             {
-                var cfMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
-                var currentPred = _predictFunction(cfMatrix)[0];
-                double currentValue = NumOps.ToDouble(currentPred);
+                var (currentPred, currentValue) = PredictFirstScalar(counterfactual);
 
                 // Check if we reached the target
                 bool reachedTarget = (targetValue >= _targetThreshold && currentValue >= _targetThreshold) ||
@@ -221,33 +222,41 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
                 // target class alone: a feature with a negative effect must decrease to raise the prediction.
                 foreach (int f in mutableFeatures)
                 {
-                    double originalVal = NumOps.ToDouble(counterfactual[f]);
+                    double originalVal = cfDoubles[f];
+                    T originalT = counterfactual[f];
                     double delta = _stepSize * (1 + rand.NextDouble());
                     double bestVal = originalVal, bestValue = currentValue, bestImprovement = 0;
+                    T bestT = originalT;
 
-                    foreach (int direction in new[] { 1, -1 })
+                    double posVal = ClipToRange(originalVal + delta, f);
+                    double negVal = ClipToRange(originalVal - delta, f);
+                    T[] pairT = new Tensor<double>(new[] { posVal, negVal }, new[] { 2 }).Cast<T>().ToArray();
+
+                    counterfactual[f] = pairT[0];
+                    double posPred = PredictFirstOutput(counterfactual);
+                    double posImprovement = targetIsHigh ? posPred - currentValue : currentValue - posPred;
+                    if (posImprovement > bestImprovement)
                     {
-                        double newVal = ClipToRange(originalVal + direction * delta, f);
-                        counterfactual[f] = NumOps.FromDouble(newVal);
+                        bestImprovement = posImprovement;
+                        bestVal = posVal;
+                        bestValue = posPred;
+                        bestT = pairT[0];
+                    }
 
-                        var testMatrix = CreateSingleRowMatrix(new Vector<T>(counterfactual));
-                        double testValue = NumOps.ToDouble(_predictFunction(testMatrix)[0]);
-
-                        // Check if this moves us closer to target
-                        double improvement = (targetValue >= _targetThreshold)
-                            ? testValue - currentValue
-                            : currentValue - testValue;
-
-                        if (improvement > bestImprovement)
-                        {
-                            bestImprovement = improvement;
-                            bestVal = newVal;
-                            bestValue = testValue;
-                        }
+                    counterfactual[f] = pairT[1];
+                    double negPred = PredictFirstOutput(counterfactual);
+                    double negImprovement = targetIsHigh ? negPred - currentValue : currentValue - negPred;
+                    if (negImprovement > bestImprovement)
+                    {
+                        bestImprovement = negImprovement;
+                        bestVal = negVal;
+                        bestValue = negPred;
+                        bestT = pairT[1];
                     }
 
                     // Keep the better step, or revert when neither direction helps.
-                    counterfactual[f] = NumOps.FromDouble(bestVal);
+                    counterfactual[f] = bestT;
+                    cfDoubles[f] = bestVal;
                     currentValue = bestValue;
 
                     // Stop as soon as this coordinate reaches the target, so no further feature is changed than needed.
@@ -385,10 +394,12 @@ public class CounterfactualExplainer<T> : ILocalExplainer<T, CounterfactualExpla
     }
 
     /// <summary>The first output of the model for a single input row.</summary>
-    private double PredictFirstOutput(T[] row)
+    private double PredictFirstOutput(T[] row) => PredictFirstScalar(row).Value;
+
+    private (T Pred, double Value) PredictFirstScalar(T[] row)
     {
-        var prediction = _predictFunction(CreateSingleRowMatrix(new Vector<T>(row)));
-        return NumOps.ToDouble(prediction[0]);
+        var pred = _predictFunction(CreateSingleRowMatrix(new Vector<T>(row)))[0];
+        return (pred, NumOps.ToDouble(pred));
     }
 
     private Matrix<T> CreateSingleRowMatrix(Vector<T> row)

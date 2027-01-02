@@ -400,79 +400,35 @@ public class GPUExplainerHelper<T> : IDisposable
     {
         int n = X.Rows;
         int m = X.Columns;
+        if (m == 0)
+            return new Vector<T>(0);
+        if (n == 0)
+            return new Vector<T>(m);
 
-        // Build X'WX and X'Wy
+        var engine = AiDotNetEngine.Current;
+        var xDouble = Tensor<T>.FromRowMatrix(X).Cast<double>();
+        var yDouble = y.AsTensor().Cast<double>().Reshape(new[] { n, 1 });
+        var wCol = weights.AsTensor().Cast<double>().Reshape(new[] { n, 1 });
+
+        var xWeighted = engine.TensorMultiply(xDouble, engine.TensorBroadcastTo(wCol, new[] { n, m }));
+        var xT = engine.TensorTranspose(xDouble);
+        var xtWXFlat = engine.TensorMatMul(xT, xWeighted).ToArray();
+        var xtWy = engine.TensorMatMul(xT, engine.TensorMultiply(wCol, yDouble)).ToArray();
+
+        // Build X'WX with regularization for numerical stability
         var XtWX = new double[m, m];
-        var XtWy = new double[m];
-
-        // Compute in parallel (for large matrices)
-        if (m > 10 && IsGPUEnabled)
+        for (int j1 = 0; j1 < m; j1++)
         {
-            // Use parallel outer products
-            Parallel.For(0, m, j1 =>
+            int rowOff = j1 * m;
+            for (int j2 = 0; j2 < m; j2++)
             {
-                for (int j2 = 0; j2 < m; j2++)
-                {
-                    double sum = 0;
-                    for (int i = 0; i < n; i++)
-                    {
-                        double w = NumOps.ToDouble(weights[i]);
-                        sum += NumOps.ToDouble(X[i, j1]) * w * NumOps.ToDouble(X[i, j2]);
-                    }
-                    XtWX[j1, j2] = sum;
-                }
-
-                double sumY = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    double w = NumOps.ToDouble(weights[i]);
-                    sumY += NumOps.ToDouble(X[i, j1]) * w * NumOps.ToDouble(y[i]);
-                }
-                XtWy[j1] = sumY;
-            });
-        }
-        else
-        {
-            // Sequential for small matrices
-            for (int j1 = 0; j1 < m; j1++)
-            {
-                for (int j2 = 0; j2 < m; j2++)
-                {
-                    double sum = 0;
-                    for (int i = 0; i < n; i++)
-                    {
-                        double w = NumOps.ToDouble(weights[i]);
-                        sum += NumOps.ToDouble(X[i, j1]) * w * NumOps.ToDouble(X[i, j2]);
-                    }
-                    XtWX[j1, j2] = sum;
-                }
-
-                double sumY = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    double w = NumOps.ToDouble(weights[i]);
-                    sumY += NumOps.ToDouble(X[i, j1]) * w * NumOps.ToDouble(y[i]);
-                }
-                XtWy[j1] = sumY;
+                XtWX[j1, j2] = xtWXFlat[rowOff + j2];
             }
+            XtWX[j1, j1] += 1e-6;
         }
 
-        // Add regularization for numerical stability
-        for (int j = 0; j < m; j++)
-        {
-            XtWX[j, j] += 1e-6;
-        }
-
-        // Solve using Gaussian elimination (could be replaced with GPU solver)
-        var solution = SolveLinearSystem(XtWX, XtWy);
-
-        var result = new T[m];
-        for (int j = 0; j < m; j++)
-        {
-            result[j] = NumOps.FromDouble(solution[j]);
-        }
-
-        return new Vector<T>(result);
+        var solution = SolveLinearSystem(XtWX, xtWy);
+        return new Tensor<double>(solution, new[] { m }).Cast<T>().ToVector();
     }
 
     /// <summary>

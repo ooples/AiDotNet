@@ -178,15 +178,11 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
         T prediction = PredictInstance(instance);
 
         // Convert to T
-        var shapValuesT = new T[_numFeatures];
-        for (int i = 0; i < _numFeatures; i++)
-        {
-            shapValuesT[i] = NumOps.FromDouble(shapValues[i]);
-        }
+        var shapVector = new Tensor<double>(shapValues, new[] { _numFeatures }).Cast<T>().ToVector();
 
         return new TreeSHAPExplanation<T>
         {
-            ShapValues = new Vector<T>(shapValuesT),
+            ShapValues = shapVector,
             ExpectedValue = _expectedValue,
             Prediction = prediction,
             Instance = instance,
@@ -421,24 +417,24 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
     /// </remarks>
     private T PredictTree(DecisionTreeNode<T> node, Vector<T> instance)
     {
-        while (!node.IsLeaf)
-        {
-            double featureValue = NumOps.ToDouble(instance[node.FeatureIndex]);
-            double splitValue = NumOps.ToDouble(node.SplitValue);
+        double[] x = instance.AsTensor().Cast<double>().ToArray();
+        return TraverseTree(node, x);
+    }
 
-            if (featureValue <= splitValue || (node.MissingGoesLeft && double.IsNaN(featureValue)))
-            {
-                if (node.Left is null) break;
-                node = node.Left;
-            }
-            else
-            {
-                if (node.Right is null) break;
-                node = node.Right;
-            }
+    private static T TraverseTree(DecisionTreeNode<T> node, double[] x)
+    {
+        if (node.IsLeaf)
+            return node.Prediction;
+
+        double featureValue = x[node.FeatureIndex];
+        double splitValue = NumOps.ToDouble(node.SplitValue);
+
+        if (featureValue <= splitValue || (node.MissingGoesLeft && double.IsNaN(featureValue)))
+        {
+            return node.Left is null ? node.Prediction : TraverseTree(node.Left, x);
         }
 
-        return node.Prediction;
+        return node.Right is null ? node.Prediction : TraverseTree(node.Right, x);
     }
 }
 
@@ -506,12 +502,17 @@ public class TreeSHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </remarks>
     public List<(string name, T value, T shapValue)> GetSortedAttributions()
     {
-        var result = new List<(string, T, T)>();
-        for (int i = 0; i < ShapValues.Length; i++)
+        var shapArr = ShapValues.ToArray();
+        var instArr = Instance.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(ShapValues)));
+        var result = new List<(string name, T value, T shapValue)>(order.Length);
+        for (int i = 0; i < order.Length; i++)
         {
-            result.Add((FeatureNames[i], Instance[i], ShapValues[i]));
+            int idx = order[i];
+            result.Add((FeatureNames[idx], instArr[idx], shapArr[idx]));
         }
-        return result.OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Item3))).ToList();
+        return result;
     }
 
     /// <summary>
@@ -525,9 +526,20 @@ public class TreeSHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </remarks>
     public List<(string name, T value, T shapValue)> GetPositiveContributions()
     {
-        return GetSortedAttributions()
-            .Where(x => NumOps.GreaterThan(x.shapValue, NumOps.Zero))
-            .ToList();
+        var shapArr = ShapValues.ToArray();
+        var instArr = Instance.ToArray();
+        var engine = AiDotNetEngine.Current;
+        var shapTensor = Tensor<T>.FromVector(ShapValues);
+        var posFlags = engine.TensorGreaterThan(shapTensor, NumOps.Zero).Cast<int>().ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(engine.TensorAbs(shapTensor));
+        var result = new List<(string name, T value, T shapValue)>();
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (posFlags[idx] != 0)
+                result.Add((FeatureNames[idx], instArr[idx], shapArr[idx]));
+        }
+        return result;
     }
 
     /// <summary>
@@ -541,10 +553,20 @@ public class TreeSHAPExplanation<T> : AiDotNet.Interpretability.IFeatureAttribut
     /// </remarks>
     public List<(string name, T value, T shapValue)> GetNegativeContributions()
     {
-        return GetSortedAttributions()
-            .Where(x => NumOps.LessThan(x.shapValue, NumOps.Zero))
-            .OrderBy(x => NumOps.ToDouble(x.shapValue))
-            .ToList();
+        var shapArr = ShapValues.ToArray();
+        var instArr = Instance.ToArray();
+        var engine = AiDotNetEngine.Current;
+        var shapTensor = Tensor<T>.FromVector(ShapValues);
+        var negFlags = engine.TensorLessThan(shapTensor, NumOps.Zero).Cast<int>().ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(engine.TensorNegate(shapTensor));
+        var result = new List<(string name, T value, T shapValue)>();
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (negFlags[idx] != 0)
+                result.Add((FeatureNames[idx], instArr[idx], shapArr[idx]));
+        }
+        return result;
     }
 
     /// <summary>

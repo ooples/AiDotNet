@@ -200,76 +200,41 @@ public class GlobalSurrogateExplainer<T> : IGlobalExplainer<T, SurrogateExplanat
         int n = X.Rows;
         int p = X.Columns;
 
+        var engine = AiDotNetEngine.Current;
+        var xDouble = Tensor<T>.FromRowMatrix(X).Cast<double>();
+        var yDouble = y.AsTensor().Cast<double>();
+
         // Center the data
-        var xMeans = new double[p];
-        double yMean = 0;
+        var xMeansTensor = engine.ReduceMean(xDouble, new[] { 0 }, true);
+        double yMean = engine.Mean(yDouble.ToVector());
+        var xCentered = engine.TensorSubtract(xDouble, engine.TensorBroadcastTo(xMeansTensor, new[] { n, p }));
+        var yCentered = engine.TensorSubtractScalar(yDouble, yMean).Reshape(new[] { n, 1 });
 
-        for (int j = 0; j < p; j++)
-        {
-            for (int i = 0; i < n; i++)
-            {
-                xMeans[j] += NumOps.ToDouble(X[i, j]);
-            }
-            xMeans[j] /= n;
-        }
+        // Compute X'X and X'y via engine matrix multiply
+        var xCenteredT = engine.TensorTranspose(xCentered);
+        var xtXFlat = engine.TensorMatMul(xCenteredT, xCentered).ToArray();
+        var Xty = engine.TensorMatMul(xCenteredT, yCentered).ToArray();
 
-        for (int i = 0; i < n; i++)
-        {
-            yMean += NumOps.ToDouble(y[i]);
-        }
-        yMean /= n;
-
-        // Compute X'X and X'y
         var XtX = new double[p, p];
-        var Xty = new double[p];
-
         for (int j1 = 0; j1 < p; j1++)
         {
+            int rowOff = j1 * p;
             for (int j2 = 0; j2 < p; j2++)
             {
-                double sum = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    double xij1 = NumOps.ToDouble(X[i, j1]) - xMeans[j1];
-                    double xij2 = NumOps.ToDouble(X[i, j2]) - xMeans[j2];
-                    sum += xij1 * xij2;
-                }
-                XtX[j1, j2] = sum;
+                XtX[j1, j2] = xtXFlat[rowOff + j2];
             }
-
-            double sumY = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double xij = NumOps.ToDouble(X[i, j1]) - xMeans[j1];
-                double yi = NumOps.ToDouble(y[i]) - yMean;
-                sumY += xij * yi;
-            }
-            Xty[j1] = sumY;
-        }
-
-        // Add regularization
-        for (int j = 0; j < p; j++)
-        {
-            XtX[j, j] += 1e-6;
+            XtX[j1, j1] += 1e-6;
         }
 
         // Solve for coefficients
         var beta = SolveLinearSystem(XtX, Xty);
 
         // Compute intercept
-        double intercept = yMean;
-        for (int j = 0; j < p; j++)
-        {
-            intercept -= beta[j] * xMeans[j];
-        }
+        var xMeansVec = xMeansTensor.Reshape(new[] { p }).ToVector();
+        double intercept = yMean - engine.DotProduct(new Vector<double>(beta), xMeansVec);
 
         // Store results
-        var coefficients = new T[p];
-        for (int j = 0; j < p; j++)
-        {
-            coefficients[j] = NumOps.FromDouble(beta[j]);
-        }
-        _surrogateCoefficients = new Vector<T>(coefficients);
+        _surrogateCoefficients = new Tensor<double>(beta, new[] { p }).Cast<T>().ToVector();
         _surrogateIntercept = NumOps.FromDouble(intercept);
 
         // Compute fidelity (R²)
@@ -447,12 +412,18 @@ public class SurrogateExplanation<T>
     /// </summary>
     public IEnumerable<(int Index, string? Name, T Weight)> GetSortedFeatures()
     {
-        return Enumerable.Range(0, NumFeatures)
-            .Select(i => (
-                Index: i,
-                Name: FeatureNames?[i],
-                Weight: Coefficients[i]))
-            .OrderByDescending(x => Math.Abs(NumOps.ToDouble(x.Weight)));
+        var values = Coefficients.ToArray();
+        var order = ExplainerTensorOps<T>.StableDescendingOrder(
+            AiDotNetEngine.Current.TensorAbs(Tensor<T>.FromVector(Coefficients)));
+        var result = new (int Index, string? Name, T Weight)[NumFeatures];
+        int pos = 0;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int idx = order[i];
+            if (idx < NumFeatures)
+                result[pos++] = (idx, FeatureNames?[idx], values[idx]);
+        }
+        return result;
     }
 
     /// <summary>
