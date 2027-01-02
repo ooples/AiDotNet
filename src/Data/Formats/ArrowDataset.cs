@@ -99,14 +99,17 @@ public class ArrowDataset<T> : IDisposable
 
         _stream.Position = info.DataOffset;
         int numElements = (int)(info.DataLength / 8);
-        var data = new T[numElements];
+        if (numElements == 0)
+            return Array.Empty<T>();
 
+        var raw = new double[numElements];
         for (int i = 0; i < numElements; i++)
         {
-            data[i] = NumOps.FromDouble(_reader.ReadDouble());
+            raw[i] = _reader.ReadDouble();
         }
 
-        return data;
+        using var cast = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(raw, new[] { numElements }));
+        return cast.ToArray();
     }
 
     /// <summary>
@@ -139,14 +142,17 @@ public class ArrowDataset<T> : IDisposable
         _stream.Position = info.DataOffset + rowOffset;
 
         int totalElements = actualRows * info.ElementsPerRow;
-        var data = new T[totalElements];
+        if (totalElements == 0)
+            return Array.Empty<T>();
 
+        var raw = new double[totalElements];
         for (int i = 0; i < totalElements; i++)
         {
-            data[i] = NumOps.FromDouble(_reader.ReadDouble());
+            raw[i] = _reader.ReadDouble();
         }
 
-        return data;
+        using var cast = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(raw, new[] { totalElements }));
+        return cast.ToArray();
     }
 
     /// <summary>
@@ -211,9 +217,15 @@ public class ArrowDataset<T> : IDisposable
         foreach (var kvp in columns)
         {
             long dataStart = stream.Position;
-            foreach (T value in kvp.Value.Data)
+            var colData = kvp.Value.Data;
+            if (colData.Length > 0)
             {
-                writer.Write(NumOps.ToDouble(value));
+                using var doubles = AiDotNetEngine.Current.TensorCast<T, double>(new Tensor<T>(colData, new[] { colData.Length }));
+                var doubleSpan = doubles.Data.Span;
+                for (int i = 0; i < doubleSpan.Length; i++)
+                {
+                    writer.Write(doubleSpan[i]);
+                }
             }
             offsets.Add((dataStart, stream.Position - dataStart));
         }

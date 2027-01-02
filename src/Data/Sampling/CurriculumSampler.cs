@@ -281,27 +281,34 @@ public class SelfPacedSampler<T> : EpochAdaptiveSamplerBase<T>
     /// <inheritdoc/>
     protected override IEnumerable<int> GetIndicesCore()
     {
+        if (_losses.Length == 0)
+        {
+            yield break;
+        }
+
         double lambdaValue = NumOps.ToDouble(_lambda);
+        using var lossDoubles = AiDotNetEngine.Current.TensorCast<T, double>(
+            new Tensor<T>(_losses, new[] { _losses.Length }));
+        var losses = lossDoubles.ToArray();
 
         // Compute selection weight for each sample
         // Weight = 1 if loss < lambda, 0 otherwise (hard thresholding)
         var eligibleIndices = new List<int>();
-        for (int i = 0; i < _losses.Length; i++)
+        for (int i = 0; i < losses.Length; i++)
         {
-            double loss = NumOps.ToDouble(_losses[i]);
-            if (loss <= lambdaValue)
+            if (losses[i] <= lambdaValue)
             {
                 eligibleIndices.Add(i);
             }
         }
 
         // If too few samples are eligible, include more
-        if (eligibleIndices.Count < _losses.Length / 10) // At least 10%
+        if (eligibleIndices.Count < losses.Length / 10) // At least 10%
         {
             // Sort by loss and take the easiest samples
-            var sortedIndices = Enumerable.Range(0, _losses.Length)
-                .OrderBy(i => NumOps.ToDouble(_losses[i]))
-                .Take(_losses.Length / 10 + 1)
+            var sortedIndices = Enumerable.Range(0, losses.Length)
+                .OrderBy(i => losses[i])
+                .Take(losses.Length / 10 + 1)
                 .ToList();
             eligibleIndices = sortedIndices;
         }

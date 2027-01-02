@@ -100,6 +100,7 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         int seqLen = _options.MaxSequenceLength;
         var featuresData = new int[totalSamples * seqLen];
         var labelsData = new T[totalSamples * _numClasses];
+        double[]? regressionLabelsRaw = isRegression ? new double[totalSamples] : null;
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -108,10 +109,10 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             int featureOffset = i * seqLen;
             Array.Copy(tokenIds, 0, featuresData, featureOffset, seqLen);
 
-            if (isRegression)
+            if (regressionLabelsRaw is not null)
             {
                 // STS-B: store regression score directly (0-5 range)
-                labelsData[i] = NumOps.FromDouble(labelValues[i]);
+                regressionLabelsRaw[i] = labelValues[i];
             }
             else
             {
@@ -123,7 +124,11 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         }
 
         LoadedFeatures = new Tensor<int>(featuresData, new[] { totalSamples, seqLen }).Cast<T>();
-        LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, _numClasses });
+        LoadedLabels = regressionLabelsRaw is not null
+            ? (totalSamples == 0
+                ? new Tensor<T>(new[] { 0, _numClasses })
+                : AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(regressionLabelsRaw, new[] { totalSamples, _numClasses })))
+            : new Tensor<T>(labelsData, new[] { totalSamples, _numClasses });
         InitializeIndices(totalSamples);
     }
 

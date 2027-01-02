@@ -336,13 +336,22 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         int numNodes = nodeFeatures.Count;
         int numFeatures = nodeFeatures.Count > 0 ? nodeFeatures[0].Length : DatasetStats.GetValueOrDefault(_datasetName).features;
 
-        var nodeFeatureTensor = new Tensor<T>([numNodes, numFeatures]);
-        for (int i = 0; i < numNodes; i++)
+        Tensor<T> nodeFeatureTensor;
+        if (numNodes == 0 || numFeatures == 0)
         {
-            for (int j = 0; j < numFeatures && j < nodeFeatures[i].Length; j++)
+            nodeFeatureTensor = new Tensor<T>([numNodes, numFeatures]);
+        }
+        else
+        {
+            var nodeFeatureRaw = new double[numNodes * numFeatures];
+            for (int i = 0; i < numNodes; i++)
             {
-                nodeFeatureTensor[i, j] = NumOps.FromDouble(nodeFeatures[i][j]);
+                int copyLen = Math.Min(numFeatures, nodeFeatures[i].Length);
+                Array.Copy(nodeFeatures[i], 0, nodeFeatureRaw, i * numFeatures, copyLen);
             }
+
+            nodeFeatureTensor = AiDotNetEngine.Current.TensorCast<double, T>(
+                new Tensor<double>(nodeFeatureRaw, new[] { numNodes, numFeatures }));
         }
 
         var edgeIndex = GraphTensorHelper.EdgeIndex<T>(edges);
@@ -651,15 +660,23 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
 
             // Build node features
             int numFeatures = allNodeFeatures.Count > nodeStart ? allNodeFeatures[nodeStart].Length : 9;
-            var nodeFeatures = new Tensor<T>([nodeCount, numFeatures]);
-
-            for (int i = 0; i < nodeCount && nodeStart + i < allNodeFeatures.Count; i++)
+            Tensor<T> nodeFeatures;
+            if (nodeCount == 0 || numFeatures == 0)
             {
-                var features = allNodeFeatures[nodeStart + i];
-                for (int j = 0; j < numFeatures && j < features.Length; j++)
+                nodeFeatures = new Tensor<T>([nodeCount, numFeatures]);
+            }
+            else
+            {
+                var nodeFeaturesRaw = new double[nodeCount * numFeatures];
+                for (int i = 0; i < nodeCount && nodeStart + i < allNodeFeatures.Count; i++)
                 {
-                    nodeFeatures[i, j] = NumOps.FromDouble(features[j]);
+                    var features = allNodeFeatures[nodeStart + i];
+                    int copyLen = Math.Min(numFeatures, features.Length);
+                    Array.Copy(features, 0, nodeFeaturesRaw, i * numFeatures, copyLen);
                 }
+
+                nodeFeatures = AiDotNetEngine.Current.TensorCast<double, T>(
+                    new Tensor<double>(nodeFeaturesRaw, new[] { nodeCount, numFeatures }));
             }
 
             // Build edge index

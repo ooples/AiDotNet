@@ -362,14 +362,14 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         _numClasses = classLabels.Count;
 
         // Build node features tensor
-        var nodeFeatures = new Tensor<T>([numNodes, numFeatures]);
+        var nodeFeaturesRaw = new double[numNodes * numFeatures];
         for (int i = 0; i < numNodes; i++)
         {
-            for (int j = 0; j < numFeatures; j++)
-            {
-                nodeFeatures[i, j] = NumOps.FromDouble(features[i][j]);
-            }
+            Array.Copy(features[i], 0, nodeFeaturesRaw, i * numFeatures, numFeatures);
         }
+        var nodeFeatures = numNodes == 0 || numFeatures == 0
+            ? new Tensor<T>([numNodes, numFeatures])
+            : AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(nodeFeaturesRaw, new[] { numNodes, numFeatures }));
 
         // Build edge index tensor (COO format)
         var edgeIndex = GraphTensorHelper.EdgeIndex<T>(edges);

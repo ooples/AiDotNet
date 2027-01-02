@@ -118,16 +118,16 @@ public class MemoryMappedDataset<T> : IDisposable
         if (index < 0 || index >= _numSamples)
             throw new ArgumentOutOfRangeException(nameof(index), $"Index must be in [0, {_numSamples - 1}].");
 
-        var data = new T[_elementsPerSample];
+        var raw = new double[_elementsPerSample];
         long baseOffset = HeaderSize + (long)index * _elementsPerSample * ElementSize;
 
         for (int i = 0; i < _elementsPerSample; i++)
         {
-            double value = _accessor.ReadDouble(baseOffset + (long)i * ElementSize);
-            data[i] = NumOps.FromDouble(value);
+            raw[i] = _accessor.ReadDouble(baseOffset + (long)i * ElementSize);
         }
 
-        return data;
+        using var cast = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(raw, new[] { _elementsPerSample }));
+        return cast.ToArray();
     }
 
     /// <summary>
@@ -254,11 +254,11 @@ public class MemoryMappedDataset<T> : IDisposable
         writer.Write(elementsPerSample);
 
         // Write data as doubles
-        var dataSpan = data.Data.Span;
-        for (int i = 0; i < dataSpan.Length; i++)
+        using var doubles = AiDotNetEngine.Current.TensorCast<T, double>(data);
+        var doubleSpan = doubles.Data.Span;
+        for (int i = 0; i < doubleSpan.Length; i++)
         {
-            double value = NumOps.ToDouble(dataSpan[i]);
-            writer.Write(value);
+            writer.Write(doubleSpan[i]);
         }
     }
 

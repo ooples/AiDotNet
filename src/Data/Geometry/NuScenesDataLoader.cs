@@ -104,8 +104,8 @@ public class NuScenesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
 
         _sampleCount = totalSamples;
         int featureSize = _options.PointsPerSample * _channels;
-        var featuresData = new T[totalSamples * featureSize];
-        var labelsData = new T[totalSamples];
+        var featuresRaw = new double[totalSamples * featureSize];
+        var labelsRaw = new double[totalSamples];
 
         // nuScenes typically has 5 floats per point: x, y, z, intensity, ring_index
         int floatsPerPoint = 5;
@@ -156,19 +156,21 @@ public class NuScenesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
                 {
                     if (byteBase + (c + 1) * bytesPerFloat <= bytes.Length)
                     {
-                        float val = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
-                        featuresData[featureOffset + p * _channels + c] = NumOps.FromDouble(val);
+                        featuresRaw[featureOffset + p * _channels + c] = BitConverter.ToSingle(bytes, byteBase + c * bytesPerFloat);
                     }
                 }
             }
 
             // Parse label for this frame
-            labelsData[i] = NumOps.FromDouble(
-                ParseNuScenesLabel(labelDir, binFiles[i], useLidarseg));
+            labelsRaw[i] = ParseNuScenesLabel(labelDir, binFiles[i], useLidarseg);
         }
 
-        LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, featureSize });
-        LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, 1 });
+        LoadedFeatures = totalSamples == 0
+            ? new Tensor<T>(new[] { 0, featureSize })
+            : AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(featuresRaw, new[] { totalSamples, featureSize }));
+        LoadedLabels = totalSamples == 0
+            ? new Tensor<T>(new[] { 0, 1 })
+            : AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(labelsRaw, new[] { totalSamples, 1 }));
         InitializeIndices(totalSamples);
     }
 

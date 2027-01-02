@@ -109,11 +109,10 @@ internal static class VisionLoaderHelper
     /// </summary>
     private static T[] LoadRawFallback<T>(string filePath, int targetHeight, int targetWidth, int channels, bool normalize)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
         byte[] fileBytes = File.ReadAllBytes(filePath);
 
         int totalPixels = targetHeight * targetWidth * channels;
-        var pixels = new T[totalPixels];
+        var raw = new double[totalPixels];
 
         // Estimate source dimensions from byte count (assume square, 3 channels)
         int srcTotal = fileBytes.Length;
@@ -134,11 +133,12 @@ internal static class VisionLoaderHelper
                     int srcIdx = (srcY * srcSide + srcX) * srcChannels + Math.Min(c, srcChannels - 1);
                     double value = srcIdx < fileBytes.Length ? fileBytes[srcIdx] : 0;
                     if (normalize) value /= 255.0;
-                    pixels[(y * targetWidth + x) * channels + c] = numOps.FromDouble(value);
+                    raw[(y * targetWidth + x) * channels + c] = value;
                 }
             }
         }
 
-        return pixels;
+        using var cast = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(raw, new[] { totalPixels }));
+        return cast.ToArray();
     }
 }

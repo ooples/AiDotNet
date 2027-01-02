@@ -136,7 +136,7 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         _sampleCount = totalSamples;
         int pixelsPerImage = _imageSize * _imageSize * 3;
         var featuresData = new T[totalSamples * pixelsPerImage];
-        var labelsData = new T[totalSamples * _maxDetections * 5];
+        var labelsRaw = new double[totalSamples * _maxDetections * 5];
 
         for (int i = 0; i < totalSamples; i++)
         {
@@ -186,18 +186,20 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
                         double ymax = double.Parse(bndbox.Element("ymax")?.Value ?? "0", System.Globalization.CultureInfo.InvariantCulture) / imgHeight;
 
                         int dOffset = labelOffset + d * 5;
-                        labelsData[dOffset + 0] = NumOps.FromDouble(classIdx);
-                        labelsData[dOffset + 1] = NumOps.FromDouble(xmin);
-                        labelsData[dOffset + 2] = NumOps.FromDouble(ymin);
-                        labelsData[dOffset + 3] = NumOps.FromDouble(xmax - xmin); // width
-                        labelsData[dOffset + 4] = NumOps.FromDouble(ymax - ymin); // height
+                        labelsRaw[dOffset + 0] = classIdx;
+                        labelsRaw[dOffset + 1] = xmin;
+                        labelsRaw[dOffset + 2] = ymin;
+                        labelsRaw[dOffset + 3] = xmax - xmin; // width
+                        labelsRaw[dOffset + 4] = ymax - ymin; // height
                     }
                 }
             }
         }
 
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, _imageSize, _imageSize, 3 });
-        LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, _maxDetections, 5 });
+        LoadedLabels = totalSamples == 0
+            ? new Tensor<T>(new[] { 0, _maxDetections, 5 })
+            : AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(labelsRaw, new[] { totalSamples, _maxDetections, 5 }));
         InitializeIndices(totalSamples);
     }
 

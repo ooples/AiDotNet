@@ -1181,14 +1181,19 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
     {
         if (isRegression)
         {
-            var labels = new Tensor<T>([numGraphs, numTargets]);
+            if (numGraphs == 0 || numTargets == 0)
+            {
+                return new Tensor<T>([numGraphs, numTargets]);
+            }
+
+            var raw = new double[numGraphs * numTargets];
             for (int i = 0; i < numGraphs; i++)
             {
                 // Continuous property values (e.g., energy, dipole moment)
-                labels[i, 0] = NumOps.FromDouble(random.NextDouble() * 10.0 - 5.0);
+                raw[i * numTargets] = random.NextDouble() * 10.0 - 5.0;
             }
 
-            return labels;
+            return AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(raw, new[] { numGraphs, numTargets }));
         }
 
         // Binary classification (e.g., toxic/non-toxic): draw the class ids (same RNG order), then one-hot

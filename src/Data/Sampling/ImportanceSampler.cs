@@ -501,10 +501,20 @@ public class ActiveLearningSampler<T> : DataSamplerBase
 
     private IEnumerable<int> SelectByUncertainty(List<int> candidates, int numToSelect)
     {
+        if (candidates.Count == 0 || numToSelect <= 0 || _uncertaintyScores.Length == 0)
+        {
+            return Enumerable.Empty<int>();
+        }
+
+        using var scoreDoubles = AiDotNetEngine.Current.TensorCast<T, double>(
+            new Tensor<T>(_uncertaintyScores, new[] { _uncertaintyScores.Length }));
+        var scores = scoreDoubles.ToArray();
+
         // Sort by uncertainty (descending) and take top N
         return candidates
-            .OrderByDescending(i => NumOps.ToDouble(_uncertaintyScores[i]))
-            .Take(numToSelect);
+            .OrderByDescending(i => scores[i])
+            .Take(numToSelect)
+            .ToList();
     }
 
     private IEnumerable<int> SelectByDiversity(List<int> candidates, int numToSelect)

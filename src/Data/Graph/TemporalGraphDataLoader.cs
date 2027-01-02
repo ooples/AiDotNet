@@ -143,41 +143,82 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
 
         var hashEmbeddings = HashEmbeddings(hashNodes.ToArray(), halfNodeDim);
 
+        // Bulk-convert loaded node features and edge features to T once outside the sample loop.
+        var nodeFeatureDataMap = new Dictionary<int, T[]>(nodeFeatureMap.Count);
+        if (nodeFeatureMap.Count > 0 && halfNodeDim > 0)
+        {
+            var nodeIds = new int[nodeFeatureMap.Count];
+            var allNodeRaw = new double[nodeFeatureMap.Count * halfNodeDim];
+            int idx = 0;
+            foreach (var kvp in nodeFeatureMap)
+            {
+                nodeIds[idx] = kvp.Key;
+                int copyLen = Math.Min(halfNodeDim, kvp.Value.Length);
+                Array.Copy(kvp.Value, 0, allNodeRaw, idx * halfNodeDim, copyLen);
+                idx++;
+            }
+
+            using var allNodeCast = AiDotNetEngine.Current.TensorCast<double, T>(
+                new Tensor<double>(allNodeRaw, new[] { nodeFeatureMap.Count * halfNodeDim }));
+            var allNodeData = allNodeCast.ToArray();
+            for (int n = 0; n < nodeIds.Length; n++)
+            {
+                var row = new T[halfNodeDim];
+                Array.Copy(allNodeData, n * halfNodeDim, row, 0, halfNodeDim);
+                nodeFeatureDataMap[nodeIds[n]] = row;
+            }
+        }
+
+        T[] edgeFeaturesAll = Array.Empty<T>();
+        if (totalSamples > 0 && edgeFeatDim > 0)
+        {
+            var edgeRaw = new double[totalSamples * edgeFeatDim];
+            for (int i = 0; i < totalSamples; i++)
+            {
+                Array.Copy(interactions[i].edgeFeats, 0, edgeRaw, i * edgeFeatDim, edgeFeatDim);
+            }
+
+            using var edgeCast = AiDotNetEngine.Current.TensorCast<double, T>(
+                new Tensor<double>(edgeRaw, new[] { totalSamples * edgeFeatDim }));
+            edgeFeaturesAll = edgeCast.ToArray();
+        }
+
         for (int i = 0; i < totalSamples; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (src, dst, _, label, edgeFeats) = interactions[i];
+            var (src, dst, _, label, _) = interactions[i];
 
             int featOff = i * totalFeatDim;
 
             // Node features: concatenate source and destination (split dim evenly)
             int halfNode = nodeFeatDim / 2;
-            if (nodeFeatureMap.TryGetValue(src, out var srcFeats))
+            if (halfNode > 0)
             {
-                for (int f = 0; f < Math.Min(halfNode, srcFeats.Length); f++)
-                    featuresData[featOff + f] = NumOps.FromDouble(srcFeats[f]);
-            }
-            else
-            {
-                // Simple hash embedding for unknown nodes
-                if (halfNode > 0)
+                if (nodeFeatureDataMap.TryGetValue(src, out var srcFeats))
+                {
+                    Array.Copy(srcFeats, 0, featuresData, featOff, halfNode);
+                }
+                else
+                {
+                    // Simple hash embedding for unknown nodes
                     Array.Copy(hashEmbeddings, hashRow[src] * halfNode, featuresData, featOff, halfNode);
-            }
+                }
 
-            if (nodeFeatureMap.TryGetValue(dst, out var dstFeats))
-            {
-                for (int f = 0; f < Math.Min(halfNode, dstFeats.Length); f++)
-                    featuresData[featOff + halfNode + f] = NumOps.FromDouble(dstFeats[f]);
-            }
-            else
-            {
-                if (halfNode > 0)
+                if (nodeFeatureDataMap.TryGetValue(dst, out var dstFeats))
+                {
+                    Array.Copy(dstFeats, 0, featuresData, featOff + halfNode, halfNode);
+                }
+                else
+                {
                     Array.Copy(hashEmbeddings, hashRow[dst] * halfNode, featuresData, featOff + halfNode, halfNode);
+                }
             }
 
             // Edge features
-            for (int f = 0; f < edgeFeatDim; f++)
-                featuresData[featOff + nodeFeatDim + f] = NumOps.FromDouble(edgeFeats[f]);
+            if (edgeFeatDim > 0)
+            {
+                Array.Copy(edgeFeaturesAll, i * edgeFeatDim, featuresData, featOff + nodeFeatDim, edgeFeatDim);
+            }
 
             labelsData[i] = label;
         }

@@ -139,8 +139,8 @@ public class CsvDataLoader<T> : InputOutputDataLoaderBase<T, Matrix<T>, Vector<T
         _featureCount = columnCount - 1;
 
         // Build features matrix and labels vector
-        var features = new Matrix<T>(_sampleCount, _featureCount);
-        var labels = new Vector<T>(_sampleCount);
+        var featuresRaw = new double[_sampleCount * _featureCount];
+        var labelsRaw = new double[_sampleCount];
 
         for (int row = 0; row < _sampleCount; row++)
         {
@@ -151,21 +151,27 @@ public class CsvDataLoader<T> : InputOutputDataLoaderBase<T, Matrix<T>, Vector<T
                     $"Row {row + startLine + 1} has {rowData.Length} columns, expected {columnCount}.");
             }
 
-            labels[row] = NumOps.FromDouble(rowData[labelCol]);
+            labelsRaw[row] = rowData[labelCol];
 
+            int rowOffset = row * _featureCount;
             int featureIdx = 0;
             for (int col = 0; col < columnCount; col++)
             {
                 if (col != labelCol)
                 {
-                    features[row, featureIdx] = NumOps.FromDouble(rowData[col]);
+                    featuresRaw[rowOffset + featureIdx] = rowData[col];
                     featureIdx++;
                 }
             }
         }
 
-        LoadedFeatures = features;
-        LoadedLabels = labels;
+        using var featuresTensor = AiDotNetEngine.Current.TensorCast<double, T>(
+            new Tensor<double>(featuresRaw, new[] { _sampleCount, _featureCount }));
+        using var labelsTensor = AiDotNetEngine.Current.TensorCast<double, T>(
+            new Tensor<double>(labelsRaw, new[] { _sampleCount }));
+
+        LoadedFeatures = featuresTensor.ToMatrix();
+        LoadedLabels = new Vector<T>(labelsTensor.ToArray());
         InitializeIndices(_sampleCount);
     }
 

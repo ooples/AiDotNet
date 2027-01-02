@@ -326,12 +326,20 @@ public abstract class RLDataLoaderBase<T> : DataLoaderBase<T>, IRLDataLoader<T>
             if (_environment.IsContinuousActionSpace)
             {
                 // Random continuous action in [-1, 1] range
-                var action = new Vector<T>(_environment.ActionSpaceSize);
-                for (int i = 0; i < _environment.ActionSpaceSize; i++)
+                int size = _environment.ActionSpaceSize;
+                if (size == 0)
                 {
-                    action[i] = NumOps.FromDouble(_random.NextDouble() * 2 - 1);
+                    return new Vector<T>(0);
                 }
-                return action;
+
+                var raw = new double[size];
+                for (int i = 0; i < size; i++)
+                {
+                    raw[i] = _random.NextDouble() * 2.0 - 1.0;
+                }
+
+                using var cast = AiDotNetEngine.Current.TensorCast<double, T>(new Tensor<double>(raw, new[] { size }));
+                return new Vector<T>(cast.ToArray());
             }
             else
             {
