@@ -676,13 +676,14 @@ public partial class MANNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             ? RandomHelper.CreateSeededRandom(_mannOptions.RandomSeed.Value)
             : RandomHelper.CreateSeededRandom(0);
 
+        T minVal = NumOps.FromDouble(-0.005);
+        T maxVal = NumOps.FromDouble(0.005);
         for (int i = 0; i < _mannOptions.MemorySize; i++)
         {
-            var key = new Vector<T>(_mannOptions.MemoryKeySize);
-            for (int j = 0; j < _mannOptions.MemoryKeySize; j++)
-            {
-                key[j] = NumOps.FromDouble((random.NextDouble() - 0.5) * 0.01);
-            }
+            var key = _mannOptions.MemoryKeySize > 0
+                ? Engine.TensorRandomUniformRange<T>(
+                    new[] { _mannOptions.MemoryKeySize }, minVal, maxVal, random.Next()).ToVector()
+                : new Vector<T>(0);
 
             var value = new Vector<T>(_mannOptions.MemoryValueSize);
             _memory.Write(i, key, value);

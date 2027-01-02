@@ -84,17 +84,16 @@ public class DynamicTaskSampler<T, TInput, TOutput> : ITaskSampler<T, TInput, TO
         }
 
         // With feedback: track episodes for difficulty scoring
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var difficulties = new T[batchSize];
+        var rawDifficulties = new double[batchSize];
         for (int i = 0; i < batchSize; i++)
         {
             var ep = SampleOne();
             tasks[i] = ep.Task;
             double rawDifficulty = ep.Difficulty ?? _runningMeanLoss;
-            double d = Math.Max(0.0, Math.Min(1.0, rawDifficulty));
-            difficulties[i] = numOps.FromDouble(d);
+            rawDifficulties[i] = Math.Max(0.0, Math.Min(1.0, rawDifficulty));
         }
 
+        var difficulties = new Tensor<double>(rawDifficulties, new[] { batchSize }).Cast<T>().ToArray();
         return new TaskBatch<T, TInput, TOutput>(tasks, BatchingStrategy.Adaptive, difficulties);
     }
 

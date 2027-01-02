@@ -128,20 +128,18 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// </summary>
     protected double ComputeModScale(Vector<T> rep)
     {
-        double norm = 0;
-        for (int i = 0; i < rep.Length; i++) norm += NumOps.ToDouble(rep[i]) * NumOps.ToDouble(rep[i]);
-        norm = Math.Sqrt(norm / Math.Max(rep.Length, 1));
+        double norm = rep.Length > 0
+            ? Math.Sqrt(NumOps.ToDouble(Engine.DotProduct(rep, rep)) / rep.Length)
+            : 0.0;
         return ModScaleBase + ModScaleRange / (1.0 + Math.Exp(-norm + ModScaleSigmoidCenter));
     }
 
     /// <summary>Initializes parameter vector with small random values.</summary>
     protected Vector<T> InitializeParams(int size)
     {
-        var rng = RandomGenerator;
-        var p = new Vector<T>(size);
-        for (int i = 0; i < size; i++)
-            p[i] = NumOps.FromDouble(rng.NextDouble() * 0.1 - 0.05);
-        return p;
+        if (size <= 0) return new Vector<T>(0);
+        return Engine.TensorRandomUniformRange<T>(
+            new[] { size }, NumOps.FromDouble(-0.05), NumOps.FromDouble(0.05), RandomGenerator.Next()).ToVector();
     }
 
     /// <summary>
@@ -150,23 +148,30 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// </summary>
     protected Vector<T> EncodeContextPair(Vector<T> features, Vector<T> labelFeatures)
     {
-        var preActivation = new Vector<T>(RepresentationDim);
         int inputDim = features.Length + labelFeatures.Length;
+        int fLen = Math.Min(features.Length, RepresentationDim);
+        int lLen = Math.Min(labelFeatures.Length, RepresentationDim);
+        if (RepresentationDim <= 0 || EncoderParams.Length == 0 || (fLen == 0 && lLen == 0))
+            return new Vector<T>(Math.Max(0, RepresentationDim));
 
-        for (int i = 0; i < RepresentationDim; i++)
+        int totalNeeded = RepresentationDim * inputDim;
+        int repeats = (totalNeeded + EncoderParams.Length - 1) / EncoderParams.Length;
+        var tiled = Vector<T>.Concatenate(Enumerable.Repeat(EncoderParams, repeats).ToArray())
+            .GetSubVector(0, totalNeeded);
+        var weights = Tensor<T>.FromVector(tiled, new[] { RepresentationDim, inputDim });
+
+        var preActivation = new Vector<T>(RepresentationDim);
+        if (fLen > 0)
         {
-            T sum = NumOps.Zero;
-            for (int j = 0; j < features.Length && j < RepresentationDim; j++)
-            {
-                int paramIdx = (i * inputDim + j) % EncoderParams.Length;
-                sum = NumOps.Add(sum, NumOps.Multiply(features[j], EncoderParams[paramIdx]));
-            }
-            for (int j = 0; j < labelFeatures.Length && j < RepresentationDim; j++)
-            {
-                int paramIdx = (i * inputDim + features.Length + j) % EncoderParams.Length;
-                sum = NumOps.Add(sum, NumOps.Multiply(labelFeatures[j], EncoderParams[paramIdx]));
-            }
-            preActivation[i] = sum;
+            var wf = Engine.TensorSlice(weights, new[] { 0, 0 }, new[] { RepresentationDim, fLen });
+            var fVec = features.Length == fLen ? features : features.GetSubVector(0, fLen);
+            preActivation = Engine.Add(preActivation, Engine.TensorMatMul(wf, Tensor<T>.FromVector(fVec, new[] { fLen, 1 })).ToVector());
+        }
+        if (lLen > 0)
+        {
+            var wl = Engine.TensorSlice(weights, new[] { 0, features.Length }, new[] { RepresentationDim, lLen });
+            var lVec = labelFeatures.Length == lLen ? labelFeatures : labelFeatures.GetSubVector(0, lLen);
+            preActivation = Engine.Add(preActivation, Engine.TensorMatMul(wl, Tensor<T>.FromVector(lVec, new[] { lLen, 1 })).ToVector());
         }
 
         // SIMD tanh on entire vector at once
@@ -178,21 +183,21 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// </summary>
     protected Vector<T> AggregateRepresentations(List<Vector<T>> representations)
     {
-        if (representations.Count == 0)
-            return new Vector<T>(RepresentationDim);
+        if (representations.Count == 0 || RepresentationDim <= 0)
+            return new Vector<T>(Math.Max(0, RepresentationDim));
 
         var agg = new Vector<T>(RepresentationDim);
         foreach (var r in representations)
         {
-            for (int i = 0; i < Math.Min(RepresentationDim, r.Length); i++)
-                agg[i] = NumOps.Add(agg[i], r[i]);
+            int len = Math.Min(RepresentationDim, r.Length);
+            if (len == 0) continue;
+            var slice = len == RepresentationDim
+                ? (r.Length == RepresentationDim ? r : r.GetSubVector(0, RepresentationDim))
+                : Vector<T>.Concatenate(r.GetSubVector(0, len), new Vector<T>(RepresentationDim - len));
+            agg = Engine.Add(agg, slice);
         }
 
-        double invCount = 1.0 / representations.Count;
-        for (int i = 0; i < RepresentationDim; i++)
-            agg[i] = NumOps.Multiply(agg[i], NumOps.FromDouble(invCount));
-
-        return agg;
+        return Engine.Multiply(agg, NumOps.FromDouble(1.0 / representations.Count));
     }
 
     /// <summary>
@@ -202,26 +207,17 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     protected Vector<T> DecodeTarget(Vector<T> representation, Vector<T> targetFeatures)
     {
         int outputDim = Math.Max(1, targetFeatures.Length);
-        var result = new Vector<T>(outputDim);
         int inputDim = representation.Length + targetFeatures.Length;
+        if (inputDim == 0 || DecoderParams.Length == 0)
+            return new Vector<T>(outputDim);
 
-        for (int i = 0; i < outputDim; i++)
-        {
-            double sum = 0;
-            for (int j = 0; j < representation.Length; j++)
-            {
-                int paramIdx = (i * inputDim + j) % DecoderParams.Length;
-                sum += NumOps.ToDouble(representation[j]) * NumOps.ToDouble(DecoderParams[paramIdx]);
-            }
-            for (int j = 0; j < targetFeatures.Length; j++)
-            {
-                int paramIdx = (i * inputDim + representation.Length + j) % DecoderParams.Length;
-                sum += NumOps.ToDouble(targetFeatures[j]) * NumOps.ToDouble(DecoderParams[paramIdx]);
-            }
-            result[i] = NumOps.FromDouble(sum);
-        }
-
-        return result;
+        int totalNeeded = outputDim * inputDim;
+        int repeats = (totalNeeded + DecoderParams.Length - 1) / DecoderParams.Length;
+        var tiled = Vector<T>.Concatenate(Enumerable.Repeat(DecoderParams, repeats).ToArray())
+            .GetSubVector(0, totalNeeded);
+        var weights = Tensor<T>.FromVector(tiled, new[] { outputDim, inputDim });
+        var input = Vector<T>.Concatenate(representation, targetFeatures);
+        return Engine.TensorMatMul(weights, Tensor<T>.FromVector(input, new[] { inputDim, 1 })).ToVector();
     }
 
     /// <summary>
@@ -234,23 +230,22 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// </remarks>
     protected double KLDivergenceGaussian(Vector<T> mean1, Vector<T> logvar1, Vector<T> mean2, Vector<T> logvar2)
     {
-        double kl = 0;
         int dim = Math.Min(mean1.Length, mean2.Length);
+        if (dim == 0) return 0;
 
-        for (int i = 0; i < dim; i++)
-        {
-            double m1 = NumOps.ToDouble(mean1[i]);
-            double lv1 = NumOps.ToDouble(logvar1[i]);
-            double m2 = NumOps.ToDouble(mean2[i]);
-            double lv2 = NumOps.ToDouble(logvar2[i]);
+        var m1 = mean1.Length == dim ? mean1 : mean1.GetSubVector(0, dim);
+        var lv1 = logvar1.Length == dim ? logvar1 : logvar1.GetSubVector(0, dim);
+        var m2 = mean2.Length == dim ? mean2 : mean2.GetSubVector(0, dim);
+        var lv2 = logvar2.Length == dim ? logvar2 : logvar2.GetSubVector(0, dim);
 
-            double v1 = Math.Exp(lv1);
-            double v2 = Math.Exp(lv2);
-
-            kl += 0.5 * (lv2 - lv1) + (v1 + (m1 - m2) * (m1 - m2)) / (2 * v2) - 0.5;
-        }
-
-        return Math.Max(kl, 0);
+        var diff = Engine.Subtract(m1, m2);
+        var v1 = Engine.Exp(lv1);
+        var v2 = Engine.Exp(lv2);
+        var half = NumOps.FromDouble(0.5);
+        var term1 = Engine.Multiply(Engine.Subtract(lv2, lv1), half);
+        var term2 = Engine.Divide(Engine.Add(v1, Engine.Multiply(diff, diff)), Engine.Multiply(v2, NumOps.FromDouble(2.0)));
+        var klVec = Engine.Subtract(Engine.Add(term1, term2), Vector<T>.CreateDefault(dim, half));
+        return Math.Max(NumOps.ToDouble(Engine.Sum(klVec)), 0);
     }
 
     /// <summary>The Gaussian KL divergence of <see cref="KLDivergenceGaussian"/> (for tests).</summary>
@@ -263,16 +258,13 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// </summary>
     protected Vector<T> ReparameterizeSample(Vector<T> mean, Vector<T> logvar)
     {
-        var z = new Vector<T>(mean.Length);
-
-        for (int i = 0; i < mean.Length; i++)
-        {
-            double eps = SampleNormal();
-            double std = Math.Exp(0.5 * NumOps.ToDouble(logvar[i]));
-            z[i] = NumOps.FromDouble(NumOps.ToDouble(mean[i]) + std * eps);
-        }
-
-        return z;
+        if (mean.Length == 0) return new Vector<T>(0);
+        var epsTensor = new Tensor<T>(new[] { mean.Length });
+        Engine.TensorNormalInPlace(epsTensor, 0.0, 1.0, RandomGenerator.Next());
+        var eps = epsTensor.ToVector();
+        var lv = logvar.Length == mean.Length ? logvar : logvar.GetSubVector(0, mean.Length);
+        var std = Engine.Exp(Engine.Multiply(lv, NumOps.FromDouble(0.5)));
+        return Engine.Add(mean, Engine.Multiply(std, eps));
     }
 
     /// <summary>

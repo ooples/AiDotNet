@@ -416,8 +416,9 @@ public partial class SImPaAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 
             // Rademacher directions: one NextDouble per weight, in order; the loop only stores them.
             var delta = new Vector<T>(current.Length);
-            for (int i = 0; i < current.Length; i++)
-                delta[i] = _rng.NextDouble() < 0.5 ? minusOne : plusOne;
+            var deltaSpan = delta.AsWritableSpan();
+            for (int i = 0; i < deltaSpan.Length; i++)
+                deltaSpan[i] = _rng.NextDouble() < 0.5 ? minusOne : plusOne;
 
             double fPlus = SupportLossFor(Along(current, delta, c), task);
             double fMinus = SupportLossFor(Along(current, delta, -c), task);

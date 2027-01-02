@@ -164,6 +164,7 @@ public partial class MbPAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         var losses = new List<T>();
         var embeddingGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
+        T innerRate = NumOps.FromDouble(_algoOptions.InnerLearningRate);
 
         foreach (var task in taskBatch.Tasks)
         {
@@ -181,7 +182,6 @@ public partial class MbPAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             // cumulative; only the transient adaptation in Adapt() is allowed to be fast.
             var supportKeys = EmbedBatch(task.SupportInput);
             var supportTargets = ExtractTargets(task.SupportOutput, supportKeys.Count);
-            T innerRate = NumOps.FromDouble(_algoOptions.InnerLearningRate);
             for (int i = 0; i < supportKeys.Count; i++)
             {
                 var grad = OutputNetworkGradient(_outputParams, supportKeys[i], supportTargets[i], weight: 1.0);
@@ -344,10 +344,15 @@ public partial class MbPAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         var parameters = new Vector<T>(weightCount + _algoOptions.OutputDimension);
 
         // Xavier/Glorot scaling for the linear head; biases stay zero.
-        double scale = Math.Sqrt(2.0 / (_algoOptions.FeatureDimension + _algoOptions.OutputDimension));
-        for (int i = 0; i < weightCount; i++)
+        if (weightCount > 0)
         {
-            parameters[i] = NumOps.FromDouble((RandomGenerator.NextDouble() * 2.0 - 1.0) * scale);
+            double scale = Math.Sqrt(2.0 / (_algoOptions.FeatureDimension + _algoOptions.OutputDimension));
+            var weights = Engine.TensorRandomUniformRange<T>(
+                new[] { weightCount },
+                NumOps.FromDouble(-scale),
+                NumOps.FromDouble(scale),
+                RandomGenerator.Next()).ToVector();
+            weights.AsSpan().CopyTo(parameters.AsWritableSpan().Slice(0, weightCount));
         }
         return parameters;
     }

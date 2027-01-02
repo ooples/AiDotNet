@@ -969,6 +969,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         // Reference: Spall, J.C., IEEE TAC, 1992.
         T epsilon = NumOps.FromDouble(1e-3);
         T twoEpsilon = NumOps.Multiply(epsilon, NumOps.FromDouble(2.0));
+        T plusOne = NumOps.One;
+        T minusOne = NumOps.Negate(NumOps.One);
         var delta = new Vector<T>(parameters.Length);
         int numSamples = 3;
 
@@ -977,8 +979,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         {
             for (int s = 0; s < numSamples; s++)
             {
-                for (int i = 0; i < parameters.Length; i++)
-                    delta[i] = RandomGenerator.NextDouble() < 0.5 ? NumOps.FromDouble(-1.0) : NumOps.FromDouble(1.0);
+                FillRademacher(delta, plusOne, minusOne);
 
                 var eDelta = Engine.Multiply(delta, epsilon);
                 InterfaceGuard.Parameterizable(model).SetParameters(Engine.Add(parameters, eDelta));
@@ -1003,6 +1004,13 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         }
 
         return Engine.Multiply(gradients, NumOps.FromDouble(1.0 / numSamples));
+    }
+
+    private void FillRademacher(Vector<T> target, T plusOne, T minusOne)
+    {
+        var span = target.AsWritableSpan();
+        for (int i = 0; i < span.Length; i++)
+            span[i] = RandomGenerator.NextDouble() < 0.5 ? minusOne : plusOne;
     }
 
     /// <summary>
@@ -1478,17 +1486,14 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             return;
         }
 
-        var current = new Vector<T>(parameters.Length);
-        var gradient = new Vector<T>(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            current[i] = NumOps.FromDouble(parameters[i]);
-            gradient[i] = NumOps.FromDouble(gradients[i]);
-        }
+        if (parameters.Length == 0)
+            return;
+
+        var current = new Tensor<double>(parameters, new[] { parameters.Length }).Cast<T>().ToVector();
+        var gradient = new Tensor<double>(gradients, new[] { gradients.Length }).Cast<T>().ToVector();
 
         var updated = ApplyInnerGradients(current, gradient, innerLearningRate, firstStep);
-        for (int i = 0; i < parameters.Length; i++)
-            parameters[i] = NumOps.ToDouble(updated[i]);
+        Tensor<T>.FromVector(updated).Cast<double>().AsSpan().CopyTo(parameters);
     }
 
     /// <summary>
@@ -1771,6 +1776,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         // Accumulate gradient estimates across multiple perturbation directions
         var gradientAccum = new double[auxParams.Length];
+        var originalParams = auxParams.Clone();
+        T epsilonT = NumOps.FromDouble(epsilon);
         int validSamples = 0;
 
         for (int s = 0; s < numSamples; s++)
@@ -1780,16 +1787,15 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             for (int i = 0; i < auxParams.Length; i++)
                 direction[i] = RandomGenerator.NextDouble() > 0.5 ? 1.0 : -1.0;
 
-            // Perturb parameters: auxParams += epsilon * direction
-            for (int i = 0; i < auxParams.Length; i++)
-                auxParams[i] = NumOps.Add(auxParams[i], NumOps.FromDouble(epsilon * direction[i]));
+            // Perturb parameters: auxParams = originalParams + epsilon * direction
+            var dirVec = new Tensor<double>(direction, new[] { auxParams.Length }).Cast<T>().ToVector();
+            Engine.Add(originalParams, Engine.Multiply(dirVec, epsilonT)).AsSpan().CopyTo(auxParams.AsWritableSpan());
 
             // Compute perturbed loss — delegate reads the now-perturbed aux params
             double perturbedLoss = computeLoss(taskBatch);
 
-            // Restore parameters: auxParams -= epsilon * direction
-            for (int i = 0; i < auxParams.Length; i++)
-                auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(epsilon * direction[i]));
+            // Restore parameters
+            originalParams.AsSpan().CopyTo(auxParams.AsWritableSpan());
 
             if (double.IsNaN(perturbedLoss) || double.IsInfinity(perturbedLoss))
                 continue;
@@ -1830,8 +1836,10 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         }
 
         double stepScale = learningRate * clipScale;
-        for (int i = 0; i < auxParams.Length; i++)
-            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(stepScale * gradientAccum[i]));
+        var updateVec = Engine.Multiply(
+            new Tensor<double>(gradientAccum, new[] { auxParams.Length }).Cast<T>().ToVector(),
+            NumOps.FromDouble(stepScale));
+        Engine.Subtract(auxParams, updateVec).AsSpan().CopyTo(auxParams.AsWritableSpan());
     }
 
     #endregion

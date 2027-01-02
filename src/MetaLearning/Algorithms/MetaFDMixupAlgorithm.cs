@@ -73,6 +73,9 @@ public partial class MetaFDMixupAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
+        if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
+
         var losses = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
@@ -112,10 +115,7 @@ public partial class MetaFDMixupAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
                     double lambda = SampleBeta(_algoOptions.MixupAlpha, _algoOptions.MixupAlpha);
 
                     // Mix gradients: g' = λ*g_task + (1-λ)*g_partner
-                    var partnerGrad = taskGradPool[partner];
-                    taskGrad = Engine.Add(
-                        Engine.Multiply(taskGrad, NumOps.FromDouble(lambda)),
-                        Engine.Multiply(partnerGrad, NumOps.FromDouble(1.0 - lambda)));
+                    taskGrad = MixGradients(taskGrad, taskGradPool[partner], lambda);
                 }
 
                 adaptedParams = ApplyInnerGradients(adaptedParams, taskGrad, _algoOptions.InnerLearningRate, step == 0);
@@ -146,6 +146,11 @@ public partial class MetaFDMixupAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
         var totalLoss = NumOps.Add(ComputeMean(losses), alignmentPenalty);
         return totalLoss;
     }
+
+    private Vector<T> MixGradients(Vector<T> taskGrad, Vector<T> partnerGrad, double lambda)
+        => Engine.Add(
+            Engine.Multiply(taskGrad, NumOps.FromDouble(lambda)),
+            Engine.Multiply(partnerGrad, NumOps.FromDouble(1.0 - lambda)));
 
     /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)

@@ -88,11 +88,11 @@ internal sealed class TapeLstmCell<T>
     /// </summary>
     internal static void InitializeUniform(Vector<T> packed, int offset, int count, int hidden, Random random)
     {
+        if (count <= 0) return;
         double bound = 1.0 / Math.Sqrt(hidden);
-        for (int i = 0; i < count; i++)
-        {
-            packed[offset + i] = Ops.FromDouble((2.0 * random.NextDouble() - 1.0) * bound);
-        }
+        var drawn = AiDotNetEngine.Current.TensorRandomUniformRange<T>(
+            new[] { count }, Ops.FromDouble(-bound), Ops.FromDouble(bound), random.Next()).ToVector();
+        drawn.AsSpan().CopyTo(packed.AsWritableSpan().Slice(offset, count));
     }
 
     /// <summary>Runs an ordinary single-recurrent-input cell over [batch, time, input] from zero state.</summary>

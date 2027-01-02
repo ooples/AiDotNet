@@ -116,7 +116,11 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
+        if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
+
+        var queryLosses = new List<T>(taskBatch.Tasks.Length);
+        double matchingLossSum = 0;
         var metaGradients = new List<Vector<T>>();
         var baseParams = ParamModel.GetParameters();
 
@@ -153,8 +157,8 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
             ParamModel.SetParameters(adaptedParams);
             var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
 
-            var totalLoss = NumOps.Add(queryLoss, NumOps.FromDouble(_algoOptions.MatchingWeight * matchingLoss));
-            losses.Add(totalLoss);
+            queryLosses.Add(queryLoss);
+            matchingLossSum += matchingLoss;
 
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
@@ -170,7 +174,9 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
         // Update denoiser via SPSA
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _denoiserParams, _algoOptions.OuterLearningRate, ComputeAugLoss);
 
-        return ComputeMean(losses);
+        return NumOps.Add(
+            ComputeMean(queryLosses),
+            NumOps.FromDouble(_algoOptions.MatchingWeight * matchingLossSum / taskBatch.Tasks.Length));
     }
 
     /// <inheritdoc/>
@@ -285,47 +291,36 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
         int inputDim = _prototypeDim * 2 + 1;
         int hidden = Math.Max(32, _prototypeDim * 2);
 
-        var input = new double[inputDim];
-        Array.Copy(noisedFeatures, 0, input, 0, _prototypeDim);
-        for (int i = 0; i < _prototypeDim; i++)
-            input[_prototypeDim + i] = NumOps.ToDouble(prototype[i]);
-        input[_prototypeDim * 2] = (double)timestep / _diffusionSteps;
+        var noisedVec = new Tensor<double>(noisedFeatures, new[] { _prototypeDim }).Cast<T>().ToVector();
+        var protoVec = prototype.Length >= _prototypeDim
+            ? prototype.GetSubVector(0, _prototypeDim)
+            : Vector<T>.Concatenate(prototype, new Vector<T>(_prototypeDim - prototype.Length));
+        var input = Vector<T>.Concatenate(
+            noisedVec,
+            protoVec,
+            new Vector<T>(new[] { NumOps.FromDouble((double)timestep / _diffusionSteps) }));
 
         // Hidden layer (ReLU)
         int b1Off = inputDim * hidden;
-        var h = new double[hidden];
-        for (int o = 0; o < hidden; o++)
-        {
-            double sum = 0;
-            for (int i = 0; i < inputDim; i++)
-            {
-                int idx = o * inputDim + i;
-                if (idx < _denoiserParams.Length)
-                    sum += input[i] * NumOps.ToDouble(_denoiserParams[idx]);
-            }
-            if (b1Off + o < _denoiserParams.Length)
-                sum += NumOps.ToDouble(_denoiserParams[b1Off + o]);
-            h[o] = Math.Max(0, sum);
-        }
-
-        // Output layer
         int w2Off = b1Off + hidden;
         int b2Off = w2Off + hidden * _prototypeDim;
-        var output = new double[_prototypeDim];
-        for (int o = 0; o < _prototypeDim; o++)
-        {
-            double sum = 0;
-            for (int i = 0; i < hidden; i++)
-            {
-                int idx = w2Off + o * hidden + i;
-                if (idx < _denoiserParams.Length)
-                    sum += h[i] * NumOps.ToDouble(_denoiserParams[idx]);
-            }
-            if (b2Off + o < _denoiserParams.Length)
-                sum += NumOps.ToDouble(_denoiserParams[b2Off + o]);
-            output[o] = sum;
-        }
-        return output;
+        int totalNeeded = b2Off + _prototypeDim;
+        var denoiser = _denoiserParams.Length >= totalNeeded
+            ? _denoiserParams
+            : Vector<T>.Concatenate(_denoiserParams, new Vector<T>(totalNeeded - _denoiserParams.Length));
+
+        var w1 = Tensor<T>.FromVector(denoiser.GetSubVector(0, b1Off), new[] { hidden, inputDim });
+        var h = Engine.ReLU(Engine.Add(
+            Engine.TensorMatMul(w1, Tensor<T>.FromVector(input, new[] { inputDim, 1 })).ToVector(),
+            denoiser.GetSubVector(b1Off, hidden)));
+
+        // Output layer
+        var w2 = Tensor<T>.FromVector(denoiser.GetSubVector(w2Off, hidden * _prototypeDim), new[] { _prototypeDim, hidden });
+        var outVec = Engine.Add(
+            Engine.TensorMatMul(w2, Tensor<T>.FromVector(h, new[] { hidden, 1 })).ToVector(),
+            denoiser.GetSubVector(b2Off, _prototypeDim));
+
+        return Tensor<T>.FromVector(outVec).Cast<double>().ToArray();
     }
 
     /// <summary>
@@ -334,22 +329,12 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
     /// </summary>
     private double ComputeDistributionMatchingLoss(Vector<T> realFeatures, double[][] syntheticFeatures)
     {
-        if (syntheticFeatures.Length == 0) return 0;
+        if (syntheticFeatures.Length == 0 || _prototypeDim == 0) return 0;
 
-        // Mean matching
+        var realArr = Tensor<T>.FromVector(realFeatures.GetSubVector(0, _prototypeDim)).Cast<double>().ToArray();
+
+        // Mean and variance matching
         double meanLoss = 0;
-        for (int d = 0; d < _prototypeDim; d++)
-        {
-            double synthMean = 0;
-            for (int s = 0; s < syntheticFeatures.Length; s++)
-                synthMean += syntheticFeatures[s][d];
-            synthMean /= syntheticFeatures.Length;
-
-            double diff = NumOps.ToDouble(realFeatures[d]) - synthMean;
-            meanLoss += diff * diff;
-        }
-
-        // Variance matching
         double varLoss = 0;
         for (int d = 0; d < _prototypeDim; d++)
         {
@@ -357,6 +342,9 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
             for (int s = 0; s < syntheticFeatures.Length; s++)
                 synthMean += syntheticFeatures[s][d];
             synthMean /= syntheticFeatures.Length;
+
+            double meanDiff = realArr[d] - synthMean;
+            meanLoss += meanDiff * meanDiff;
 
             double synthVar = 0;
             for (int s = 0; s < syntheticFeatures.Length; s++)
@@ -379,7 +367,9 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
     /// </summary>
     private Vector<T> ModulateWithSynthetic(Vector<T> realGrad, double[][] syntheticFeatures, Vector<T> prototype)
     {
-        if (syntheticFeatures.Length == 0) return realGrad;
+        if (syntheticFeatures.Length == 0 || _prototypeDim == 0) return realGrad;
+
+        var protoArr = Tensor<T>.FromVector(prototype.GetSubVector(0, _prototypeDim)).Cast<double>().ToArray();
 
         // Compute a modulation factor based on agreement between synthetic and real features
         double agreement = 0;
@@ -387,19 +377,14 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
         {
             double dot = 0;
             for (int d = 0; d < _prototypeDim; d++)
-                dot += syntheticFeatures[s][d] * NumOps.ToDouble(prototype[d]);
+                dot += syntheticFeatures[s][d] * protoArr[d];
             agreement += dot;
         }
         agreement /= (double)syntheticFeatures.Length * _prototypeDim;
 
         // Scale gradient: higher agreement → more confidence in gradient direction
         double scale = 1.0 + 0.1 * Math.Tanh(agreement);
-        var modulated = new Vector<T>(realGrad.Length);
-        T scaleT = NumOps.FromDouble(scale);
-        for (int d = 0; d < realGrad.Length; d++)
-            modulated[d] = NumOps.Multiply(realGrad[d], scaleT);
-
-        return modulated;
+        return Engine.Multiply(realGrad, NumOps.FromDouble(scale));
     }
 
     private double ComputeAugLoss(TaskBatch<T, TInput, TOutput> taskBatch)
@@ -446,7 +431,9 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
 
     private void InitGaussian(Vector<T> v, double stdDev)
     {
-        for (int i = 0; i < v.Length; i++)
-            v[i] = NumOps.FromDouble(SampleNormal() * stdDev);
+        if (v.Length == 0) return;
+        var noise = new Tensor<T>(new[] { v.Length });
+        Engine.TensorNormalInPlace(noise, 0.0, stdDev, RandomGenerator.Next());
+        noise.AsSpan().CopyTo(v.AsWritableSpan());
     }
 }

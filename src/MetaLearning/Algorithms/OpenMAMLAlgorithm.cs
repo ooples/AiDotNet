@@ -105,48 +105,18 @@ public partial class OpenMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
+        if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
+        if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
+
         var metaGradients = new List<Vector<T>>();
         var losses = new List<T>();
         var initParams = ParamModel.GetParameters();
 
         foreach (var task in taskBatch.Tasks)
         {
-            // Inner loop (MAML-style adaptation)
-            ParamModel.SetParameters(initParams);
-            for (int step = 0; step < _openMAMLOptions.AdaptationSteps; step++)
-            {
-                var innerGrad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
-                var adapted = ApplyInnerGradients(ParamModel.GetParameters(), innerGrad, _openMAMLOptions.InnerLearningRate, step == 0);
-                ParamModel.SetParameters(adapted);
-            }
-
-            // Query evaluation with open-set awareness
-            var queryPred = MetaModel.Predict(task.QueryInput);
-            var queryLoss = ComputeLossFromOutput(queryPred, task.QueryOutput);
-
-            // Open-set confidence penalty: for a fraction of tasks, penalize overconfident
-            // predictions to encourage calibrated outputs for OOD detection at test time
-            double lossVal = NumOps.ToDouble(queryLoss);
-            var queryGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
-            if (_openMAMLOptions.OpenSetTaskFraction > 0 &&
-                RandomGenerator.NextDouble() < _openMAMLOptions.OpenSetTaskFraction)
-            {
-                var queryFeatures = ConvertToVector(queryPred);
-                if (queryFeatures != null && queryFeatures.Length > 0)
-                {
-                    // threshold * (1 - H / log(classes)), H being the mean entropy of one query's class probabilities.
-                    // The outer step descends the same penalty the loss reports.
-                    int rows = ClassifierOutputs<T>.RowCount(task.QueryInput);
-                    double maxEntropy = Math.Log(Math.Max(queryFeatures.Length / Math.Max(rows, 1), 2));
-                    double threshold = _openMAMLOptions.OpenSetThreshold;
-                    var penalty = PredictionEntropy(rows, conditionalWeight: -threshold / maxEntropy, marginalWeight: 0);
-                    lossVal += threshold + NumOps.ToDouble(penalty.CalculateLoss(queryFeatures, queryFeatures));
-                    queryGradient = Engine.Add(
-                        queryGradient, ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, penalty));
-                }
-            }
-            losses.Add(NumOps.FromDouble(lossVal));
-            metaGradients.Add(ClipGradients(queryGradient));
+            var (taskLoss, taskGrad) = EvaluateOpenMAMLTask(task, initParams);
+            losses.Add(taskLoss);
+            metaGradients.Add(taskGrad);
         }
 
         // Outer loop update
@@ -155,13 +125,53 @@ public partial class OpenMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return ComputeMean(losses);
     }
 
+    private (T Loss, Vector<T> Gradient) EvaluateOpenMAMLTask(
+        IMetaLearningTask<T, TInput, TOutput> task,
+        Vector<T> initParams)
+    {
+        // Inner loop (MAML-style adaptation)
+        ParamModel.SetParameters(initParams);
+        for (int step = 0; step < _openMAMLOptions.AdaptationSteps; step++)
+        {
+            var innerGrad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+            var adapted = ApplyInnerGradients(ParamModel.GetParameters(), innerGrad, _openMAMLOptions.InnerLearningRate, step == 0);
+            ParamModel.SetParameters(adapted);
+        }
+
+        // Query evaluation with open-set awareness
+        var queryPred = MetaModel.Predict(task.QueryInput);
+        var queryLoss = ComputeLossFromOutput(queryPred, task.QueryOutput);
+
+        // Open-set confidence penalty: for a fraction of tasks, penalize overconfident
+        // predictions to encourage calibrated outputs for OOD detection at test time
+        double lossVal = NumOps.ToDouble(queryLoss);
+        var queryGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
+        if (_openMAMLOptions.OpenSetTaskFraction > 0 &&
+            RandomGenerator.NextDouble() < _openMAMLOptions.OpenSetTaskFraction)
+        {
+            var queryFeatures = ConvertToVector(queryPred);
+            if (queryFeatures != null && queryFeatures.Length > 0)
+            {
+                // threshold * (1 - H / log(classes)), H being the mean entropy of one query's class probabilities.
+                // The outer step descends the same penalty the loss reports.
+                int rows = ClassifierOutputs<T>.RowCount(task.QueryInput);
+                double maxEntropy = Math.Log(Math.Max(queryFeatures.Length / Math.Max(rows, 1), 2));
+                double threshold = _openMAMLOptions.OpenSetThreshold;
+                var penalty = PredictionEntropy(rows, conditionalWeight: -threshold / maxEntropy, marginalWeight: 0);
+                lossVal += threshold + NumOps.ToDouble(penalty.CalculateLoss(queryFeatures, queryFeatures));
+                queryGradient = Engine.Add(
+                    queryGradient, ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, penalty));
+            }
+        }
+
+        return (NumOps.FromDouble(lossVal), ClipGradients(queryGradient));
+    }
+
     /// <inheritdoc/>
     public override IModel<TInput, TOutput, ModelMetadata<T>> Adapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         var initParams = ParamModel.GetParameters();
-        var adaptedParams = new Vector<T>(initParams.Length);
-        for (int i = 0; i < initParams.Length; i++)
-            adaptedParams[i] = initParams[i];
+        var adaptedParams = initParams.Clone();
 
         ParamModel.SetParameters(adaptedParams);
 
