@@ -50,9 +50,11 @@ public static partial class LayerHelper<T>
 
         public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
         {
-            var span = weights.AsWritableSpan();
-            for (int i = 0; i < span.Length; i++)
-                span[i] = NumOps.FromDouble((Random.NextDouble() * 2.0 - 1.0) * _weightBound);
+            int length = weights.Length;
+            var raw = new double[length];
+            for (int i = 0; i < length; i++)
+                raw[i] = (Random.NextDouble() * 2.0 - 1.0) * _weightBound;
+            new Tensor<double>(raw, weights.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(weights.AsWritableSpan());
         }
 
         public override void InitializeBiases(Tensor<T> biases)

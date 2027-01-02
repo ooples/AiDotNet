@@ -52,7 +52,8 @@ internal sealed class TorchStateDictLoader<T>
     {
         if (target.Length != values.Length)
             throw new InvalidOperationException($"'{name}': the layer holds {target.Length} values, the checkpoint {values.Length}.");
-        for (int i = 0; i < values.Length; i++) target.SetFlat(i, NumOps.FromDouble(values[i]));
+        var converted = new Tensor<double>(values, target.Shape.ToArray()).Cast<T>();
+        converted.AsSpan().CopyTo(target.AsWritableSpan());
         _engine.InvalidatePersistentTensor(target);
     }
 
