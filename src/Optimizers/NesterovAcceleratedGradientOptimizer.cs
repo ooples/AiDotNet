@@ -432,6 +432,49 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
             float mom = (float)momentum;
 
             int i = 0;
+#if NET8_0_OR_GREATER
+            bool useFma = System.Runtime.Intrinsics.X86.Fma.IsSupported
+                || System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
+            if (System.Runtime.Intrinsics.X86.Fma.IsSupported && length >= System.Runtime.Intrinsics.Vector256<float>.Count)
+            {
+                int vecLen = System.Runtime.Intrinsics.Vector256<float>.Count;
+                int limit = length - vecLen;
+                var vNegLr = System.Runtime.Intrinsics.Vector256.Create(-lr);
+                var vMom = System.Runtime.Intrinsics.Vector256.Create(mom);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref pA[pO], (nuint)i);
+                    var vg = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref gA[gO], (nuint)i);
+                    var vv = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref vA[vO], (nuint)i);
+
+                    vv = vMom * vv + vg;
+                    System.Runtime.Intrinsics.Vector256.StoreUnsafe(vv, ref vA[vO], (nuint)i);
+                    var vu = vg + vMom * vv;
+                    System.Runtime.Intrinsics.Vector256.StoreUnsafe(System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(vNegLr, vu, vp), ref pA[pO], (nuint)i);
+                }
+            }
+            else if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && length >= System.Runtime.Intrinsics.Vector128<float>.Count)
+            {
+                int vecLen = System.Runtime.Intrinsics.Vector128<float>.Count;
+                int limit = length - vecLen;
+                var vNegLr = System.Runtime.Intrinsics.Vector128.Create(-lr);
+                var vMom = System.Runtime.Intrinsics.Vector128.Create(mom);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref pA[pO], (nuint)i);
+                    var vg = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref gA[gO], (nuint)i);
+                    var vv = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref vA[vO], (nuint)i);
+
+                    vv = vMom * vv + vg;
+                    System.Runtime.Intrinsics.Vector128.StoreUnsafe(vv, ref vA[vO], (nuint)i);
+                    var vu = vg + vMom * vv;
+                    System.Runtime.Intrinsics.Vector128.StoreUnsafe(System.Runtime.Intrinsics.Arm.AdvSimd.FusedMultiplyAdd(vp, vNegLr, vu), ref pA[pO], (nuint)i);
+                }
+            }
+            else
+#endif
             if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
             {
                 int vecLen = System.Numerics.Vector<float>.Count;
@@ -455,7 +498,12 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
                 float g = gA[gO + i];
                 float vi = mom * vA[vO + i] + g;
                 vA[vO + i] = vi;
-                pA[pO + i] -= lr * (g + mom * vi);
+                float u = g + mom * vi;
+#if NET8_0_OR_GREATER
+                pA[pO + i] = useFma ? MathF.FusedMultiplyAdd(-lr, u, pA[pO + i]) : pA[pO + i] - lr * u;
+#else
+                pA[pO + i] -= lr * u;
+#endif
             }
         }
         else if (typeof(T) == typeof(double))
@@ -467,6 +515,49 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
                 return false;
 
             int i = 0;
+#if NET8_0_OR_GREATER
+            bool useFma = System.Runtime.Intrinsics.X86.Fma.IsSupported
+                || System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
+            if (System.Runtime.Intrinsics.X86.Fma.IsSupported && length >= System.Runtime.Intrinsics.Vector256<double>.Count)
+            {
+                int vecLen = System.Runtime.Intrinsics.Vector256<double>.Count;
+                int limit = length - vecLen;
+                var vNegLr = System.Runtime.Intrinsics.Vector256.Create(-learningRate);
+                var vMom = System.Runtime.Intrinsics.Vector256.Create(momentum);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref pA[pO], (nuint)i);
+                    var vg = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref gA[gO], (nuint)i);
+                    var vv = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref vA[vO], (nuint)i);
+
+                    vv = vMom * vv + vg;
+                    System.Runtime.Intrinsics.Vector256.StoreUnsafe(vv, ref vA[vO], (nuint)i);
+                    var vu = vg + vMom * vv;
+                    System.Runtime.Intrinsics.Vector256.StoreUnsafe(System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(vNegLr, vu, vp), ref pA[pO], (nuint)i);
+                }
+            }
+            else if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && length >= System.Runtime.Intrinsics.Vector128<double>.Count)
+            {
+                int vecLen = System.Runtime.Intrinsics.Vector128<double>.Count;
+                int limit = length - vecLen;
+                var vNegLr = System.Runtime.Intrinsics.Vector128.Create(-learningRate);
+                var vMom = System.Runtime.Intrinsics.Vector128.Create(momentum);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref pA[pO], (nuint)i);
+                    var vg = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref gA[gO], (nuint)i);
+                    var vv = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref vA[vO], (nuint)i);
+
+                    vv = vMom * vv + vg;
+                    System.Runtime.Intrinsics.Vector128.StoreUnsafe(vv, ref vA[vO], (nuint)i);
+                    var vu = vg + vMom * vv;
+                    System.Runtime.Intrinsics.Vector128.StoreUnsafe(System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.FusedMultiplyAdd(vp, vNegLr, vu), ref pA[pO], (nuint)i);
+                }
+            }
+            else
+#endif
             if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
             {
                 int vecLen = System.Numerics.Vector<double>.Count;
@@ -490,7 +581,12 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
                 double g = gA[gO + i];
                 double vi = momentum * vA[vO + i] + g;
                 vA[vO + i] = vi;
-                pA[pO + i] -= learningRate * (g + momentum * vi);
+                double u = g + momentum * vi;
+#if NET8_0_OR_GREATER
+                pA[pO + i] = useFma ? Math.FusedMultiplyAdd(-learningRate, u, pA[pO + i]) : pA[pO + i] - learningRate * u;
+#else
+                pA[pO + i] -= learningRate * u;
+#endif
             }
         }
         else

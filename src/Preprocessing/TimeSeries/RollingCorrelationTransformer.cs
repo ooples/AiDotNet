@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -142,10 +143,8 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                     {
                         case EdgeHandling.NaN:
                             int pairs = CountCorrelationPairs(inputFeatures);
-                            for (int i = 0; i < pairs; i++)
-                            {
-                                output[outT, outputIdx++] = GetNaN();
-                            }
+                            FillRowNaN(output, outT, outputIdx, pairs);
+                            outputIdx += pairs;
                             continue;
 
                         case EdgeHandling.Partial:
@@ -171,15 +170,21 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                 var corrMatrix = ComputeCorrelationMatrix(data, t, effectiveWindow, inputFeatures);
 
                 // Output correlations
+                int pairCount = CountCorrelationPairs(inputFeatures);
+                var pairValues = new double[pairCount];
+                int pairIdx = 0;
                 for (int i = 0; i < inputFeatures; i++)
                 {
                     int jStart = _fullMatrix ? 0 : i + 1;
                     for (int j = jStart; j < inputFeatures; j++)
                     {
                         if (i == j && !_fullMatrix) continue; // Skip diagonal for upper triangle
-                        output[outT, outputIdx++] = NumOps.FromDouble(corrMatrix[i, j]);
+                        pairValues[pairIdx++] = corrMatrix[i, j];
                     }
                 }
+                ConversionsHelper.FromDoubles<T>(pairValues, GetContiguousWritableSpan(output).Slice(outT * outputFeatures + outputIdx, pairCount));
+                output.MarkModified();
+                outputIdx += pairCount;
             }
         }
 
@@ -424,10 +429,8 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                     {
                         case EdgeHandling.NaN:
                             int pairs = CountCorrelationPairs(inputFeatures);
-                            for (int i = 0; i < pairs; i++)
-                            {
-                                output[outT, outputIdx++] = GetNaN();
-                            }
+                            FillRowNaN(output, outT, outputIdx, pairs);
+                            outputIdx += pairs;
                             continue;
 
                         case EdgeHandling.Partial:
@@ -455,17 +458,24 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
                     : windowSize;
                 var corrMatrix = ComputeCorrelationMatrix(data, t, effectiveWindow, inputFeatures);
 
+                int pairCount = CountCorrelationPairs(inputFeatures);
+                var pairValues = new double[pairCount];
+                int pairIdx = 0;
                 for (int i = 0; i < inputFeatures; i++)
                 {
                     int jStart = _fullMatrix ? 0 : i + 1;
                     for (int j = jStart; j < inputFeatures; j++)
                     {
                         if (i == j && !_fullMatrix) continue;
-                        output[outT, outputIdx++] = NumOps.FromDouble(corrMatrix[i, j]);
+                        pairValues[pairIdx++] = corrMatrix[i, j];
                     }
                 }
+                ConversionsHelper.FromDoubles<T>(pairValues, GetContiguousWritableSpan(output).Slice(outT * outputFeatures + outputIdx, pairCount));
+                outputIdx += pairCount;
             }
         });
+
+        output.MarkModified();
 
         // Apply forward fill if needed (sequential post-processing)
         if (Options.EdgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
@@ -601,17 +611,59 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
     private double[] ExtractWindow(Tensor<T> data, int endTime, int feature, int windowSize)
     {
         int startTime = endTime - windowSize + 1;
-        var window = new double[windowSize];
+        int leadingNaNs = startTime < 0 ? Math.Min(windowSize, -startTime) : 0;
+        int validCount = windowSize - leadingNaNs;
+        var result = new double[windowSize];
 
-        for (int i = 0; i < windowSize; i++)
+        for (int i = 0; i < leadingNaNs; i++)
         {
-            int t = startTime + i;
-            window[i] = t < 0
-                ? double.NaN
-                : NumOps.ToDouble(GetValue(data, t, feature));
+            result[i] = double.NaN;
         }
 
-        return window;
+        if (validCount > 0)
+        {
+            int validStart = startTime + leadingNaNs;
+            ReadOnlySpan<T> src;
+            int baseTimeOffset;
+            if (data.IsContiguous)
+            {
+                src = data.AsSpan();
+                baseTimeOffset = validStart;
+            }
+            else
+            {
+                // Materialize only the requested window slice instead of copying the entire tensor
+                src = AiDotNetEngine.Current.TensorNarrow(data, 0, validStart, validCount).Contiguous().AsSpan();
+                baseTimeOffset = 0;
+            }
+
+            double[] converted;
+
+            if (data.Shape.Length == 1)
+            {
+                converted = ConversionsHelper.ToDoubles<T>(src.Slice(baseTimeOffset, validCount));
+            }
+            else
+            {
+                int stride = data.Shape[^1];
+                var temp = new T[validCount];
+                for (int i = 0; i < validCount; i++)
+                {
+                    temp[i] = src[(baseTimeOffset + i) * stride + feature];
+                }
+
+                converted = ConversionsHelper.ToDoubles<T>(temp);
+            }
+
+            if (leadingNaNs == 0)
+            {
+                return converted;
+            }
+
+            Array.Copy(converted, 0, result, leadingNaNs, validCount);
+        }
+
+        return result;
     }
 
     /// <summary>

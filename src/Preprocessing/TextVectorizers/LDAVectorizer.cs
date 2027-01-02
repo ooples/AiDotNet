@@ -151,12 +151,14 @@ public class LDAVectorizer<T> : TextVectorizerBase<T>
         var topicCounts = new int[_nTopics]; // n_k
 
         // Initialize randomly
+        var countValues = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(countMatrix.AsSpan());
         for (int d = 0; d < nDocs; d++)
         {
             var docWordTopics = new List<int>();
+            int rowOffset = d * nWords;
             for (int w = 0; w < nWords; w++)
             {
-                int count = (int)NumOps.ToDouble(countMatrix[d, w]);
+                int count = (int)countValues[rowOffset + w];
                 for (int c = 0; c < count; c++)
                 {
                     int topic = random.Next(_nTopics);
@@ -301,13 +303,15 @@ public class LDAVectorizer<T> : TextVectorizerBase<T>
         // Use variational inference for new documents
         var result = new double[nDocs, _nTopics];
 
+        var countValues = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(countMatrix.AsSpan());
         for (int d = 0; d < nDocs; d++)
         {
             // Compute document length (total token count)
             double docLength = 0;
+            int rowOffset = d * nWords;
             for (int w = 0; w < nWords; w++)
             {
-                docLength += NumOps.ToDouble(countMatrix[d, w]);
+                docLength += countValues[rowOffset + w];
             }
 
             // Initialize topic proportions uniformly based on document length
@@ -328,7 +332,7 @@ public class LDAVectorizer<T> : TextVectorizerBase<T>
 
                 for (int w = 0; w < nWords; w++)
                 {
-                    double count = NumOps.ToDouble(countMatrix[d, w]);
+                    double count = countValues[rowOffset + w];
                     if (count == 0) continue;
 
                     // Compute phi (topic assignment probabilities for this word)
@@ -378,16 +382,19 @@ public class LDAVectorizer<T> : TextVectorizerBase<T>
         }
 
         // Convert to output type
-        var output = new T[nDocs, _nTopics];
+        var flat = new double[nDocs * _nTopics];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * _nTopics;
             for (int j = 0; j < _nTopics; j++)
             {
-                output[i, j] = NumOps.FromDouble(result[i, j]);
+                flat[rowOffset + j] = result[i, j];
             }
         }
 
-        return new Matrix<T>(output);
+        var output = new Matrix<T>(nDocs, _nTopics);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(flat, output.AsWritableSpan());
+        return output;
     }
 
     /// <summary>

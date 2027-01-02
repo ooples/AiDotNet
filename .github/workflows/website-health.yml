@@ -118,7 +118,8 @@ jobs:
           fail=0
           for dir in supabase/functions/*/; do
             fn=$(basename "$dir")
-            [ "$fn" = _shared ] && continue
+            # Match deploy-website.yml: skip shared helpers and preview-only edge functions.
+            case "$fn" in _shared|*-preview) continue ;; esac
             entry=$(jq -c --arg f "$fn" '.[] | select(.slug == $f)' deployed.json)
             if [ -z "$entry" ]; then echo "::error::$fn is in the repo but not deployed"; fail=1; continue; fi
             status=$(jq -r .status <<<"$entry")

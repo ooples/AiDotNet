@@ -132,4 +132,75 @@ public class SearchedTrainingTests
         var backwards = ErrorOfRate((await SearchAsync(maximize: false, Rates.AsEnumerable().Reverse())).Search);
         foreach (double rate in Rates) Assert.Equal(forwards[rate], backwards[rate], 10);
     }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailingHyperparameterSearch_SurfacesTrialFailureInsteadOfSwallowing()
+    {
+        var (x, y) = Data();
+        var space = new HyperparameterSearchSpace();
+        space.AddContinuous("learning_rate", 1e-3, 1e-2);
+        var network = Network();
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new ThrowingTrialOptimizer(network));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            builder.ConfigureHyperparameterOptimizer(
+                new RandomSearchOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, seed: 7),
+                space,
+                nTrials: 2).BuildAsync(x, y));
+
+        Assert.Contains("The hyperparameter search failed", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("simulated trial failure", ex.Message, StringComparison.Ordinal);
+        var inner = Assert.IsType<FormatException>(ex.InnerException);
+        Assert.Contains("simulated trial failure", inner.Message, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailingHyperparameterOptimizer_PropagatesDirectException()
+    {
+        var (x, y) = Data();
+        var space = new HyperparameterSearchSpace();
+        space.AddContinuous("learning_rate", 1e-3, 1e-2);
+        var (builder, _) = Configured(0.01);
+
+        var failingSearch = new DirectlyThrowingSearch();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            builder.ConfigureHyperparameterOptimizer(failingSearch, space, nTrials: 1).BuildAsync(x, y));
+
+        Assert.Equal("direct search failure", ex.Message);
+    }
+
+    private sealed class ThrowingTrialOptimizer : AdamOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        public ThrowingTrialOptimizer(IFullModel<double, Tensor<double>, Tensor<double>> model)
+            : base(model, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01,
+                MaxIterations = 2,
+                BatchSize = 8,
+                Seed = 5,
+            })
+        {
+        }
+
+        public override OptimizationResult<double, Tensor<double>, Tensor<double>> Optimize(
+            AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>> inputData)
+        {
+            throw new FormatException("simulated trial failure");
+        }
+    }
+
+    private sealed class DirectlyThrowingSearch : RandomSearchOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        public DirectlyThrowingSearch() : base(maximize: false, seed: 7) { }
+
+        public override HyperparameterOptimizationResult<double> Optimize(
+            Func<Dictionary<string, object>, double> objectiveFunction,
+            HyperparameterSearchSpace searchSpace,
+            int nTrials)
+        {
+            throw new InvalidOperationException("direct search failure");
+        }
+    }
 }

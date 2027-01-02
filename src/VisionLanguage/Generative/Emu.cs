@@ -139,10 +139,9 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
         if (IsOnnxMode && OnnxModel is not null)
-            return L2Normalize(OnnxModel.Run(p));
-        var c = p;
+            return L2Normalize(OnnxModel.Run(PreprocessImage(image)));
+        var c = PreprocessPredictImage(image);
         foreach (var l in Layers)
             c = l.Forward(c);
         return L2Normalize(c);
@@ -222,7 +221,7 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
         SetTrainingMode(false);
-        var c = PreprocessImage(input);
+        var c = PreprocessPredictImage(input);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;
@@ -234,6 +233,10 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
     /// <inheritdoc />
     protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
         NormalizeImage(image, _options.ImageMean, _options.ImageStd);
+
+    /// <inheritdoc />
+    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input) =>
+        PreprocessPredictImage(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;

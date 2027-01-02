@@ -176,10 +176,12 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
         int weightCount = options.OutputDimension * options.FeatureDimension;
         _metricHead = new Vector<T>(weightCount + options.OutputDimension);
         double headScale = Math.Sqrt(2.0 / (options.FeatureDimension + options.OutputDimension));
+        var headRaw = new double[weightCount];
         for (int i = 0; i < weightCount; i++)
         {
-            _metricHead[i] = NumOps.FromDouble((RandomGenerator.NextDouble() * 2.0 - 1.0) * headScale);
+            headRaw[i] = (RandomGenerator.NextDouble() * 2.0 - 1.0) * headScale;
         }
+        new Tensor<double>(headRaw, new[] { weightCount }).Cast<T>().Data.Span.CopyTo(_metricHead.AsWritableSpan().Slice(0, weightCount));
     }
 
     #region Meta-training
@@ -344,14 +346,15 @@ public partial class LFTAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
 
         // Rademacher probe direction, the standard SPSA choice. Drawn in master's interleaved
         // (scale, bias) order so the seeded stream is unchanged.
-        var deltaScale = new Vector<T>(c);
-        var deltaBias = new Vector<T>(c);
-        T minusOne = NumOps.FromDouble(-1.0);
+        var rawScale = new double[c];
+        var rawBias = new double[c];
         for (int i = 0; i < c; i++)
         {
-            deltaScale[i] = RandomGenerator.NextDouble() < 0.5 ? minusOne : NumOps.One;
-            deltaBias[i] = RandomGenerator.NextDouble() < 0.5 ? minusOne : NumOps.One;
+            rawScale[i] = RandomGenerator.NextDouble() < 0.5 ? -1.0 : 1.0;
+            rawBias[i] = RandomGenerator.NextDouble() < 0.5 ? -1.0 : 1.0;
         }
+        var deltaScale = new Tensor<double>(rawScale, new[] { c }).Cast<T>().ToVector();
+        var deltaBias = new Tensor<double>(rawBias, new[] { c }).Cast<T>().ToVector();
 
         Vector<T> Shift(Vector<T> baseVec, Vector<T> delta, double sign)
             => Engine.Add(baseVec, Engine.Multiply(delta, NumOps.FromDouble(sign * perturbation)));

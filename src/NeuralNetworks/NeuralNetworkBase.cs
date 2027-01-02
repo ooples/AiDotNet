@@ -19381,7 +19381,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else
         {
-            var attemptScope = !session.IsCommitted ? BeginObjectiveEvaluation(holdStepState: false) : null;
+            // A disabled session declines before it runs anything, so there is nothing to put back.
+            var attemptScope = !session.IsCommitted && !session.IsDisabled
+                ? new ObjectiveEvaluationScope(this, holdStepState: false, everyStep: true) : null;
             try
             {
                 using var fusedAttemptArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
@@ -19392,6 +19394,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             finally
             {
                 attemptScope?.Dispose();
+            }
+
+            if (attemptScope is not null && outcome != Training.FusedStepOutcome.Stepped)
+            {
+                // The generators are back where the refused attempt found them, so the eager step draws for itself and gets
+                // the same values. Handing it the recorded draws as well undid the attempt twice: the step trained on them
+                // without advancing any generator, and the next step drew this step's dropout masks and points again.
+                request.RetryDraws = null;
+                Training.CompiledStepRandom<T>.DisarmReplay(session);
             }
         }
         if (outcome == Training.FusedStepOutcome.Stepped)
@@ -29267,7 +29278,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private static void CollectLayerRandomSeeds(ILayer<T> layer, List<string> seeds)
     {
         if (layer is not Layers.LayerBase<T> baseLayer) return;
-        seeds.Add(baseLayer.RandomSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+        if (baseLayer.RandomSeed is int seed)
+        {
+            string formatted = seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            seeds.Add(baseLayer.RandomSeedCameFromConstructionScope ? formatted + "m" : formatted);
+        }
+        else
+        {
+            seeds.Add(string.Empty);
+        }
         foreach (var sub in baseLayer.GetSubLayers()) CollectLayerRandomSeeds(sub, seeds);
     }
 
@@ -29293,8 +29312,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (layer is not Layers.LayerBase<T> baseLayer || index >= seeds.Length) return;
         string entry = seeds[index++];
-        baseLayer.RandomSeed = int.TryParse(entry, System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out int seed) ? seed : null;
+        bool fromModelScope = entry.EndsWith("m", StringComparison.Ordinal);
+        string number = fromModelScope ? entry.Substring(0, entry.Length - 1) : entry;
+        int? seed = int.TryParse(number, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int parsed) ? parsed : null;
+        if (fromModelScope)
+            baseLayer.AssignModelSeed(seed);
+        else
+            baseLayer.RandomSeed = seed;
         foreach (var sub in baseLayer.GetSubLayers()) ApplyLayerRandomSeeds(sub, seeds, ref index);
     }
 
@@ -30881,11 +30906,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <remarks>
     /// The forward draws what a step draws (a drop-path mask, a set-prediction loss's sampled points), and those draws
     /// advance two kinds of state: each layer's seeded stream and per-step draw counter, and the generators the model
-    /// itself owns (its component stream, a family's training generator that its backbone and loss share by
-    /// reference). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
+    /// itself or one of its parts owns (its component stream, a family's training generator that its backbone and loss
+    /// share by reference; see <see cref="Training.ReachableGenerators"/>). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
     /// every component that holds the same instance sees the rewind.
     /// </remarks>
-    internal ObjectiveEvaluationScope BeginObjectiveEvaluation(bool holdStepState = true) => new ObjectiveEvaluationScope(this, holdStepState);
+    internal ObjectiveEvaluationScope BeginObjectiveEvaluation(bool holdStepState = true) => new ObjectiveEvaluationScope(this, holdStepState, everyStep: false);
 
     /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
     internal sealed class ObjectiveEvaluationScope : IDisposable
@@ -30895,20 +30920,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         private readonly List<(Random Live, Random Saved)> _generators = new();
         private bool _disposed;
 
-        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model, bool holdStepState = true)
+        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model, bool holdStepState, bool everyStep)
         {
             _layers = model.AllLayersPreOrder().Select(layer => (layer, layer.CaptureRandomState())).ToList();
-            for (Type? type = model.GetType(); type is not null && type != typeof(object); type = type.BaseType)
-            {
-                foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
-                                                     | BindingFlags.DeclaredOnly))
-                {
-                    if (!typeof(Random).IsAssignableFrom(field.FieldType) || field.GetValue(model) is not Random live)
-                        continue;
-                    if (_generators.Exists(g => ReferenceEquals(g.Live, live))) continue;
-                    _generators.Add((live, LayerCloning.CloneRandom(live)));
-                }
-            }
+            foreach (var live in everyStep
+                ? Training.ReachableGenerators.ForStep(model, _layers.Count) : Training.ReachableGenerators.Of(model))
+                _generators.Add((live, LayerCloning.CloneRandom(live)));
 
             _hold = holdStepState ? AiDotNet.Training.CompiledStepRandom<T>.HoldStepState() : null;
         }

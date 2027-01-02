@@ -140,24 +140,21 @@ public partial class ETPNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// </remarks>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
+
+        // Transform regularization (shared across all tasks in the batch)
+        T transformReg = Engine.DotProduct(_transformParams, _transformParams);
+        T regPenalty = NumOps.Multiply(
+            NumOps.FromDouble(_algoOptions.TransformRegWeight / _transformParams.Length), transformReg);
 
         foreach (var task in taskBatch.Tasks)
         {
             var adaptedParams = AdaptParameters(task, initParams);
 
             ParamModel.SetParameters(adaptedParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // Transform regularization
-            T transformReg = Engine.DotProduct(_transformParams, _transformParams);
-
-            var totalLoss = NumOps.Add(queryLoss, NumOps.Multiply(
-                NumOps.FromDouble(_algoOptions.TransformRegWeight / _transformParams.Length), transformReg));
-
-            losses.Add(totalLoss);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
 
@@ -165,7 +162,7 @@ public partial class ETPNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _transformParams, _algoOptions.OuterLearningRate * 0.1, ComputeETPNLoss);
 
-        return ComputeMean(losses);
+        return queryLosses.Count == 0 ? NumOps.Zero : NumOps.Add(ComputeMean(queryLosses), regPenalty);
     }
 
     /// <inheritdoc/>

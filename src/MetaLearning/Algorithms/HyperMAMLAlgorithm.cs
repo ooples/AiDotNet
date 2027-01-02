@@ -119,12 +119,13 @@ public partial class HyperMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         int numLayers = _hyperMAMLOptions.HypernetNumLayers;
         // Multi-layer hypernetwork: input -> hidden layers -> output
         int totalParams = hiddenDim * hiddenDim * numLayers + hiddenDim * numLayers;
-        _hypernetParams = new Vector<T>(totalParams);
         double scale = Math.Sqrt(2.0 / hiddenDim);
+        var raw = new double[totalParams];
         for (int i = 0; i < totalParams; i++)
         {
-            _hypernetParams[i] = NumOps.FromDouble((RandomGenerator.NextDouble() - 0.5) * 2.0 * scale);
+            raw[i] = (RandomGenerator.NextDouble() - 0.5) * 2.0 * scale;
         }
+        _hypernetParams = new Tensor<double>(raw, new[] { totalParams }).Cast<T>().ToVector();
     }
 
     /// <summary>

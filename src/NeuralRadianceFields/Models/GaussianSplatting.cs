@@ -3380,12 +3380,16 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
             {
                 // The draws keep master's order (three per zero-gradient split, in split order); no engine op draws a
                 // tensor from a caller-owned Random.
-                var random = new Tensor<T>(new[] { zeroCount, 3 });
-                for (int i = 0; i < zeroCount; i++)
+                var rawRandom = new double[zeroCount * 3];
+                for (int i = 0; i < rawRandom.Length; i++)
                 {
-                    random[i, 0] = ops.FromDouble(ModelRandom.NextDouble() - 0.5);
-                    random[i, 1] = ops.FromDouble(ModelRandom.NextDouble() - 0.5);
-                    random[i, 2] = ops.FromDouble(ModelRandom.NextDouble() - 0.5);
+                    rawRandom[i] = ModelRandom.NextDouble() - 0.5;
+                }
+
+                Tensor<T> random;
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                {
+                    random = new Tensor<double>(rawRandom, new[] { zeroCount, 3 }).Cast<T>();
                 }
 
                 var scattered = engine.TensorIndexAdd(engine.TensorZerosLike(direction), 0, zeroRows.Reshape(zeroCount), NormalizeRows(random));
@@ -3767,16 +3771,23 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
             engine.TensorDivideScalar(engine.ReduceSum(leading, new[] { 1 }, true), NumOps.FromDouble(3.0)),
         }, 1);
 
-        // The public contract reports doubles; this boundary is the only conversion.
+        // The public contract reports doubles; convert once as a contiguous tensor.
+        double[] values;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            values = table.Contiguous().Cast<double>().ToArray();
+        }
+
         for (int i = 0; i < n; i++)
         {
+            int row = i * 6;
             results.Add((
-                NumOps.ToDouble(table[i, 0]),
-                NumOps.ToDouble(table[i, 1]),
-                NumOps.ToDouble(table[i, 2]),
-                NumOps.ToDouble(table[i, 3]),
-                NumOps.ToDouble(table[i, 4]),
-                NumOps.ToDouble(table[i, 5])));
+                values[row],
+                values[row + 1],
+                values[row + 2],
+                values[row + 3],
+                values[row + 4],
+                values[row + 5]));
         }
 
         return results;
