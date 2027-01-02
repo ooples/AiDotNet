@@ -128,11 +128,12 @@ public partial class ThreeDMF<T> : VideoStabilizationBase<T>
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
             int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
             int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumDepthLayers) * 2, 8, 256);
+            int motionRefinementBlocks = Math.Max(0, _options.NumMotionIters);
             Layers.AddRange(CreateConfigurableVideoLayers(
                 LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
                     inputChannels: ch, inputHeight: h, inputWidth: w, numFeatures: features),
                 bottleneckChannels: bottleneckChannels,
-                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks) + motionRefinementBlocks));
         }
     }
 

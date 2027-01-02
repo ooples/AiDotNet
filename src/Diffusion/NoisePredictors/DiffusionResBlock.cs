@@ -337,9 +337,11 @@ public partial class DiffusionResBlock<T> : LayerBase<T>, IShapeContract
         // allocation per ResBlock at SD shapes (320×64×64 doubles), and a
         // CatVTON Predict has ~22 ResBlocks per UNet forward — so ~440 MB
         // of allocation drops per Predict, cutting Gen0/Gen1 GC frequency.
-        // Tape-active mode keeps the allocating variants because the tape
-        // backward needs the pre-add tensor to recover gradients.
-        bool useInPlace = !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
+        // Tape-active and graph-compilation modes keep the allocating variants
+        // because the tape backward needs the pre-add tensor to recover gradients
+        // and compiled inference graphs cannot trace in-place host-boundary ops.
+        bool useInPlace = !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive;
 
         // Within-resblock GPU profiling (AIDOTNET_PROFILE_SYNC=1 → real GPU time per sub-op). Feeds the same
         // sink the UNet uses; entries prefixed "rb." so the aggregator splits conv vs groupnorm vs add.

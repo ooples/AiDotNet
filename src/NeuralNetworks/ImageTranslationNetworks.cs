@@ -161,12 +161,60 @@ internal static class ImageTranslationNetworks<T>
         generator.SetTrainingMode(!evaluationMode);
         try
         {
+            if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                && (evaluationMode || !HasMutableTrainingState(generator)))
+            {
+                var current = input;
+                foreach (var layer in generator.Layers)
+                {
+                    current = layer.Forward(current);
+                }
+
+                return current;
+            }
+
             return evaluationMode ? generator.Predict(input) : generator.PredictInTrainingMode(input);
         }
         finally
         {
             generator.SetTrainingMode(wasTraining);
         }
+    }
+
+    private static bool HasMutableTrainingState(NeuralNetworkBase<T> generator)
+    {
+        foreach (var layer in generator.Layers)
+        {
+            if (LayerHasMutableTrainingState(layer))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool LayerHasMutableTrainingState(ILayer<T> layer)
+    {
+        if (layer is DropoutLayer<T>)
+        {
+            return true;
+        }
+
+        if (layer is LayerBase<T> concrete && concrete.GetRegisteredBuffers().Count > 0)
+        {
+            return true;
+        }
+
+        foreach (var sub in layer.GetSubLayers())
+        {
+            if (LayerHasMutableTrainingState(sub))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 
