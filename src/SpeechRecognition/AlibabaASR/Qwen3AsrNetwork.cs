@@ -189,12 +189,23 @@ internal sealed class Qwen3AsrNetwork<T>
         int half = channels / 2;
         if (length == 0 || half == 0)
             return new Tensor<T>(new[] { length, channels });
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         double increment = half > 1 ? Math.Log(10000.0) / (half - 1) : 0.0;
-        var t = _engine.Reshape(_engine.TensorArange<int>(0, length).Cast<T>(), new[] { length, 1 });
-        var k = _engine.Reshape(_engine.TensorArange<int>(0, half).Cast<T>(), new[] { 1, half });
-        var invFreq = _engine.TensorExp(_engine.TensorMultiplyScalar(k, NumOps.FromDouble(-increment)));
+        var t = _engine.Reshape(_engine.TensorArange<double>(0, length, 1), new[] { length, 1 });
+        var k = _engine.Reshape(_engine.TensorArange<double>(0, half, 1), new[] { 1, half });
+        var invFreq = _engine.TensorExp(_engine.TensorMultiplyScalar(k, -increment));
         var scaled = _engine.TensorMatMul(t, invFreq);
-        return _engine.TensorConcatenate(new[] { _engine.TensorSin(scaled), _engine.TensorCos(scaled) }, 1);
+        var sinCos = _engine.TensorConcatenate(new[] { _engine.TensorSin(scaled), _engine.TensorCos(scaled) }, 1);
+        if (half * 2 < channels)
+        {
+            var pad = new Tensor<double>(new[] { length, channels - half * 2 });
+            sinCos = _engine.TensorConcatenate(new[] { sinCos, pad }, 1);
+        }
+        var result = new Tensor<T>(new[] { length, channels });
+        ConversionsHelper.FromDoubles<T>(sinCos.Contiguous().AsSpan(), result.AsWritableSpan());
+        result.MarkModified();
+        return result;
     }
 
     private Tensor<T> Run(Block block, Tensor<T> x, int window, int total)

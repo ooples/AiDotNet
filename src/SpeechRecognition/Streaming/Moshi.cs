@@ -196,7 +196,8 @@ public partial class Moshi<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
     // The joint sequence of a recording and its transcript ids, every word taken to start at the beginning.
     private int[,] Example(Tensor<T> input, Tensor<T> expected)
     {
-        double[] values = expected.Cast<double>().ToArray();
+        var contiguousExpected = expected.IsContiguous ? expected : expected.Contiguous();
+        double[] values = ConversionsHelper.ToDoubles<T>(contiguousExpected.AsSpan());
         var transcript = new int[values.Length];
         for (int i = 0; i < transcript.Length; i++)
         {

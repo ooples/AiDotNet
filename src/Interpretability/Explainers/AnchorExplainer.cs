@@ -289,16 +289,43 @@ public class AnchorExplainer<T> : ILocalExplainer<T, AnchorExplanation<T>>
         int originalClass,
         Random rand)
     {
+        if (_nSamples == 0)
+        {
+            return (NumOps.Zero, NumOps.Zero);
+        }
+
+        // Convert sampling inputs once per candidate instead of once per sample.
+        var instDoubles = ConversionsHelper.ToDoubles<T>(instance.AsSpan());
+        double[]? minsDoubles = _featureMins is not null
+            ? ConversionsHelper.ToDoubles<T>(_featureMins)
+            : null;
+        double[]? maxsDoubles = _featureMaxs is not null
+            ? ConversionsHelper.ToDoubles<T>(_featureMaxs)
+            : null;
+        var ruleBounds = new Dictionary<int, (double min, double max)>(rules.Count);
+        if (rules.Count > 0)
+        {
+            var ruleEntries = rules.ToArray();
+            var rMins = new T[ruleEntries.Length];
+            var rMaxs = new T[ruleEntries.Length];
+            for (int i = 0; i < ruleEntries.Length; i++)
+            {
+                rMins[i] = ruleEntries[i].Value.min;
+                rMaxs[i] = ruleEntries[i].Value.max;
+            }
+            var rMinsD = ConversionsHelper.ToDoubles<T>(rMins);
+            var rMaxsD = ConversionsHelper.ToDoubles<T>(rMaxs);
+            for (int i = 0; i < ruleEntries.Length; i++)
+            {
+                ruleBounds[ruleEntries[i].Key] = (rMinsD[i], rMaxsD[i]);
+            }
+        }
+
         // Generate the random samples (in the same draw order as sampling and checking one at a time)
         var samples = new List<Vector<T>>(_nSamples);
         for (int i = 0; i < _nSamples; i++)
         {
-            samples.Add(GenerateRandomSample(instance, rules, rand));
-        }
-
-        if (_nSamples == 0)
-        {
-            return (NumOps.Zero, NumOps.Zero);
+            samples.Add(GenerateRandomSample(instDoubles, minsDoubles, maxsDoubles, ruleBounds, rand));
         }
 
         // Check which samples are covered by the anchor: min <= value <= max for every rule
@@ -338,36 +365,13 @@ public class AnchorExplainer<T> : ILocalExplainer<T, AnchorExplanation<T>>
     /// <summary>
     /// Generates a random sample, keeping anchor features fixed.
     /// </summary>
-    private Vector<T> GenerateRandomSample(Vector<T> instance, Dictionary<int, (T min, T max)> rules, Random rand)
+    private Vector<T> GenerateRandomSample(
+        double[] instDoubles,
+        double[]? minsDoubles,
+        double[]? maxsDoubles,
+        Dictionary<int, (double min, double max)> ruleBounds,
+        Random rand)
     {
-        var engine = AiDotNetEngine.Current;
-        var instDoubles = engine.TensorCast<T, double>(Tensor<T>.FromVector(instance)).ToArray();
-        double[]? minsDoubles = _featureMins is not null
-            ? engine.TensorCast<T, double>(new Tensor<T>(_featureMins, new[] { _featureMins.Length })).ToArray()
-            : null;
-        double[]? maxsDoubles = _featureMaxs is not null
-            ? engine.TensorCast<T, double>(new Tensor<T>(_featureMaxs, new[] { _featureMaxs.Length })).ToArray()
-            : null;
-
-        var ruleBounds = new Dictionary<int, (double min, double max)>(rules.Count);
-        if (rules.Count > 0)
-        {
-            var ruleEntries = rules.ToArray();
-            var rMins = new T[ruleEntries.Length];
-            var rMaxs = new T[ruleEntries.Length];
-            for (int i = 0; i < ruleEntries.Length; i++)
-            {
-                rMins[i] = ruleEntries[i].Value.min;
-                rMaxs[i] = ruleEntries[i].Value.max;
-            }
-            var rMinsD = engine.TensorCast<T, double>(new Tensor<T>(rMins, new[] { rMins.Length })).ToArray();
-            var rMaxsD = engine.TensorCast<T, double>(new Tensor<T>(rMaxs, new[] { rMaxs.Length })).ToArray();
-            for (int i = 0; i < ruleEntries.Length; i++)
-            {
-                ruleBounds[ruleEntries[i].Key] = (rMinsD[i], rMaxsD[i]);
-            }
-        }
-
         var sampleDoubles = new double[_numFeatures];
         for (int f = 0; f < _numFeatures; f++)
         {
@@ -386,7 +390,7 @@ public class AnchorExplainer<T> : ILocalExplainer<T, AnchorExplanation<T>>
             }
         }
 
-        return engine.TensorCast<double, T>(new Tensor<double>(sampleDoubles, new[] { _numFeatures })).ToVector();
+        return new Vector<T>(ConversionsHelper.FromDoubles<T>(sampleDoubles));
     }
 
     /// <summary>

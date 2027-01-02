@@ -147,7 +147,7 @@ internal sealed class BestRqNetwork<T>
         int frames = normalized.Shape[0], bins = normalized.Shape[1];
         var features = new double[frames, bins];
         if (frames == 0 || bins == 0) return features;
-        var flat = normalized.Cast<double>().ToArray();
+        var flat = ConversionsHelper.ToDoubles<T>((normalized.IsContiguous ? normalized : normalized.Contiguous()).AsSpan());
         Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }
@@ -278,20 +278,49 @@ internal sealed class BestRqNetwork<T>
     /// <summary><see cref="Features"/> of a waveform as engine operations.</summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
+        if (waveform.Length == 0)
+            return new Tensor<T>(new[] { 0, _o.NumMels });
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         // The unit-RMS scaling Features applies: the mel's log offset keeps the later normalization from undoing a gain.
-        var allAxes = Enumerable.Range(0, waveform.Rank).ToArray();
-        var rms = _engine.TensorSqrt(_engine.ReduceMean(_engine.TensorMultiply(waveform, waveform), allAxes, keepDims: true));
-        var scale = _engine.TensorWhere(_engine.TensorGreaterThan(rms, NumOps.FromDouble(1e-12)), rms,
-            _engine.TensorAddScalar(new Tensor<T>(rms.Shape.ToArray()), NumOps.One));
-        var mel = _mel.Forward(_engine.TensorDivide(waveform, _engine.TensorBroadcastTo(scale, waveform.Shape.ToArray())));
+        var waveDouble = new Tensor<double>(
+            ConversionsHelper.ToDoubles<T>((waveform.IsContiguous ? waveform : waveform.Contiguous()).AsSpan()),
+            waveform.Shape.ToArray());
+        var allAxes = Enumerable.Range(0, waveDouble.Rank).ToArray();
+        var rms = _engine.TensorSqrt(_engine.ReduceMean(_engine.TensorMultiply(waveDouble, waveDouble), allAxes, keepDims: true));
+        var scale = _engine.TensorWhere(_engine.TensorGreaterThan(rms, 1e-12), rms,
+            _engine.TensorAddScalar(new Tensor<double>(rms.Shape.ToArray()), 1.0));
+        var scaledWaveD = _engine.TensorDivide(waveDouble, _engine.TensorBroadcastTo(scale, waveDouble.Shape.ToArray()));
+        var scaledWave = new Tensor<T>(waveDouble.Shape.ToArray());
+        ConversionsHelper.FromDoubles<T>(scaledWaveD.Contiguous().AsSpan(), scaledWave.AsWritableSpan());
+        scaledWave.MarkModified();
+
+        var mel = _mel.Forward(scaledWave);
         int frames = mel.Shape[0], bins = mel.Shape[1];
-        var mean = _engine.TensorBroadcastTo(_engine.ReduceMean(mel, new[] { 0 }, keepDims: true), new[] { frames, bins });
-        var centered = _engine.TensorSubtract(mel, mean);
+        if (frames == 0 || bins == 0)
+            return new Tensor<T>(new[] { frames, bins });
+
+        // Compute per-bin mean and variance in double so constant/silent float bins normalize to exact 0
+        // and eps=1e-16 never underflows to 0 on Half; use TensorWhere to prevent 0*NaN=NaN.
+        var melShape = new[] { frames, bins };
+        var melDouble = new Tensor<double>(
+            ConversionsHelper.ToDoubles<T>((mel.IsContiguous ? mel : mel.Contiguous()).AsSpan()),
+            melShape);
+        var mean = _engine.TensorBroadcastTo(_engine.ReduceMean(melDouble, new[] { 0 }, keepDims: true), melShape);
+        var centered = _engine.TensorSubtract(melDouble, mean);
         var variance = _engine.ReduceMean(_engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: true);
-        var eps = NumOps.FromDouble(1e-16);
-        var std = _engine.TensorBroadcastTo(_engine.TensorSqrt(_engine.TensorAddScalar(variance, eps)), new[] { frames, bins });
-        var valid = _engine.TensorBroadcastTo(_engine.TensorGreaterThan(variance, eps), new[] { frames, bins });
-        return _engine.TensorMultiply(_engine.TensorDivide(centered, std), valid);
+        const double eps = 1e-16;
+        var std = _engine.TensorBroadcastTo(_engine.TensorSqrt(_engine.TensorAddScalar(variance, eps)), melShape);
+        var valid = _engine.TensorBroadcastTo(_engine.TensorGreaterThan(variance, eps), melShape);
+        var normalizedDouble = _engine.TensorWhere(
+            valid,
+            _engine.TensorDivide(centered, std),
+            _engine.TensorZerosLike(centered));
+        var result = new Tensor<T>(melShape);
+        ConversionsHelper.FromDoubles<T>(normalizedDouble.Contiguous().AsSpan(), result.AsWritableSpan());
+        result.MarkModified();
+        return result;
     }
 
     public Tensor<T> Encode(Tensor<T> features, bool training)

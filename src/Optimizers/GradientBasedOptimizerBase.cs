@@ -2332,7 +2332,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                         var numOps = MathHelper.GetNumericOperations<T>();
                         var oneHot = new Tensor<T>(tensorPredictions.Shape.ToArray());
                         var oneHotSpan = oneHot.AsWritableSpan();
-                        double[] rawVals = ConversionsHelper.ToDoubles<T>(tensorY.AsSpan());
+                        var contiguousY = tensorY.IsContiguous ? tensorY : tensorY.Contiguous();
+                        double[] rawVals = ConversionsHelper.ToDoubles<T>(contiguousY.AsSpan());
                         int batchElements = rawVals.Length;
                         for (int i = 0; i < batchElements; i++)
                         {
@@ -2350,6 +2351,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                             }
                             oneHotSpan[i * numClasses + classIdx] = numOps.One;
                         }
+                        oneHot.MarkModified();
                         tensorY = oneHot;
                     }
                     else if (tensorY.Length == tensorPredictions.Length)
@@ -7387,8 +7389,31 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 }
                 return;
             }
-            var scaled = AiDotNetEngine.Current.TensorMultiplyScalar(grad, numOps.FromDouble(scale));
-            scaled.AsSpan().CopyTo(grad.AsWritableSpan());
+            // Multiply in wide (double) precision before converting back to T so tiny clipping scales
+            // (e.g. 1e-8 for Half) never underflow to 0 and erase gradients; handle non-contiguous views safely.
+            const int chunkSize = 4096;
+            if (grad.IsContiguous)
+            {
+                var gradSpan = grad.AsWritableSpan();
+                var buffer = new double[Math.Min(gradSpan.Length, chunkSize)];
+                for (int offset = 0; offset < gradSpan.Length; offset += chunkSize)
+                {
+                    int count = Math.Min(chunkSize, gradSpan.Length - offset);
+                    var slice = gradSpan.Slice(offset, count);
+                    ConversionsHelper.ToDoubles<T>(slice, buffer.AsSpan(0, count));
+                    for (int i = 0; i < count; i++)
+                        buffer[i] *= scale;
+                    ConversionsHelper.FromDoubles<T>(buffer.AsSpan(0, count), slice);
+                }
+                grad.MarkModified();
+            }
+            else
+            {
+                var allDoubles = ConversionsHelper.ToDoubles<T>(grad.Contiguous().AsSpan());
+                for (int i = 0; i < allDoubles.Length; i++)
+                    allDoubles[i] *= scale;
+                grad.CopyFromArray(ConversionsHelper.FromDoubles<T>(allDoubles));
+            }
         }
 
         foreach (var kvp in context.Gradients)

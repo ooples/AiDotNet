@@ -137,16 +137,46 @@ internal sealed class SpiralNetwork<T>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
         int n = waveform.Length;
-        var wide = _engine.Reshape(waveform.Contiguous().Cast<double>(), new[] { n });
+        if (n == 0)
+            return new Tensor<T>(new[] { 0, _c.NumMels });
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var wide = new Tensor<double>(
+            ConversionsHelper.ToDoubles<T>((waveform.IsContiguous ? waveform : waveform.Contiguous()).AsSpan()),
+            new[] { n });
         var mean = _engine.TensorTile(_engine.TensorDivideScalar(_engine.ReduceSum(wide, new[] { 0 }, true), (double)n), new[] { n });
         var centered = _engine.TensorSubtract(wide, mean);
         var scaled = _engine.TensorDivideScalar(centered, Math.Sqrt(n));
         var std = _engine.TensorTile(_engine.TensorSqrt(_engine.ReduceSum(_engine.TensorSquare(scaled), new[] { 0 }, true)), new[] { n });
         var usable = _engine.TensorGreaterThan(std, 1e-8);
         var safeStd = _engine.TensorAddScalar(_engine.ReLU(_engine.TensorSubtractScalar(std, 1e-8)), 1e-8);
-        var normalized = _engine.TensorWhere(usable, _engine.TensorDivide(centered, safeStd), new Tensor<double>(new[] { n })).Cast<T>();
+        var normalizedDouble = _engine.TensorWhere(usable, _engine.TensorDivide(centered, safeStd), new Tensor<double>(new[] { n }));
+        var normalized = new Tensor<T>(new[] { n });
+        ConversionsHelper.FromDoubles<T>(normalizedDouble.Contiguous().AsSpan(), normalized.AsWritableSpan());
+        normalized.MarkModified();
+
         var mel = _mel.Forward(normalized);
-        return ConformerAsrNetwork<T>.NormalizePerBin(_engine, mel);
+        int frames = mel.Shape[0], bins = mel.Shape[1];
+        if (frames == 0 || bins == 0)
+            return new Tensor<T>(new[] { frames, bins });
+
+        // Normalize per mel bin in double so constant/silent float bins stay exact 0 instead of rounding to +-1.
+        var melShape = new[] { frames, bins };
+        var melDouble = new Tensor<double>(
+            ConversionsHelper.ToDoubles<T>((mel.IsContiguous ? mel : mel.Contiguous()).AsSpan()),
+            melShape);
+        var binMean = _engine.TensorBroadcastTo(_engine.ReduceMean(melDouble, new[] { 0 }, keepDims: true), melShape);
+        var binCentered = _engine.TensorSubtract(melDouble, binMean);
+        var binVar = _engine.ReduceMean(_engine.TensorMultiply(binCentered, binCentered), new[] { 0 }, keepDims: true);
+        const double eps = 1e-16;
+        var binStd = _engine.TensorBroadcastTo(_engine.TensorSqrt(_engine.TensorAddScalar(binVar, eps)), melShape);
+        var binValid = _engine.TensorBroadcastTo(_engine.TensorGreaterThan(binVar, eps), melShape);
+        var outDouble = _engine.TensorWhere(binValid, _engine.TensorDivide(binCentered, binStd), _engine.TensorZerosLike(binCentered));
+        var result = new Tensor<T>(melShape);
+        ConversionsHelper.FromDoubles<T>(outDouble.Contiguous().AsSpan(), result.AsWritableSpan());
+        result.MarkModified();
+        return result;
     }
 
     /// <summary>Log-mel features <c>[frames, bins]</c> of a waveform: the waveform scaled to zero mean and unit variance,
@@ -159,7 +189,7 @@ internal sealed class SpiralNetwork<T>
         int frames = normalized.Shape[0], bins = normalized.Shape[1];
         var features = new double[frames, bins];
         if (frames == 0 || bins == 0) return features;
-        var flat = normalized.Cast<double>().ToArray();
+        var flat = ConversionsHelper.ToDoubles<T>((normalized.IsContiguous ? normalized : normalized.Contiguous()).AsSpan());
         Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }

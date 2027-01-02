@@ -3909,7 +3909,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             {
                 var current = nnCloneParameterizable.GetParameters();
                 var currentDoubles = ConversionsHelper.ToDoubles<T>(current.AsSpan());
-                var noisyDoubles = new double[currentDoubles.Length];
                 // The shared generator, so a seeded run perturbs identically. A fresh secure
                 // generator here would reintroduce the nondeterminism Options.Seed exists to
                 // remove, and this perturbation seeds every candidate the search starts from.
@@ -3927,9 +3926,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                     double gaussian = System.Math.Sqrt(-2.0 * System.Math.Log(u1)) * System.Math.Cos(2.0 * System.Math.PI * u2);
                     double currentDouble = currentDoubles[i];
                     double sigma = System.Math.Max(System.Math.Abs(currentDouble), 1e-3) * 0.1;
-                    noisyDoubles[i] = currentDouble + gaussian * sigma;
+                    currentDoubles[i] = currentDouble + gaussian * sigma;
                 }
-                nnCloneParameterizable.SetParameters(new Vector<T>(ConversionsHelper.FromDoubles<T>(noisyDoubles)));
+                nnCloneParameterizable.SetParameters(new Vector<T>(ConversionsHelper.FromDoubles<T>(currentDoubles)));
             }
             return nnClone;
         }

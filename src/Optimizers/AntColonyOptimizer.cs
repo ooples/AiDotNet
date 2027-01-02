@@ -524,14 +524,17 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
             {
                 int guide = ChooseGuide(random, weights, weightTotal);
                 var guidePoint = archive[guide].Point;
-                var spreadVec = new Vector<T>(n);
+                double[] guideDoubles = ConversionsHelper.ToDoubles<T>(guidePoint.AsSpan());
+                var spreadDoubles = new double[n];
                 for (int other = 0; other < archiveSize; other++)
                 {
-                    var diff = Engine.Abs(Engine.Subtract(archive[other].Point, guidePoint));
-                    spreadVec = Engine.Add(spreadVec, diff);
+                    double[] otherDoubles = ConversionsHelper.ToDoubles<T>(archive[other].Point.AsSpan());
+                    for (int i = 0; i < n; i++)
+                    {
+                        spreadDoubles[i] += Math.Abs(otherDoubles[i] - guideDoubles[i]);
+                    }
                 }
 
-                double[] spreadDoubles = ConversionsHelper.ToDoubles<T>(spreadVec.AsSpan());
                 double scaleFactor = widthScale / Math.Max(1, archiveSize - 1);
                 var offsets = new double[n];
                 for (int i = 0; i < n; i++)

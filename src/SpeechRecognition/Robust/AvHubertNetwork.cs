@@ -131,8 +131,9 @@ internal sealed class AvHubertNetwork<T>
         var waveArr = waveform is double[] arr ? arr : waveform.ToArray();
         var normalized = AudioFeatureTensor(new Tensor<double>(waveArr, new[] { waveArr.Length }).Cast<T>());
         int frames = normalized.Shape[0], width = normalized.Shape[1];
-        var flat = normalized.Cast<double>().ToArray();
         var features = new double[frames, width];
+        if (frames == 0 || width == 0) return features;
+        var flat = ConversionsHelper.ToDoubles<T>((normalized.IsContiguous ? normalized : normalized.Contiguous()).AsSpan());
         Buffer.BlockCopy(flat, 0, features, 0, flat.Length * sizeof(double));
         return features;
     }
@@ -175,11 +176,12 @@ internal sealed class AvHubertNetwork<T>
     public Tensor<T> EncodeAudioWithKeepMask(Tensor<T> features, Tensor<T> keep)
     {
         int frames = features.Shape[0], width = AudioWidth;
+        if (frames == 0 || width == 0)
+            return AudioEncoder.Forward(features);
         var embedding = AudioMaskEmbedding.Forward(_unitScalarInput);   // [1, 104]
-        var drop = _engine.ScalarMinusTensor(NumOps.One, keep);
-        var x = _engine.TensorAdd(
-            _engine.TensorMultiply(features, keep),
-            _engine.TensorMultiply(drop, _engine.TensorBroadcastTo(embedding, new[] { frames, width })));
+        var broadcastEmb = _engine.TensorBroadcastTo(embedding, new[] { frames, width });
+        // Use TensorWhere so NaN entries at masked frames (keep == 0) are replaced instead of 0 * NaN = NaN.
+        var x = _engine.TensorWhere(keep, features, broadcastEmb);
         return AudioEncoder.Forward(x);
     }
 

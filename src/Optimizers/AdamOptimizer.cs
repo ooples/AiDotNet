@@ -1872,12 +1872,18 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
                     ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span)), span.Length));
 #endif
-        double[] values = ConversionsHelper.ToDoubles<T>(span);
+        const int chunkSize = 4096;
+        var buffer = new double[Math.Min(span.Length, chunkSize)];
         double total = 0.0;
-        for (int i = 0; i < values.Length; i++)
+        for (int offset = 0; offset < span.Length; offset += chunkSize)
         {
-            double v = values[i];
-            total += v * v;
+            int count = Math.Min(chunkSize, span.Length - offset);
+            ConversionsHelper.ToDoubles<T>(span.Slice(offset, count), buffer.AsSpan(0, count));
+            for (int i = 0; i < count; i++)
+            {
+                double v = buffer[i];
+                total += v * v;
+            }
         }
 
         return total;
@@ -1902,10 +1908,17 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             return;
         }
 #endif
-        double[] values = ConversionsHelper.ToDoubles<T>(span);
-        for (int i = 0; i < values.Length; i++)
-            values[i] *= scale;
-        ConversionsHelper.FromDoubles<T>(values, span);
+        const int chunkSize = 4096;
+        var buffer = new double[Math.Min(span.Length, chunkSize)];
+        for (int offset = 0; offset < span.Length; offset += chunkSize)
+        {
+            int count = Math.Min(chunkSize, span.Length - offset);
+            var slice = span.Slice(offset, count);
+            ConversionsHelper.ToDoubles<T>(slice, buffer.AsSpan(0, count));
+            for (int i = 0; i < count; i++)
+                buffer[i] *= scale;
+            ConversionsHelper.FromDoubles<T>(buffer.AsSpan(0, count), slice);
+        }
     }
 
 #if NET7_0_OR_GREATER
