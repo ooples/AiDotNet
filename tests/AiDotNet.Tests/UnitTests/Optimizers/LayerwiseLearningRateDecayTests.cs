@@ -42,7 +42,7 @@ public class LayerwiseLearningRateDecayTests
         public SmallViT(IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer)
             : base(
                 new NeuralNetworkArchitecture<double>(
-                    InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification, NetworkComplexity.Simple,
+                    InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
                     inputHeight: 8, inputWidth: 8, inputDepth: 3, outputSize: 8) { RandomSeed = 11 },
                 new DINOv3Options
                 {
