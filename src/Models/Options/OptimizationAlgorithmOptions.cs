@@ -32,6 +32,8 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        EmaDecay = other.EmaDecay;
+        EvalWithEmaWeights = other.EvalWithEmaWeights;
         ConfiguredMaxIterations = other.ConfiguredMaxIterations;
         DefaultMaxIterations = other.DefaultMaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;

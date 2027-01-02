@@ -573,7 +573,7 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
 
         // Step 1: Input projection -> x branch and z branch
         var input2D = Engine.Reshape(input3D, new[] { batchSize * seqLen, modelDim });
-        var projected = Engine.TensorMatMul(input2D, _inputProjectionWeights);
+        var projected = Project(input2D, _inputProjectionWeights);
         var bias2D = Engine.Reshape(_inputProjectionBias, new[] { 1, _innerDimension * 2 });
         var projectedWithBias = Engine.TensorAdd(projected, bias2D);
         var projected3D = Engine.Reshape(projectedWithBias, new[] { batchSize, seqLen, _innerDimension * 2 });
@@ -608,11 +608,11 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         }
 
         // Step 3: SiLU activation via Engine
-        var siluOutput = Engine.Swish(convOutput);
+        var siluOutput = SiLU(convOutput);
 
         // Step 4: Project to SSM parameters (delta, B, C)
         var siluFlat = Engine.Reshape(siluOutput, new[] { batchSize * seqLen, _innerDimension });
-        var xProj = Engine.TensorMatMul(siluFlat, _xProjectionWeights);
+        var xProj = Project(siluFlat, _xProjectionWeights);
         var xProj3D = Engine.Reshape(xProj, new[] { batchSize, seqLen, _dtRank + _stateDimension * 2 });
 
         var deltaLowRank = Engine.TensorNarrow(xProj3D, 2, 0, _dtRank);
@@ -628,7 +628,7 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
 
         // Step 5: Project delta from low rank to inner dimension and apply softplus
         var deltaFlat = Engine.Reshape(deltaLowRank, new[] { batchSize * seqLen, _dtRank });
-        var deltaProjFlat = Engine.TensorMatMul(deltaFlat, _dtProjectionWeights);
+        var deltaProjFlat = Project(deltaFlat, _dtProjectionWeights);
         var dtBias2D = Engine.Reshape(_dtProjectionBias, new[] { 1, _innerDimension });
         var deltaProjWithBias = Engine.TensorAdd(deltaProjFlat, dtBias2D);
         var deltaProj3D = Engine.Reshape(deltaProjWithBias, new[] { batchSize, seqLen, _innerDimension });
@@ -682,12 +682,12 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         _initialHiddenState = null; // consumed
 
         // Step 7: Output gating: y = scan_output * SiLU(z) via Engine
-        var zGate = Engine.Swish(zBranch);
+        var zGate = SiLU(zBranch);
         var gatedOutput = Engine.TensorMultiply(scanOutput, zGate);
 
         // Step 8: Output projection
         var gatedFlat = Engine.Reshape(gatedOutput, new[] { batchSize * seqLen, _innerDimension });
-        var outputFlat = Engine.TensorMatMul(gatedFlat, _outputProjectionWeights);
+        var outputFlat = Project(gatedFlat, _outputProjectionWeights);
         var outBias2D = Engine.Reshape(_outputProjectionBias, new[] { 1, _modelDimension });
         var outputWithBias = Engine.TensorAdd(outputFlat, outBias2D);
         var output3D = Engine.Reshape(outputWithBias, new[] { batchSize, seqLen, _modelDimension });
@@ -716,6 +716,28 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
         outputShape[rank - 1] = _modelDimension;
         return Engine.Reshape(result, outputShape);
     }
+
+    /// <summary>
+    /// Projects <paramref name="input2D"/> <c>[M, K]</c> by <paramref name="weights2D"/> <c>[K, N]</c> through
+    /// unit-batch 3D <see cref="IEngine.TensorMatMul{T}"/> so eager tape and compiled training share the exact same
+    /// backward GEMM kernel for both input and weight gradients.
+    /// </summary>
+    private Tensor<T> Project(Tensor<T> input2D, Tensor<T> weights2D)
+    {
+        int m = input2D.Shape[0], k = input2D.Shape[1], n = weights2D.Shape[1];
+        return Engine.Reshape(
+            Engine.TensorMatMul(
+                Engine.Reshape(input2D, new[] { 1, m, k }),
+                Engine.Reshape(weights2D, new[] { 1, k, n })),
+            new[] { m, n });
+    }
+
+    /// <summary>
+    /// Computes <c>x * sigmoid(x)</c> without triggering the compiled Swish backward kernel, whose
+    /// single-precision accumulation order differs from the eager tape backward.
+    /// </summary>
+    private Tensor<T> SiLU(Tensor<T> x)
+        => Engine.TensorMultiply(Engine.Sigmoid(x), Engine.TensorAddScalar(x, NumOps.Zero));
 
     #region Engine-Accelerated Conv1D
 

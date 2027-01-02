@@ -361,9 +361,28 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
         // Lazy ctor path: resolve _inputSize and allocate weights on first call.
         EnsureInitializedFromInput(input);
 
+        int rank = input.Shape.Length;
+        if (rank < 1)
+        {
+            throw new ArgumentException(
+                $"RecurrentLayer requires rank >= 1 input; got rank {rank}.",
+                nameof(input));
+        }
+
+        int hiddenSize = _inputWeights.Shape[0];
+        int actualInputSize = input.Shape[rank - 1];
+        int expectedInputSize = _inputWeights.Shape[1];
+
+        if (actualInputSize != expectedInputSize)
+        {
+            throw new ArgumentException(
+                $"RecurrentLayer input size mismatch: expected feature width {expectedInputSize} (shape [..., {expectedInputSize}]), "
+                + $"but got {actualInputSize} (shape [{string.Join(", ", input._shape)}]).",
+                nameof(input));
+        }
+
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
-        int rank = input.Shape.Length;
 
         // Handle any-rank tensor: collapse leading dims for rank > 3
         Tensor<T> input3D;
@@ -376,16 +395,14 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
             // 1D: [inputSize] -> treat as single timestep, single batch
             sequenceLength = 1;
             batchSize = 1;
-            int inputSize = input.Shape[0];
-            input3D = Engine.Reshape(input, new[] { 1, 1, inputSize });
+            input3D = Engine.Reshape(input, new[] { 1, 1, expectedInputSize });
         }
         else if (rank == 2)
         {
             // 2D: [sequenceLength, inputSize] -> add batch dim
             sequenceLength = input.Shape[0];
             batchSize = 1;
-            int inputSize = input.Shape[1];
-            input3D = Engine.Reshape(input, new[] { 1, sequenceLength, inputSize });
+            input3D = Engine.Reshape(input, new[] { 1, sequenceLength, expectedInputSize });
         }
         else if (rank == 3)
         {
@@ -402,19 +419,7 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
             for (int d = 0; d < rank - 2; d++)
                 flatBatch *= input.Shape[d];
             batchSize = flatBatch;
-            int inputSize = input.Shape[rank - 1];
-            input3D = Engine.Reshape(input, new[] { flatBatch, sequenceLength, inputSize });
-        }
-
-        int hiddenSize = _inputWeights.Shape[0];
-        int actualInputSize = input3D.Shape[2]; // [batch, seqLen, inputSize]
-        int expectedInputSize = _inputWeights.Shape[1];
-
-        if (actualInputSize != expectedInputSize)
-        {
-            throw new ArgumentException(
-                $"Input size mismatch: expected {expectedInputSize} but got {actualInputSize}.",
-                nameof(input));
+            input3D = Engine.Reshape(input, new[] { flatBatch, sequenceLength, expectedInputSize });
         }
 
         // CRITICAL: build per-timestep outputs into a flat array and stack at

@@ -38,9 +38,11 @@ namespace AiDotNet.PointCloud.Layers;
 // doc is explicit that a point cloud is an unordered set - "must be invariant to point order" - so calling
 // it a sequence position would name it something it is not. Other is the escape hatch for exactly that:
 // the axis is real and passes through, but it carries no shared role a downstream layer could check.
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
-    Note = "Leading axis is the point count; a point cloud is unordered, so it takes no sequence role.")]
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
+    BatchOptional = true,
+    Note = "Point axis is Other because a point cloud is unordered; optional leading Batch axis supports [B, N, C].")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output,
+    BatchOptional = true)]
 [AutoParameters]
 public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
 {
@@ -65,13 +67,28 @@ public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2 || _outputChannels <= 0) return null;
+        if (_outputChannels <= 0) return null;
 
-        return new[]
+        if (inputRank == 2)
         {
-            new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other)),
-            new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels)),
-        };
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other)),
+                new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels)),
+            };
+        }
+
+        if (inputRank == 3)
+        {
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other)),
+                new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels)),
+            };
+        }
+
+        return null;
     }
 
     // Trainable parameters as registered Tensors so the autodiff tape trains them.
@@ -135,17 +152,25 @@ public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Tape-tracked per-point linear map: [N, In] @ [In, Out] + bias -> activation.
-        // The prior implementation copied into a Matrix<T>, ran the non-differentiable
-        // Engine.MatrixMultiply, and copied the result back through a scalar array into a
-        // fresh Tensor — which SEVERED the autodiff tape. With no manual backward either,
-        // the layer was never trained: point-cloud models that build on it (DGCNN
-        // EdgeConv, PointNet) had frozen conv weights and could not learn. All ops below
-        // are tape-tracked, so the gradient reaches the registered _weights / _biases and
-        // flows on to the input.
-        var matmul = Engine.TensorMatMul(input, _weights);                               // [N, Out]
-        var biased = Engine.TensorAdd(matmul, Engine.Reshape(_biases, [1, _outputChannels]));
-        return ApplyActivation(biased);
+        // Tape-tracked per-point linear map: [N, In] @ [In, Out] + bias -> activation,
+        // or [B, N, In] (and higher ranks) reshaped to [B*N, In], mapped, and reshaped back to [B, N, Out].
+        if (input.Rank == 2)
+        {
+            var matmul = Engine.TensorMatMul(input, _weights);                               // [N, Out]
+            var biased = Engine.TensorAdd(matmul, Engine.Reshape(_biases, [1, _outputChannels]));
+            return ApplyActivation(biased);
+        }
+
+        int lastDim = input.Shape[^1];
+        int leadingRows = input.Length / lastDim;
+        var flatInput = Engine.Reshape(input, [leadingRows, lastDim]);
+        var flatMatmul = Engine.TensorMatMul(flatInput, _weights);
+        var flatBiased = Engine.TensorAdd(flatMatmul, Engine.Reshape(_biases, [1, _outputChannels]));
+        var activated = ApplyActivation(flatBiased);
+
+        var outputShape = (int[])input.Shape.ToArray();
+        outputShape[^1] = _outputChannels;
+        return Engine.Reshape(activated, outputShape);
     }
 
     // UpdateParameters delegated straight to SetParameters. The base does that now.

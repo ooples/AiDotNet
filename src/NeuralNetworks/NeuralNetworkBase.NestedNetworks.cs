@@ -22,7 +22,8 @@ public abstract partial class NeuralNetworkBase<T> : INestedWeightOwner
     private IEnumerable<string> NestedLearnedStateNames() => NestedStateNames()
         .Where(name => name is not ("NeuralNetworkBase._constructionSequence"
             or "NeuralNetworkBase._modelRandom"
-            or "NeuralNetworkBase._drawnSeed"));
+            or "NeuralNetworkBase._drawnSeed"
+            or "NeuralNetworkBase.LayerRandomSeeds"));
 
     internal bool HasSameNestedState(Stream first, Stream second)
     {

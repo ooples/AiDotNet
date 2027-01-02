@@ -122,11 +122,13 @@ internal static class SegmentationTargets
         if (logits is null) throw new ArgumentNullException(nameof(logits));
         if (oneHot is null) throw new ArgumentNullException(nameof(oneHot));
         var numOps = MathHelper.GetNumericOperations<T>();
-        var all = Enumerable.Range(0, logits.Rank).ToArray();
-        var total = engine.ReduceSum(engine.TensorMultiply(oneHot, engine.TensorLogSoftmax(logits, axis: 1)), all, keepDims: false);
+        var perVoxel = engine.ReduceSum(engine.TensorMultiply(oneHot, engine.TensorLogSoftmax(logits, axis: 1)), new[] { 1 }, keepDims: false);
+        var spatial = Enumerable.Range(0, perVoxel.Rank).ToArray();
+        var meanTotal = engine.ReduceMean(perVoxel, spatial, keepDims: false);
         if (valid is null)
-            return engine.TensorMultiplyScalar(total, numOps.FromDouble(-scale / (logits.Length / logits.Shape[1])));
-        var count = engine.TensorClampMin(engine.ReduceSum(valid, Enumerable.Range(0, valid.Rank).ToArray(), keepDims: false), numOps.One);
-        return engine.TensorMultiplyScalar(engine.TensorDivide(total, count), numOps.FromDouble(-scale));
+            return engine.TensorMultiplyScalar(meanTotal, numOps.FromDouble(-scale));
+        var minMeanValid = numOps.FromDouble(1.0 / Math.Max(1, valid.Length));
+        var meanValid = engine.TensorClampMin(engine.ReduceMean(valid, Enumerable.Range(0, valid.Rank).ToArray(), keepDims: false), minMeanValid);
+        return engine.TensorMultiplyScalar(engine.TensorDivide(meanTotal, meanValid), numOps.FromDouble(-scale));
     }
 }

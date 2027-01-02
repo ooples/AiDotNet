@@ -268,10 +268,10 @@ internal abstract class SamImageEncoder<T>
         var q = Part(0);
         var k = Part(1);
         var v = Part(2);
-        var scores = Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
+        var scores = Engine.TensorMultiplyScalar(Engine.TensorMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
         if (block.RelativeHeight is not null && block.RelativeWidth is not null)
             scores = Engine.TensorAdd(scores, ViTRelativeBias(block.RelativeHeight, block.RelativeWidth, q, n * heads, s, hd));
-        var context = Engine.BatchMatMul(Engine.Softmax(scores, axis: 2), v);                                 // [N·h, T, hd]
+        var context = Engine.TensorMatMul(Engine.Softmax(scores, axis: 2), v);                                 // [N·h, T, hd]
         context = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(context, new[] { n, heads, s, s, hd }), new[] { 0, 2, 3, 1, 4 }),
             new[] { n, s, s, inner });
         return Rows(block.Projection, context);
@@ -285,11 +285,11 @@ internal abstract class SamImageEncoder<T>
         var rh = ViTRelativeTable(heightTable, s, hd);                                                          // [S, S, hd]
         var rw = ViTRelativeTable(widthTable, s, hd);
         var qGrid = Engine.Reshape(q, new[] { batch, s, s, hd });
-        var relH = Engine.BatchMatMul(
+        var relH = Engine.TensorMatMul(
             Engine.Reshape(Engine.TensorPermute(qGrid, new[] { 1, 0, 2, 3 }), new[] { s, batch * s, hd }),
             Engine.TensorPermute(rh, new[] { 0, 2, 1 }));                                                     // [i, b·j, k_h]
         relH = Engine.TensorPermute(Engine.Reshape(relH, new[] { s, batch, s, s }), new[] { 1, 0, 2, 3 });   // [b, i, j, k_h]
-        var relW = Engine.BatchMatMul(
+        var relW = Engine.TensorMatMul(
             Engine.Reshape(Engine.TensorPermute(qGrid, new[] { 2, 0, 1, 3 }), new[] { s, batch * s, hd }),
             Engine.TensorPermute(rw, new[] { 0, 2, 1 }));                                                     // [w, b·i, k_w]
         relW = Engine.TensorPermute(Engine.Reshape(relW, new[] { s, batch, s, s }), new[] { 1, 2, 0, 3 });   // [b, i, j, k_w]
@@ -632,11 +632,11 @@ internal sealed class TinyViTImageEncoder<T> : SamImageEncoder<T>
         var q = Part(0);
         var k = Part(1);
         var v = Part(2);
-        var scores = Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
+        var scores = Engine.TensorMultiplyScalar(Engine.TensorMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
         var table = Engine.Reshape(Value(block.Biases), new[] { heads, block.Offsets });
         var bias = Engine.Reshape(Engine.TensorIndexSelect(table, BiasIndex(block.Window), 1), new[] { 1, heads, t, t });
         scores = Engine.TensorAdd(Engine.Reshape(scores, new[] { n, heads, t, t }), Engine.TensorBroadcastTo(bias, new[] { n, heads, t, t }));
-        var context = Engine.BatchMatMul(Engine.Softmax(Engine.Reshape(scores, new[] { n * heads, t, t }), axis: 2), v);
+        var context = Engine.TensorMatMul(Engine.Softmax(Engine.Reshape(scores, new[] { n * heads, t, t }), axis: 2), v);
         context = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(context, new[] { n, heads, t, hd }), new[] { 0, 2, 1, 3 }), new[] { n, t, block.Dim });
         return Rows(block.Projection, context);
     }
