@@ -955,6 +955,138 @@ public class ActiveLearningStrategyTests
         Assert.Equal(0.25, ops.ToDouble(shares[1]), 6);
     }
 
+    [Fact]
+    public void RandomSampling_WidePool_MatchesFirstEightFeatures_ForDoubleAndFloat()
+    {
+        const int numSamples = 12;
+        const int wideCols = 32;
+        const int prefixCols = 8;
+
+        var wideDoubleData = new double[numSamples * wideCols];
+        var prefixDoubleData = new double[numSamples * prefixCols];
+        var wideFloatData = new float[numSamples * wideCols];
+        var prefixFloatData = new float[numSamples * prefixCols];
+
+        for (int i = 0; i < numSamples; i++)
+        {
+            for (int j = 0; j < wideCols; j++)
+            {
+                double val = (i + 1) * 0.25 + (j + 1) * 0.125;
+                wideDoubleData[i * wideCols + j] = val;
+                wideFloatData[i * wideCols + j] = (float)val;
+                if (j < prefixCols)
+                {
+                    prefixDoubleData[i * prefixCols + j] = val;
+                    prefixFloatData[i * prefixCols + j] = (float)val;
+                }
+            }
+        }
+
+        var doubleModel = ActiveLearningTestHelper.CreateMockModel();
+        var doubleSampler = new RandomSampling<double>(seed: 123);
+        var wideDoubleScores = doubleSampler.ComputeInformativenessScores(
+            doubleModel, new Tensor<double>(wideDoubleData, new[] { numSamples, wideCols }));
+        var prefixDoubleScores = doubleSampler.ComputeInformativenessScores(
+            doubleModel, new Tensor<double>(prefixDoubleData, new[] { numSamples, prefixCols }));
+
+        var floatModel = new MockFullModel<float>(3);
+        var floatSampler = new RandomSampling<float>(seed: 123);
+        var wideFloatScores = floatSampler.ComputeInformativenessScores(
+            floatModel, new Tensor<float>(wideFloatData, new[] { numSamples, wideCols }));
+        var prefixFloatScores = floatSampler.ComputeInformativenessScores(
+            floatModel, new Tensor<float>(prefixFloatData, new[] { numSamples, prefixCols }));
+
+        for (int i = 0; i < numSamples; i++)
+        {
+            Assert.Equal(prefixDoubleScores[i], wideDoubleScores[i]);
+            Assert.Equal(prefixFloatScores[i], wideFloatScores[i]);
+        }
+    }
+
+    [Fact]
+    public void SubmodularBatchStrategy_LogDeterminant_WithComplexType_DoesNotThrow()
+    {
+        var inputs = new List<Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>>
+        {
+            new(new[] { new AiDotNet.Tensors.LinearAlgebra.Complex<double>(1.0, 0.5), new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.0, 0.2) }),
+            new(new[] { new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.2, 1.0), new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.9, -0.3) }),
+            new(new[] { new AiDotNet.Tensors.LinearAlgebra.Complex<double>(-0.8, 0.4), new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.5, 0.7) }),
+            new(new[] { new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.3, -0.9), new AiDotNet.Tensors.LinearAlgebra.Complex<double>(-0.4, 0.6) })
+        };
+        var outputs = Enumerable.Repeat(new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.0, 0.0), inputs.Count).ToList();
+        var dataset = new ComplexVectorDataset(inputs, outputs);
+        var scores = new Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>(new[]
+        {
+            new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.4, 0.1),
+            new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.9, 0.2),
+            new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.6, -0.1),
+            new AiDotNet.Tensors.LinearAlgebra.Complex<double>(0.2, 0.5)
+        });
+
+        var strategy = new AiDotNet.ActiveLearning.Batch.SubmodularBatchStrategy<
+            AiDotNet.Tensors.LinearAlgebra.Complex<double>,
+            Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>,
+            AiDotNet.Tensors.LinearAlgebra.Complex<double>>(
+            AiDotNet.ActiveLearning.Batch.SubmodularObjective.LogDeterminant,
+            lambda: 0.5);
+
+        var selected = strategy.SelectBatch(new[] { 0, 1, 2, 3 }, scores, dataset, batchSize: 2);
+
+        Assert.Equal(2, selected.Length);
+        Assert.Equal(selected.Distinct().Count(), selected.Length);
+        Assert.All(selected, idx => Assert.InRange(idx, 0, 3));
+    }
+
+    private sealed class ComplexVectorDataset : IDataset<
+        AiDotNet.Tensors.LinearAlgebra.Complex<double>,
+        Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>,
+        AiDotNet.Tensors.LinearAlgebra.Complex<double>>
+    {
+        private readonly List<Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>> _inputs;
+        private readonly List<AiDotNet.Tensors.LinearAlgebra.Complex<double>> _outputs;
+
+        public ComplexVectorDataset(
+            List<Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>> inputs,
+            List<AiDotNet.Tensors.LinearAlgebra.Complex<double>> outputs)
+        {
+            _inputs = inputs;
+            _outputs = outputs;
+        }
+
+        public int Count => _inputs.Count;
+        public IReadOnlyList<Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>> Inputs => _inputs;
+        public IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Complex<double>> Outputs => _outputs;
+        public bool HasLabels => true;
+        public Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>> GetInput(int index) => _inputs[index];
+        public AiDotNet.Tensors.LinearAlgebra.Complex<double> GetOutput(int index) => _outputs[index];
+        public (Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>> Input, AiDotNet.Tensors.LinearAlgebra.Complex<double> Output) GetSample(int index) => (_inputs[index], _outputs[index]);
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Subset(int[] indices) =>
+            new ComplexVectorDataset(indices.Select(i => _inputs[i]).ToList(), indices.Select(i => _outputs[i]).ToList());
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Except(int[] indices)
+        {
+            var exclude = new HashSet<int>(indices);
+            return Subset(Enumerable.Range(0, Count).Where(i => !exclude.Contains(i)).ToArray());
+        }
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Merge(
+            IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> other) =>
+            throw new NotSupportedException();
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> AddSamples(
+            Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>[] inputs,
+            AiDotNet.Tensors.LinearAlgebra.Complex<double>[] outputs) =>
+            throw new NotSupportedException();
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> RemoveSamples(int[] indices) => Except(indices);
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> UpdateLabels(
+            int[] indices, AiDotNet.Tensors.LinearAlgebra.Complex<double>[] labels) =>
+            throw new NotSupportedException();
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Shuffle(Random? random = null) => Clone();
+        public (IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Train,
+            IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Test) Split(
+            double trainRatio = 0.8, Random? random = null) => throw new NotSupportedException();
+        public int[] GetIndices() => Enumerable.Range(0, Count).ToArray();
+        public IDataset<AiDotNet.Tensors.LinearAlgebra.Complex<double>, Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>, AiDotNet.Tensors.LinearAlgebra.Complex<double>> Clone() =>
+            new ComplexVectorDataset(new List<Vector<AiDotNet.Tensors.LinearAlgebra.Complex<double>>>(_inputs), new List<AiDotNet.Tensors.LinearAlgebra.Complex<double>>(_outputs));
+    }
+
     #endregion
 }
 

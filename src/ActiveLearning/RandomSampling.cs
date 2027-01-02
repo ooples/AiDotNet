@@ -120,17 +120,41 @@ public class RandomSampling<T> : IActiveLearningStrategy<T>
         // This ensures consistency: the same pool always produces the same scores,
         // so SelectSamples(k=1) result appears in SelectSamples(k=5) result.
         // The randomness comes from hashing each sample's data values.
-        var poolDoubles = unlabeledPool.Cast<double>().AsSpan();
-        var rawScores = new double[numSamples];
         int featureDim = unlabeledPool.Length / numSamples;
         int featuresToHash = Math.Min(featureDim, 8);
+        ReadOnlySpan<double> poolDoubles = default;
+        int rowStride = featuresToHash;
+        if (featuresToHash > 0)
+        {
+            if (unlabeledPool is Tensor<double> directDoubles
+                && directDoubles is not SparseTensor<double>
+                && directDoubles.IsContiguous
+                && !directDoubles.HasPendingGpuData)
+            {
+                poolDoubles = directDoubles.AsSpan();
+                rowStride = featureDim;
+            }
+            else
+            {
+                var rows = ActiveLearningEngineOps.PoolRows(unlabeledPool, numSamples);
+                var hashSlice = featuresToHash < featureDim
+                    ? AiDotNetEngine.Current.TensorSlice(rows, new[] { 0, 0 }, new[] { numSamples, featuresToHash })
+                    : rows;
+                poolDoubles = (hashSlice is Tensor<double> slicedDoubles
+                    ? slicedDoubles
+                    : hashSlice.Cast<double>()).AsSpan();
+                rowStride = featuresToHash;
+            }
+        }
+
+        var rawScores = new double[numSamples];
         for (int i = 0; i < numSamples; i++)
         {
             // Hash the sample's features, salted by this instance's seed, to produce a deterministic
             // pseudo-random score. The salt is what makes two seeds rank the pool differently.
             uint hash = unchecked((uint)(i * 2654435761L) ^ _salt); // Knuth multiplicative hash seed
             hash = unchecked((uint)(hash * 2654435761L));
-            int rowOffset = i * featureDim;
+            int rowOffset = i * rowStride;
             for (int f = 0; f < featuresToHash; f++)
             {
                 int flatIdx = rowOffset + f;

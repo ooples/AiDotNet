@@ -214,7 +214,7 @@ public class SubmodularBatchStrategy<T, TInput, TOutput> : ISubmodularBatchStrat
         var selected = new List<int>();
         var remaining = new HashSet<int>(Enumerable.Range(0, candidateIndices.Length));
         var scoreValues = scores.AsSpan();
-        var comparer = Comparer<T>.Default;
+        var comparer = Comparer<T>.Create(NumOps.Compare);
 
         // Lazy evaluation: cache upper bounds for efficiency
         var upperBounds = Enumerable.Repeat(NumOps.MaxValue, candidateIndices.Length).ToArray();
@@ -242,7 +242,7 @@ public class SubmodularBatchStrategy<T, TInput, TOutput> : ISubmodularBatchStrat
 
                 upperBounds[idx] = totalGain;
 
-                if (comparer.Compare(totalGain, maxGain) > 0)
+                if (bestIdx < 0 || comparer.Compare(totalGain, maxGain) > 0)
                 {
                     maxGain = totalGain;
                     bestIdx = idx;
