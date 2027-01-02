@@ -15,10 +15,8 @@
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Document.OCR.TextRecognition.SVTR`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Document.PixelToSequence.Nougat`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TOTEM`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TimeDiff`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TimeMoE`1|Single.MixtureOfExpertsLayer.AuxiliaryLossWeight
 1	ChangedSettings|AiDotNet.Finance.Graph.STGNN`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.NER.SpanBased.TriaffineNER`1|Single.LearningRate
@@ -57,7 +55,6 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.Streaming.Moonshine`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.PortaSpeech`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.ProDiff`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Classic.SpeedySpeech`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.CosyVoice3`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech3`1|Single.Unchanged
@@ -90,10 +87,8 @@
 1	ChangedSettings|AiDotNet.Video.Denoising.FastDVDNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Enhancement.DOVE`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Enhancement.StableVideoSR`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Video.FrameInterpolation.UPRNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.Unchanged
 1	Defaults|AiDotNet.Audio.AudioGen.AudioGenModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Audio.Classification.AST`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta1=0.95, UseAdaptiveBetas=False, LearningRateScheduler=SequentialLRScheduler)
 1	Defaults|AiDotNet.Audio.Classification.AST`1|Options.MaxGradNorm=1
@@ -4613,7 +4608,6 @@
 1	Uncompiled|AiDotNet.ComputerVision.Detection.Backbones.SwinTransformer`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentation`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer`1|Double.HeterogeneousInput
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQ`1|Single.HostBoundary
