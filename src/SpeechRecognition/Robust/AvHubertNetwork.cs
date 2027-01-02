@@ -186,9 +186,27 @@ internal sealed class AvHubertNetwork<T>
     /// <summary>The audio encoder's output <c>[T, D]</c>; masked frames take the learned mask embedding.</summary>
     public Tensor<T> EncodeAudio(double[,] features, bool[]? mask)
     {
-        int frames = features.GetLength(0), width = AudioWidth;
+        int frames = features.GetLength(0), srcWidth = features.GetLength(1), width = AudioWidth;
+        if (frames == 0 || width == 0)
+            return EncodeAudio(new Tensor<T>(new[] { frames, width }), mask);
         var flat = new double[frames * width];
-        Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        if (srcWidth == width)
+        {
+            Buffer.BlockCopy(features, 0, flat, 0, flat.Length * sizeof(double));
+        }
+        else
+        {
+            int copyCols = Math.Min(srcWidth, width);
+            for (int t = 0; t < frames; t++)
+            {
+                Buffer.BlockCopy(
+                    features,
+                    t * srcWidth * sizeof(double),
+                    flat,
+                    t * width * sizeof(double),
+                    copyCols * sizeof(double));
+            }
+        }
         return EncodeAudio(new Tensor<double>(flat, new[] { frames, width }).Cast<T>(), mask);
     }
 

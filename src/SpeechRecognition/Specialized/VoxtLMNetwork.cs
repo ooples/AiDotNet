@@ -219,8 +219,17 @@ internal sealed class VoxtLMNetwork<T>
         {
             var logits = Forward(sequence, training: false, random: Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
             int last = sequence.Count - 1;
-            var textLogits = _engine.TensorSlice(logits, new[] { last, TextOffset }, new[] { 1, EndToken - TextOffset + 1 });
-            int best = TextOffset + AudioEngineOps.FirstArgMaxSequential(_engine, textLogits);
+            int textCount = EndToken - TextOffset;
+            int best = EndToken;
+            if (textCount > 0)
+            {
+                var textLogits = _engine.TensorSlice(logits, new[] { last, TextOffset }, new[] { 1, textCount });
+                int bestText = TextOffset + AudioEngineOps.FirstArgMaxSequential(_engine, textLogits);
+                double bestTextVal = _engine.TensorSlice(logits, new[] { last, bestText }, new[] { 1, 1 }).Cast<double>().AsSpan()[0];
+                double endVal = _engine.TensorSlice(logits, new[] { last, EndToken }, new[] { 1, 1 }).Cast<double>().AsSpan()[0];
+                if (bestTextVal > endVal)
+                    best = bestText;
+            }
             if (best == EndToken) break;
             answer.Add(best - TextOffset);
             sequence.Add(best);

@@ -255,7 +255,7 @@ public class AttentionVisualizationExplainer<T> : ILocalExplainer<T, AttentionEx
             weights[i] = entries[i].Value;
 
         var order = ExplainerTensorOps<T>.StableDescendingOrder(new Tensor<T>(weights, new[] { weights.Length }));
-        int count = Math.Min(topK, order.Length);
+        int count = Math.Max(0, Math.Min(topK, order.Length));
         var result = new List<(int, string, T)>(count);
         for (int i = 0; i < count; i++)
         {

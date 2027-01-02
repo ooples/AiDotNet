@@ -239,6 +239,7 @@ internal sealed class CifAsrNetwork<T>
     private Tensor<T> Run(San b, Tensor<T> x)
     {
         int n = x.Shape[0], heads = _o.Heads, dk = _o.Width / heads;
+        if (n == 0) return x;
         var x1 = b.Norm1.Forward(x);
         Tensor<T> Heads(Tensor<T> y) => _engine.TensorPermute(_engine.Reshape(y, new[] { n, heads, dk }), new[] { 1, 0, 2 });
         var idx = _engine.TensorArange<int>(0, n).Cast<T>();

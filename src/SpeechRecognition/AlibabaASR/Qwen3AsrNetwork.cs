@@ -187,7 +187,9 @@ internal sealed class Qwen3AsrNetwork<T>
     private Tensor<T> Positions(int length, int channels)
     {
         int half = channels / 2;
-        double increment = Math.Log(10000.0) / (half - 1);
+        if (length == 0 || half == 0)
+            return new Tensor<T>(new[] { length, channels });
+        double increment = half > 1 ? Math.Log(10000.0) / (half - 1) : 0.0;
         var t = _engine.Reshape(_engine.TensorArange<int>(0, length).Cast<T>(), new[] { length, 1 });
         var k = _engine.Reshape(_engine.TensorArange<int>(0, half).Cast<T>(), new[] { 1, half });
         var invFreq = _engine.TensorExp(_engine.TensorMultiplyScalar(k, NumOps.FromDouble(-increment)));

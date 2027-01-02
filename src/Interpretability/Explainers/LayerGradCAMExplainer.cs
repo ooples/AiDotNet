@@ -387,7 +387,7 @@ public class LayerGradCAMExplanation<T>
         var mapTensor = Tensor<T>.FromMatrix(GradCAMMap);
         var flat = mapTensor.ToArray();
         var order = ExplainerTensorOps<T>.StableDescendingOrder(mapTensor);
-        int count = Math.Min(k, order.Length);
+        int count = Math.Max(0, Math.Min(k, order.Length));
         var result = new (int H, int W, T Activation)[count];
         for (int i = 0; i < count; i++)
         {
