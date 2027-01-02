@@ -122,7 +122,8 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
-        var losses = new List<T>();
+        var queryLosses = new List<T>();
+        var contextVariances = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
         T contextWeight = NumOps.FromDouble(_algoOptions.ContextPredictionWeight);
@@ -133,11 +134,8 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
             var currentParams = AdaptInContext(task, initParams, out var contextLosses);
 
             ParamModel.SetParameters(currentParams);
-            var queryLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // Context prediction auxiliary loss
-            var totalLoss = NumOps.Add(queryLoss, NumOps.Multiply(contextWeight, BufferVariance(contextLosses)));
-            losses.Add(totalLoss);
+            queryLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
+            contextVariances.Add(BufferVariance(contextLosses));
             metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
         }
 
@@ -146,7 +144,16 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _contextEncoderParams, _algoOptions.OuterLearningRate * 0.1, ComputeInContextLoss);
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _modulationParams, _algoOptions.OuterLearningRate * 0.1, ComputeInContextLoss);
 
-        return ComputeMean(losses);
+        if (queryLosses.Count == 0)
+        {
+            return NumOps.Zero;
+        }
+
+        // Context prediction auxiliary loss
+        var totalLosses = Engine.Add(
+            new Vector<T>(queryLosses),
+            Engine.Multiply(new Vector<T>(contextVariances), contextWeight));
+        return Engine.Mean(totalLosses);
     }
 
     /// <inheritdoc/>

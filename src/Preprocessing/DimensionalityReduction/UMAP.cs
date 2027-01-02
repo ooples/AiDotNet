@@ -205,12 +205,14 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 : RandomHelper.CreateSeededRandom(42);
 
             // Convert to double array and store for transform
+            var flat = ConversionsHelper.ToDoubles<T>(data.AsSpan());
             _trainingData = new double[_nSamples, _nFeatures];
             for (int i = 0; i < _nSamples; i++)
             {
+                int rowOffset = i * _nFeatures;
                 for (int j = 0; j < _nFeatures; j++)
                 {
-                    _trainingData[i, j] = NumOps.ToDouble(data[i, j]);
+                    _trainingData[i, j] = flat[rowOffset + j];
                 }
             }
 
@@ -716,17 +718,20 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         int n = _embedding.GetLength(0);
         int d = _embedding.GetLength(1);
-        var result = new T[n, d];
+        var flat = new double[n * d];
 
         for (int i = 0; i < n; i++)
         {
+            int rowOffset = i * d;
             for (int j = 0; j < d; j++)
             {
-                result[i, j] = NumOps.FromDouble(_embedding[i, j]);
+                flat[rowOffset + j] = _embedding[i, j];
             }
         }
 
-        return new Matrix<T>(result);
+        var result = new Matrix<T>(n, d);
+        ConversionsHelper.FromDoubles<T>(flat, result.AsWritableSpan());
+        return result;
     }
 
     private Matrix<T> TransformNewData(Matrix<T> data)
@@ -740,16 +745,18 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 $"New data has {p} features but model was fitted with {_nFeatures} features.");
         }
 
+        var flatNew = ConversionsHelper.ToDoubles<T>(data.AsSpan());
         var newData = new double[nNew, p];
         for (int i = 0; i < nNew; i++)
         {
+            int rowOffset = i * p;
             for (int j = 0; j < p; j++)
             {
-                newData[i, j] = NumOps.ToDouble(data[i, j]);
+                newData[i, j] = flatNew[rowOffset + j];
             }
         }
 
-        var result = new T[nNew, _nComponents];
+        var resultFlat = new double[nNew * _nComponents];
 
         // For each new point, find k-nearest neighbors in training data
         // and compute weighted average of their embeddings
@@ -795,13 +802,16 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 }
             }
 
+            int resOffset = i * _nComponents;
             for (int d = 0; d < _nComponents; d++)
             {
-                result[i, d] = NumOps.FromDouble(embeddingSum[d] / totalWeight);
+                resultFlat[resOffset + d] = embeddingSum[d] / totalWeight;
             }
         }
 
-        return new Matrix<T>(result);
+        var result = new Matrix<T>(nNew, _nComponents);
+        ConversionsHelper.FromDoubles<T>(resultFlat, result.AsWritableSpan());
+        return result;
     }
 
     /// <summary>

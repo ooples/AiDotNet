@@ -80,7 +80,8 @@ public partial class ActiveTransFSLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
         if (taskBatch == null) throw new ArgumentNullException(nameof(taskBatch));
         if (taskBatch.Tasks.Length == 0) return NumOps.Zero;
 
-        var losses = new List<T>();
+        var inductiveLosses = new List<T>();
+        var transductiveLosses = new List<T>();
         var metaGradients = new List<Vector<T>>();
         var initParams = ParamModel.GetParameters();
         double w = _algoOptions.TransductiveWeight;
@@ -100,18 +101,13 @@ public partial class ActiveTransFSLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
 
             // Inductive loss
             ParamModel.SetParameters(adaptedParams);
-            var inductiveLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
+            inductiveLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
 
             // Phase 2: Active transductive refinement
             var transParams = Refine(task, adaptedParams);
 
             ParamModel.SetParameters(transParams);
-            var transductiveLoss = ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput);
-
-            // Combine inductive and transductive losses using TransductiveWeight
-            // L_meta = (1 - w) * L_inductive + w * L_transductive
-            losses.Add(NumOps.Add(
-                NumOps.Multiply(inductiveShare, inductiveLoss), NumOps.Multiply(transductiveShare, transductiveLoss)));
+            transductiveLosses.Add(ComputeLossFromOutput(MetaModel.Predict(task.QueryInput), task.QueryOutput));
 
             // Compute combined gradient consistent with the combined loss:
             // grad_meta = (1-w) * grad_inductive + w * grad_transductive
@@ -127,7 +123,12 @@ public partial class ActiveTransFSLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
 
         ApplyOuterUpdate(initParams, metaGradients, _algoOptions.OuterLearningRate);
 
-        return ComputeMean(losses);
+        // Combine inductive and transductive losses using TransductiveWeight:
+        // L_meta = (1 - w) * L_inductive + w * L_transductive
+        var combinedLosses = Engine.Add(
+            Engine.Multiply(new Vector<T>(inductiveLosses), inductiveShare),
+            Engine.Multiply(new Vector<T>(transductiveLosses), transductiveShare));
+        return combinedLosses.Length == 0 ? NumOps.Zero : Engine.Mean(combinedLosses);
     }
 
     /// <summary>

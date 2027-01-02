@@ -719,7 +719,10 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             current = Layers[i].Forward(current);
 
         var hiddenStates = current;
-        var result = new Tensor<T>(new[] { _forecastHorizon, quantiles.Length });
+        if (_forecastHorizon <= 0 || quantiles.Length == 0)
+            return new Tensor<T>(new[] { _forecastHorizon, quantiles.Length });
+
+        var quantileColumns = new Tensor<T>[quantiles.Length];
 
         // For each requested quantile, condition the head and produce a forecast
         for (int q = 0; q < quantiles.Length; q++)
@@ -733,14 +736,21 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             if (_quantileOutput is not null)
                 qInput = _quantileOutput.Forward(qInput);
 
-            // Extract forecast values for this quantile into column q
-            for (int t = 0; t < _forecastHorizon && t < qInput.Length; t++)
+            int copyLen = Math.Min(_forecastHorizon, qInput.Length);
+            if (copyLen == _forecastHorizon)
             {
-                result.Data.Span[t * quantiles.Length + q] = qInput[t];
+                quantileColumns[q] = Engine.TensorNarrow(Engine.Reshape(qInput.Contiguous(), new[] { qInput.Length }), 0, 0, _forecastHorizon);
+            }
+            else
+            {
+                var col = new Tensor<T>(new[] { _forecastHorizon });
+                if (copyLen > 0)
+                    qInput.Contiguous().Data.Span.Slice(0, copyLen).CopyTo(col.Data.Span);
+                quantileColumns[q] = col;
             }
         }
 
-        return result;
+        return Engine.TensorStack(quantileColumns, 1);
     }
 
     /// <summary>
@@ -753,17 +763,12 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     private Tensor<T> CreateQuantileConditionedInput(Tensor<T> hiddenStates, double quantileLevel)
     {
-        var conditioned = new Tensor<T>(hiddenStates._shape);
-        double qScale = 2.0 * quantileLevel - 1.0; // Map [0,1] to [-1,1]
+        if (hiddenStates.Length == 0)
+            return new Tensor<T>(hiddenStates._shape);
 
-        for (int i = 0; i < hiddenStates.Length; i++)
-        {
-            double h = NumOps.ToDouble(hiddenStates[i]);
-            double modulated = h + qScale * Math.Abs(h) * 0.1; // Subtle quantile-dependent shift
-            conditioned.Data.Span[i] = NumOps.FromDouble(modulated);
-        }
-
-        return conditioned;
+        double qScale = (2.0 * quantileLevel - 1.0) * 0.1; // Map [0,1] to [-1,1] and scale
+        var shift = Engine.TensorMultiplyScalar(Engine.TensorAbs(hiddenStates), NumOps.FromDouble(qScale));
+        return Engine.TensorAdd(hiddenStates, shift);
     }
 
     /// <inheritdoc/>
@@ -1081,21 +1086,14 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         int steps = Math.Min(stepsUsed, _contextLength);
 
         // Shift existing data left by stepsUsed
-        for (int i = 0; i < _contextLength - steps; i++)
-        {
-            if (i + steps < input.Length)
-                newInput.Data.Span[i] = input.Data.Span[i + steps];
-        }
+        int keepLen = Math.Min(_contextLength - steps, Math.Max(0, input.Length - steps));
+        if (keepLen > 0)
+            input.Contiguous().Data.Span.Slice(steps, keepLen).CopyTo(newInput.Data.Span);
 
         // Fill end with predictions
-        for (int i = 0; i < steps && i < predictions.Length; i++)
-        {
-            int targetIdx = _contextLength - steps + i;
-            if (targetIdx < _contextLength)
-            {
-                newInput.Data.Span[targetIdx] = predictions[i];
-            }
-        }
+        int predLen = Math.Min(steps, Math.Min(predictions.Length, Math.Max(0, _contextLength - (_contextLength - steps))));
+        if (predLen > 0)
+            predictions.Contiguous().Data.Span.Slice(0, predLen).CopyTo(newInput.Data.Span.Slice(_contextLength - steps, predLen));
 
         return newInput;
     }
@@ -1126,11 +1124,11 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         foreach (var pred in predictions)
         {
             int stepsToAdd = Math.Min(_forecastHorizon, totalSteps - stepsAdded);
-
-            for (int i = 0; i < stepsToAdd && resultIdx < totalSteps; i++)
+            int copyLen = Math.Min(stepsToAdd, Math.Min(pred.Length, totalSteps - resultIdx));
+            if (copyLen > 0)
             {
-                if (i < pred.Length)
-                    result.Data.Span[resultIdx++] = pred[i];
+                pred.Contiguous().Data.Span.Slice(0, copyLen).CopyTo(result.Data.Span.Slice(resultIdx, copyLen));
+                resultIdx += copyLen;
             }
 
             stepsAdded += stepsToAdd;

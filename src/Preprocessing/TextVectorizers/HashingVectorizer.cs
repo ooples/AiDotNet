@@ -182,16 +182,19 @@ public class HashingVectorizer<T> : TextVectorizerBase<T>
         }
 
         // Convert to output type
-        var output = new T[nDocs, _nFeatures];
+        var flat = new double[nDocs * _nFeatures];
         for (int i = 0; i < nDocs; i++)
         {
+            int rowOffset = i * _nFeatures;
             for (int j = 0; j < _nFeatures; j++)
             {
-                output[i, j] = NumOps.FromDouble(result[i, j]);
+                flat[rowOffset + j] = result[i, j];
             }
         }
 
-        return new Matrix<T>(output);
+        var output = new Matrix<T>(nDocs, _nFeatures);
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(flat, output.AsWritableSpan());
+        return output;
     }
 
     /// <inheritdoc/>

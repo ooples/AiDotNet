@@ -431,18 +431,16 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         }
 
         // Apply mask: zero out masked patches in input.
-        var masked = new Tensor<T>(input._shape);
-        for (int b = 0; b < batchSize; b++)
+        Tensor<T> masked;
+        if (batchSize == 0 || numPatches == 0)
         {
-            for (int p = 0; p < numPatches; p++)
-            {
-                bool isMasked = !NumOps.Equals(patchMask.Data.Span[b * numPatches + p], NumOps.Zero);
-                for (int t = 0; t < _patchLength; t++)
-                {
-                    int idx = b * _contextLength + p * _patchLength + t;
-                    masked.Data.Span[idx] = isMasked ? NumOps.Zero : input.Data.Span[idx];
-                }
-            }
+            masked = new Tensor<T>(input._shape);
+        }
+        else
+        {
+            var mask3D = Engine.TensorBroadcastTo(Engine.Reshape(patchMask, new[] { batchSize, numPatches, 1 }), new[] { batchSize, numPatches, _patchLength });
+            var input3D = Engine.Reshape(input.Contiguous(), new[] { batchSize, numPatches, _patchLength });
+            masked = Engine.Reshape(Engine.TensorWhere(mask3D, Engine.TensorZerosLike(input3D), input3D), input._shape);
         }
 
         // Forward through the full Layers stack (encoder + decoder + reconstruction head).
