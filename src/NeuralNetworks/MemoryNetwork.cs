@@ -54,7 +54,8 @@ namespace AiDotNet.NeuralNetworks;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ModelInputShapeConstraint(ExactRank = 1)]
+// One question [words] or a batch of them [questions, words].
+[ModelInputShapeConstraint(MinimumRank = 1, MaximumRank = 2)]
 [ResearchPaper("Memory Networks", "https://arxiv.org/abs/1410.3916", Year = 2015, Authors = "Jason Weston, Sumit Chopra, Antoine Bordes")]
 [PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.01,
                 Source = "Weston et al. 2015, Sec. 4: memory networks are trained by stochastic "
@@ -360,6 +361,20 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
         }
 
         return current;
+    }
+
+    // 1: the write layer reads the written memory back into its output. 0: it dropped that memory, and its query and key
+    // weights never trained.
+    private const int MemoryWriteVersion = 1;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("MemoryNetwork.$memoryWrite", MemoryWriteVersion, _ => { });
+        state.RefuseLayoutsBelow("MemoryNetwork.$memoryWrite", MemoryWriteVersion, _ =>
+            "This MemoryNetwork was saved by an older version, in which the memory did not reach the output of the write layer and "
+            + "part of that layer never trained. The same weights would give other answers now. Train the model again.");
     }
 
     /// <summary>

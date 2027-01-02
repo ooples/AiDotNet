@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -46,19 +47,19 @@ public class ETSformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the number of decoder layers.
-    /// Default: 1.
+    /// Default: 2, as many as encoder layers.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Decoder layers generate the forecast output.
-    /// ETSformer typically uses fewer decoder layers than encoder layers.
+    /// <b>For Beginners:</b> Decoder layers generate the forecast output. Each one continues the growth and the season
+    /// of the encoder layer with the same number (or of the last one).
     /// </para>
     /// </remarks>
-    public int NumDecoderLayers { get; set; } = 1;
+    public int NumDecoderLayers { get; set; } = 2;
 
     /// <summary>
     /// Gets or sets the model dimension (embedding size).
-    /// Default: 64.
+    /// Default: 512, as in the authors' code.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -66,11 +67,11 @@ public class ETSformerOptions<T> : ModelOptions
     /// Larger dimensions can capture more complex patterns but require more memory.
     /// </para>
     /// </remarks>
-    public int ModelDimension { get; set; } = 64;
+    public int ModelDimension { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the feedforward network dimension.
-    /// Default: 128 (2x model dimension).
+    /// Default: 2048 (4x model dimension), as in the authors' code.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -78,11 +79,11 @@ public class ETSformerOptions<T> : ModelOptions
     /// Typically 2-4 times the model dimension.
     /// </para>
     /// </remarks>
-    public int FeedForwardDimension { get; set; } = 128;
+    public int FeedForwardDimension { get; set; } = 2048;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
-    /// Default: 4.
+    /// Default: 8, as in the authors' code.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -90,11 +91,11 @@ public class ETSformerOptions<T> : ModelOptions
     /// different aspects of the input simultaneously, capturing various patterns.
     /// </para>
     /// </remarks>
-    public int NumHeads { get; set; } = 4;
+    public int NumHeads { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the top-K frequencies for seasonal decomposition.
-    /// Default: 5.
+    /// Default: 1, as in the authors' code; the paper tries up to 3.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -102,14 +103,14 @@ public class ETSformerOptions<T> : ModelOptions
     /// to extract. Higher values capture more complex seasonality patterns.
     /// </para>
     /// </remarks>
-    public int K { get; set; } = 5;
+    public int K { get; set; } = 1;
 
     #endregion
 
     #region Exponential Smoothing Parameters
 
     /// <summary>
-    /// Gets or sets the level smoothing factor (alpha).
+    /// Gets or sets the level smoothing factor (alpha) training starts from; it is learned.
     /// Default: 0.5.
     /// </summary>
     /// <remarks>
@@ -121,7 +122,7 @@ public class ETSformerOptions<T> : ModelOptions
     public double LevelSmoothing { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets the trend smoothing factor (beta).
+    /// Gets or sets the trend smoothing factor (beta) training starts from; it is learned.
     /// Default: 0.5.
     /// </summary>
     /// <remarks>
@@ -133,7 +134,7 @@ public class ETSformerOptions<T> : ModelOptions
     public double TrendSmoothing { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets the seasonal smoothing factor (gamma).
+    /// Gets or sets the seasonal smoothing factor (gamma). Without effect: ETSformer finds its season by frequency.
     /// Default: 0.5.
     /// </summary>
     /// <remarks>
@@ -150,7 +151,7 @@ public class ETSformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the dropout rate.
-    /// Default: 0.1.
+    /// Default: 0.2, as in the authors' code.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -158,7 +159,9 @@ public class ETSformerOptions<T> : ModelOptions
     /// helping prevent overfitting.
     /// </para>
     /// </remarks>
-    public double Dropout { get; set; } = 0.1;
+    [PaperDefault(0.2, Source = "Woo et al. 2022, authors' ETSformer code (salesforce/ETSformer) run.py: "
+        + "--dropout default=0.2")]
+    public double Dropout { get; set; } = 0.2;
 
     #endregion
 

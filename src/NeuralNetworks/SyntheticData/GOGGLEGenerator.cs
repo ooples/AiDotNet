@@ -397,7 +397,11 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     ? new[] { Decoder.Graph }
                     : CollectModelTrainableTensors().Where(tensor => !ReferenceEquals(tensor, Decoder.Graph)).ToArray(),
                 Settings = FormattableString.Invariant($"{graphStep},{klWeight:R},{sparsityWeight:R},{structureWeight:R}"),
-                OnLoss = _ => _graphStepIsNext = !graphStep,
+                OnLoss = loss =>
+                {
+                    _graphStepIsNext = !graphStep;
+                    RecordFitLoss(loss);
+                },
             },
         };
     }

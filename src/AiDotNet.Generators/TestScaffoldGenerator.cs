@@ -18696,11 +18696,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
-            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork" or "SAINTNetwork")
+            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork" or "SAINTNetwork"
+                or "TabRNetwork")
             {
                 // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
+                // TabR too: its encoder reads [rows, CalculatedInputSize] and its retrieval compares whole rows.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
+                if (model.ClassName == "TabRNetwork")
+                {
+                    // Gorishniy et al. 2023: the answer to a row is read from the nearest training rows and their targets,
+                    // so the rows are the model itself, as the neighbours of a k-NN are.
+                    sb.AppendLine("    protected override string SavesTrainingExamplesBecause => \"TabR answers a row from the training rows nearest to it and their targets (Gorishniy et al. 2023), so a saved TabR keeps them as a k-NN keeps its neighbours.\";");
+                }
             }
             else
             {

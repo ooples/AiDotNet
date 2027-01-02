@@ -58,7 +58,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     BatchOptional = true, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input,
-    Note = "Per-step update: the leading axes are flattened into a step counter and restored unchanged.")]
+    Note = "Each batch entry is a sequence of its own; a rank-2 input is one sequence of steps.")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features,
     BatchOptional = true, Direction = TensorLayoutDirection.Output)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features,
@@ -371,12 +371,19 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
 
         T keepRate = NumOps.FromDouble(1 - _leakingRate);
         T leakRate = NumOps.FromDouble(_leakingRate);
-        var stepStates = new Tensor<T>[flatBatch];
-        for (int i = 0; i < flatBatch; i++)
+
+        // The axis before the features is time and every axis before that indexes sequences of their own. The states of
+        // all sequences advance together from the state the layer holds, so no sequence continues another one.
+        int steps = rank == 1 ? 1 : input.Shape[rank - 2];
+        int sequences = flatBatch / steps;
+        inputContributions = Engine.Reshape(inputContributions, [sequences, steps, _reservoirSize]);
+        var stateRow = Engine.Reshape(_reservoirState, [1, _reservoirSize]);
+        if (sequences > 1) stateRow = Engine.TensorBroadcastTo(stateRow, [sequences, _reservoirSize]);
+
+        var stepStates = new Tensor<T>[steps];
+        for (int i = 0; i < steps; i++)
         {
-            var inputContribution = Engine.TensorSlice(
-                inputContributions, new[] { i, 0 }, new[] { 1, _reservoirSize });
-            var stateRow = Engine.Reshape(_reservoirState, [1, _reservoirSize]);
+            var inputContribution = Engine.TensorSliceAxis(inputContributions, 1, i);
             var weightedState = Engine.TensorMatMul(stateRow, reservoirWeightsTransposed);
             var reservoirInput = Engine.TensorAdd(weightedState, inputContribution);
 
@@ -385,13 +392,18 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
             var newComponent = Engine.TensorMultiplyScalar(activated, leakRate);
             var nextState = Engine.TensorAdd(oldComponent, newComponent);
 
-            _reservoirState = Engine.Reshape(nextState, [_reservoirSize]);
+            stateRow = nextState;
             stepStates[i] = nextState;
         }
 
-        var outputs = flatBatch == 1
-            ? stepStates[0]
-            : Engine.TensorConcatenate(stepStates, axis: 0);
+        // One sequence leaves its last state for the next call. Several leave none, for the layer holds one state. The
+        // state is kept as a value: the next call runs under another gradient tape than the one that recorded this call.
+        if (sequences == 1)
+        {
+            _reservoirState = Engine.StopGradient(Engine.Reshape(stateRow, [_reservoirSize]));
+        }
+
+        var outputs = Engine.TensorStack(stepStates, axis: 1);
 
         if (rank == 1)
         {

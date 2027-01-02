@@ -94,19 +94,34 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     #region Native Mode Fields
 
     /// <summary>
-    /// Reference to the input embedding layer.
+    /// The default layers in the order the forward pass reads them; empty when the architecture brought its own.
     /// </summary>
-    private DenseLayer<T>? _inputEmbedding;
+    private readonly List<ILayer<T>> _smoothingLayers = [];
 
-    /// <summary>
-    /// Reference to encoder attention layers.
-    /// </summary>
-    private List<MultiHeadAttentionLayer<T>>? _encoderAttentionLayers;
+    // The authors train the smoothing and damping weights at 100 times the model's learning rate. Adam's step doesn't
+    // depend on a weight's scale, so the same comes from storing them 100 times smaller.
+    private const double SmoothingScale = 100;
 
-    /// <summary>
-    /// Reference to decoder attention layers.
-    /// </summary>
-    private List<MultiHeadAttentionLayer<T>>? _decoderAttentionLayers;
+    // Growth of every encoder layer, per head: the state before the window, the growth before it, and the smoothing.
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T>? _growthStart;
+
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T>? _growthPrior;
+
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T>? _growthSmoothing;
+
+    // Level of every encoder layer, per feature: the level before the window and the smoothing.
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T>? _levelPrior;
+
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T>? _levelSmoothing;
+
+    // How fast the growth fades over the horizon, per decoder layer and head.
+    [AiDotNet.Attributes.TrainableParameter]
+    private Tensor<T>? _damping;
 
     /// <summary>
     /// Reference to the output projection layer.
@@ -181,11 +196,6 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// The number of attention heads.
     /// </summary>
     private int _numHeads;
-
-    /// <summary>
-    /// The dropout rate.
-    /// </summary>
-    private double _dropout;
 
     /// <summary>
     /// Top-K frequencies for seasonal decomposition.
@@ -282,7 +292,6 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         _numEncoderLayers = options.NumEncoderLayers;
         _numDecoderLayers = options.NumDecoderLayers;
         _numHeads = options.NumHeads;
-        _dropout = options.Dropout;
         _topK = options.K;
         _useInstanceNormalization = options.UseInstanceNormalization;
     }
@@ -334,7 +343,6 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         _numEncoderLayers = options.NumEncoderLayers;
         _numDecoderLayers = options.NumDecoderLayers;
         _numHeads = options.NumHeads;
-        _dropout = options.Dropout;
         _topK = options.K;
         _useInstanceNormalization = options.UseInstanceNormalization;
 
@@ -364,19 +372,11 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultETSformerLayers(
-                Architecture,
-                sequenceLength: _sequenceLength,
-                predictionHorizon: _predictionHorizon,
-                numFeatures: _numFeatures,
-                modelDimension: _modelDimension,
-                feedForwardDim: _modelDimension * 2,
-                numEncoderLayers: _numEncoderLayers,
-                numDecoderLayers: _numDecoderLayers,
-                numHeads: _numHeads,
-                dropout: _dropout));
-
+            if (_modelDimension % _numHeads != 0)
+                throw new ArgumentException("ModelDimension must be divisible by NumHeads.");
+            Layers.AddRange(LayerHelper<T>.CreateETSformerSmoothingLayers(_options, _numFeatures));
             ExtractLayerReferences();
+            InitializeSmoothing();
         }
     }
 
@@ -392,12 +392,50 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private void ExtractLayerReferences()
     {
-        _inputEmbedding = Layers.OfType<DenseLayer<T>>().FirstOrDefault();
-        _encoderAttentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>()
-            .Take(_numEncoderLayers).ToList();
-        _decoderAttentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>()
-            .Skip(_numEncoderLayers).Take(_numDecoderLayers).ToList();
+        _smoothingLayers.Clear();
+        _smoothingLayers.AddRange(Layers);
         _outputProjection = Layers.OfType<DenseLayer<T>>().LastOrDefault();
+    }
+
+    // The start values of Woo et al.'s code: standard normal states and damping, and the options' smoothing.
+    private void InitializeSmoothing()
+    {
+        int? seed = _options.Seed.HasValue
+            ? unchecked(_options.Seed.Value * 31 + 7919)
+            : LayerInitializationSeedScope.NextSeedOrNull() ?? UsedSeed;
+        var random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        Tensor<T> Normal(double scale, params int[] shape)
+        {
+            var values = new Tensor<T>(shape);
+            SeededNoiseTensors.WriteStandardNormal(values.AsWritableSpan(), random, scale);
+            return values;
+        }
+
+        // A smoothing of a keeps 1 - a of the past.
+        Tensor<T> Smoothing(double newest, params int[] shape)
+        {
+            double kept = 1 - Math.Min(Math.Max(newest, 1e-4), 1 - 1e-4);
+            return Engine.TensorFullLike(new Tensor<T>(shape), NumOps.FromDouble(Math.Log(kept / (1 - kept)) / SmoothingScale));
+        }
+
+        int width = _modelDimension / _numHeads;
+        _growthStart = Normal(1, _numEncoderLayers, _numHeads, width);
+        _growthPrior = Normal(1, _numEncoderLayers, _numHeads, width);
+        _growthSmoothing = Smoothing(_options.TrendSmoothing, _numEncoderLayers, _numHeads);
+        _levelPrior = Normal(1, _numEncoderLayers, _numFeatures, 1);
+        _levelSmoothing = Smoothing(_options.LevelSmoothing, _numEncoderLayers, _numFeatures);
+        _damping = Normal(1 / SmoothingScale, _numDecoderLayers, _numHeads);
+    }
+
+    /// <inheritdoc/>
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
+    {
+        base.ValidateCheckpointBeforeRestore(source);
+        var (architectureLayers, layers) = ReadSavedLayers(source);
+        if (architectureLayers <= 0 && layers.Count > 0 && layers[0].TypeName == typeof(DenseLayer<>).Name)
+            throw new InvalidDataException(
+                "This ETSformer was saved by an earlier version of AiDotNet, which ran a plain transformer without exponential "
+                + "smoothing, level, growth or season. Its weights can't be used; train the model again.");
     }
 
     /// <summary>
@@ -424,6 +462,13 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     #endregion
 
     #region NeuralNetworkBase Overrides
+
+    /// <summary>
+    /// The default layers have their sizes from the start and do not form a chain, so there is nothing to resolve from the
+    /// architecture's input.
+    /// </summary>
+    protected override int[]? TryGetArchitectureInputShape()
+        => _smoothingLayers.Count > 0 ? null : base.TryGetArchitectureInputShape();
 
     /// <summary>
     /// Gets whether this model supports training (native mode only).
@@ -647,6 +692,9 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
+        if (_smoothingLayers.Count > 0)
+            return ForwardSmoothing(input);
+
         if (input.Rank == 3 && IsDefaultBlockLayout())
             return ForwardBlocks(input);
 
@@ -658,7 +706,177 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         return ReshapeOutput(current);
     }
 
-    // Layers per attention block of the default topology: attention, norm, dense, dense, dropout, norm.
+    /// <summary>
+    /// The forecast of Woo et al. 2022: the last level, plus the damped growth and the season of every layer.
+    /// </summary>
+    /// <remarks>
+    /// Every encoder layer takes the strongest frequencies out of the residual as season and the exponentially smoothed
+    /// differences as growth, and smooths the level. The random scaling, shifting and jitter the authors add to their
+    /// training windows is left to the caller.
+    /// </remarks>
+    private Tensor<T> ForwardSmoothing(Tensor<T> input)
+    {
+        if (_growthStart is not { } growthStart || _growthPrior is not { } growthPrior || _growthSmoothing is not { } growthSmoothing
+            || _levelPrior is not { } levelPrior || _levelSmoothing is not { } levelSmoothing || _damping is not { } damping)
+            throw new InvalidOperationException("The smoothing weights are missing.");
+
+        int next = 0;
+        Tensor<T> Run(Tensor<T> x) => _smoothingLayers[next++].Forward(x);
+
+        int features = _numFeatures, width = _modelDimension / _numHeads;
+        int rows = input.Rank == 3 ? input.Shape[0] : 1, steps = input.Length / (rows * features);
+        var level = Engine.Reshape(input, new[] { rows, steps, features });
+        var perHead = new[] { rows, steps, _numHeads, width };
+        var perFeature = new[] { rows, steps, features, 1 };
+
+        // The convolution reads two steps back; what it writes after the last step is cut off.
+        var embedded = Engine.TensorNarrow(Run(Engine.TensorPermute(level, new[] { 0, 2, 1 })), 2, 0, steps);
+        var residual = Run(Engine.TensorPermute(embedded, new[] { 0, 2, 1 }));
+        var growths = new List<Tensor<T>>();
+        var seasons = new List<Tensor<T>>();
+        for (int i = 0; i < _numEncoderLayers; i++)
+        {
+            var season = Run(Season(residual));
+            var seasonSeen = Engine.TensorNarrow(season, 1, 0, steps);
+            residual = Engine.TensorSubtract(residual, seasonSeen);
+
+            // The growth is the smoothed difference between neighbouring steps; the first one is the growth before the window.
+            var values = Engine.Reshape(Run(residual), perHead);
+            var before = Engine.TensorBroadcastTo(
+                Engine.Reshape(OfLayer(growthStart, i), new[] { 1, 1, _numHeads, width }), new[] { rows, 1, _numHeads, width });
+            if (steps > 1) before = Engine.TensorConcatenate(new[] { before, Engine.TensorNarrow(values, 1, 0, steps - 1) }, 1);
+            var prior = OfLayer(growthPrior, i);
+            var smoothed = Smooth(Run(Engine.TensorSubtract(values, before)), OfLayer(growthSmoothing, i), prior, null);
+            var first = Engine.TensorBroadcastTo(
+                Engine.Reshape(prior, new[] { 1, 1, _numHeads, width }), new[] { rows, 1, _numHeads, width });
+            smoothed = Engine.TensorConcatenate(new[] { first, smoothed }, 1);
+            var growth = Run(Run(Engine.Reshape(smoothed, new[] { rows, steps + 1, _modelDimension })));
+
+            // The level follows the series without its season and drifts by the growth up to the step before.
+            var drift = Run(Engine.Reshape(Run(Engine.TensorNarrow(growth, 1, 0, steps)), perFeature));
+            var seasonal = Run(seasonSeen);
+            level = Engine.Reshape(
+                Smooth(Run(Engine.Reshape(Engine.TensorSubtract(level, seasonal), perFeature)),
+                    OfLayer(levelSmoothing, i), OfLayer(levelPrior, i), drift),
+                new[] { rows, steps, features });
+
+            growths.Add(Engine.TensorNarrow(growth, 1, steps, 1));
+            seasons.Add(Engine.TensorNarrow(season, 1, steps, _predictionHorizon));
+
+            // The last residual has no reader, so the last layer has no feed-forward part.
+            if (i == _numEncoderLayers - 1) break;
+            residual = Run(Engine.TensorSubtract(residual, Engine.TensorNarrow(growth, 1, 1, steps)));
+            var fed = Run(Run(Run(Run(residual))));
+            residual = Run(Engine.TensorAdd(residual, fed));
+        }
+
+        Tensor<T>? growthAhead = null, seasonAhead = null;
+        var ahead = Constant(new[] { _predictionHorizon, 1 }, h => h + 1);
+        for (int i = 0; i < _numDecoderLayers; i++)
+        {
+            // A decoder layer continues the encoder layer of the same number, or the last one.
+            int source = Math.Min(i, _numEncoderLayers - 1);
+            var weight = Engine.Reshape(OfLayer(damping, i), new[] { 1, _numHeads });
+            var fading = Engine.TensorCumSum(Engine.TensorExp(Engine.TensorMultiply(ahead, LogKept(weight))), 0);
+            var last = Engine.TensorBroadcastTo(
+                Engine.Reshape(growths[source], new[] { rows, 1, _numHeads, width }), new[] { rows, _predictionHorizon, _numHeads, width });
+            var damped = Engine.TensorMultiply(Run(last), Engine.Reshape(fading, new[] { 1, _predictionHorizon, _numHeads, 1 }));
+            var growth = Run(Engine.Reshape(damped, new[] { rows, _predictionHorizon, _modelDimension }));
+            growthAhead = growthAhead is null ? growth : Engine.TensorAdd(growthAhead, growth);
+            seasonAhead = seasonAhead is null ? seasons[source] : Engine.TensorAdd(seasonAhead, seasons[source]);
+        }
+
+        if (growthAhead is null || seasonAhead is null)
+            throw new InvalidOperationException("ETSformer needs at least one decoder layer.");
+        var project = _smoothingLayers[next];
+        var change = Engine.TensorAdd(project.Forward(growthAhead), project.Forward(seasonAhead));
+        return Engine.TensorAdd(Engine.TensorNarrow(level, 1, steps - 1, 1), change);
+    }
+
+    // The part of a weight that belongs to one layer.
+    private Tensor<T> OfLayer(Tensor<T> weights, int layer)
+        => Engine.Reshape(Engine.TensorNarrow(weights, 0, layer, 1), weights.Shape.ToArray().Skip(1).ToArray());
+
+    // The logarithm of the share of the past a stored weight keeps, log(sigmoid(weight)).
+    private Tensor<T> LogKept(Tensor<T> weight)
+        => Engine.TensorNegate(Engine.Softplus(Engine.TensorMultiplyScalar(weight, NumOps.FromDouble(-SmoothingScale))));
+
+    private static Tensor<T> Constant(int[] shape, Func<int, double> value)
+        => new Tensor<double>(shape, new Vector<double>(
+            Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(value).ToArray())).Cast<T>();
+
+    /// <summary>
+    /// Exponential smoothing attention over [rows, steps, heads, width]: s(t) = (1 - w) x(t) + w (s(t - 1) + drift(t)), with
+    /// one w per head and s before the window learned.
+    /// </summary>
+    private Tensor<T> Smooth(Tensor<T> values, Tensor<T> weight, Tensor<T> prior, Tensor<T>? drift)
+    {
+        int rows = values.Shape[0], steps = values.Shape[1], heads = values.Shape[2], width = values.Shape[3];
+        var toHeads = new[] { 2, 1, 0, 3 };
+        var flat = new[] { heads, steps, rows * width };
+        var perHead = Engine.Reshape(weight, new[] { heads, 1, 1 });
+        var logKept = LogKept(perHead);
+
+        // w to the power of the distance for every earlier step, 0 for later ones.
+        var distance = Constant(new[] { 1, steps, steps }, i => Math.Max(0, i / steps - i % steps));
+        var past = Constant(new[] { 1, steps, steps }, i => i % steps <= i / steps ? 1 : 0);
+        var decay = Engine.TensorMultiply(Engine.TensorExp(Engine.TensorMultiply(distance, logKept)), past);
+        Tensor<T> Sum(Tensor<T> x) => Engine.TensorBatchMatMul(decay, Engine.Reshape(Engine.TensorPermute(x, toHeads), flat));
+
+        var output = Engine.TensorMultiply(Sum(values), Engine.TensorExp(LogKept(Engine.TensorNegate(perHead))));
+        if (drift is not null)
+            output = Engine.TensorAdd(output, Engine.TensorMultiply(Sum(drift), Engine.TensorExp(logKept)));
+
+        var sinceStart = Constant(new[] { 1, steps, 1 }, t => t + 1);
+        var start = Engine.TensorMultiply(
+            Engine.TensorExp(Engine.TensorMultiply(sinceStart, logKept)), Engine.Reshape(prior, new[] { heads, 1, width }));
+        output = Engine.TensorAdd(
+            Engine.Reshape(output, new[] { heads, steps, rows, width }), Engine.Reshape(start, new[] { heads, steps, 1, width }));
+        return Engine.TensorPermute(output, toHeads);
+    }
+
+    /// <summary>
+    /// Frequency attention: the K strongest frequencies of every series of [rows, steps, width], continued over the horizon.
+    /// </summary>
+    private Tensor<T> Season(Tensor<T> x)
+    {
+        // Neither the mean nor, for an even length, the highest frequency takes part.
+        int rows = x.Shape[0], steps = x.Shape[1], width = x.Shape[2], all = steps + _predictionHorizon;
+        int frequencies = (steps - 1) / 2;
+        if (frequencies == 0) return new Tensor<T>(new[] { rows, all, width });
+
+        double Angle(int frequency, int step) => 2 * Math.PI * ((long)(frequency + 1) * step % steps) / steps;
+        var series = Engine.Reshape(Engine.TensorPermute(x, new[] { 1, 0, 2 }), new[] { steps, rows * width });
+        var cosine = Engine.TensorMatMul(Constant(new[] { frequencies, steps }, i => Math.Cos(Angle(i / steps, i % steps))), series);
+        var sine = Engine.TensorMatMul(Constant(new[] { frequencies, steps }, i => Math.Sin(Angle(i / steps, i % steps))), series);
+
+        // Takes the strongest one out K times and marks it with -1. Exactly one frequency per series each time: of
+        // frequencies equally strong (an impulse has all of them), the lowest, the first along axis 0, is taken.
+        var strength = Engine.StopGradient(Engine.TensorAdd(Engine.TensorMultiply(cosine, cosine), Engine.TensorMultiply(sine, sine)));
+        for (int k = 0; k < Math.Min(_topK, frequencies); k++)
+        {
+            var strongest = Engine.TensorBroadcastTo(Engine.ReduceMax(strength, new[] { 0 }, keepDims: true, out _), strength._shape);
+            var ties = Engine.TensorEquals(strength, strongest);
+            var seen = Engine.TensorCumSum(ties, 0);
+            var hit = Engine.TensorMultiply(ties, Engine.TensorEquals(seen, Engine.TensorOnesLike(seen)));
+            strength = Engine.TensorSubtract(Engine.TensorSubtract(strength, Engine.TensorMultiply(strength, hit)), hit);
+        }
+
+        var chosen = Engine.StopGradient(Engine.TensorGreaterThan(Engine.TensorNegate(strength), NumOps.Zero));
+        var season = Engine.TensorAdd(
+            Engine.TensorMatMul(Constant(new[] { all, frequencies }, i => Math.Cos(Angle(i % frequencies, i / frequencies))),
+                Engine.TensorMultiply(cosine, chosen)),
+            Engine.TensorMatMul(Constant(new[] { all, frequencies }, i => Math.Sin(Angle(i % frequencies, i / frequencies))),
+                Engine.TensorMultiply(sine, chosen)));
+        season = Engine.TensorMultiplyScalar(season, NumOps.FromDouble(2.0 / steps));
+        return Engine.TensorPermute(Engine.Reshape(season, new[] { all, rows, width }), new[] { 1, 0, 2 });
+    }
+
+    // The smoothing forward and the residual block forward are not a chain of Layers, so activations are recorded from a
+    // real forecast; only an architecture's own other layers run one after another.
+    private protected override bool ForwardIsLayerChain => _smoothingLayers.Count == 0 && !IsDefaultBlockLayout();
+
+    // Layers per attention block of LayerHelper's public ETSformer layers, which an architecture can still bring: attention, norm, dense, dense, dropout, norm.
     private const int LayersPerBlock = 6;
 
     /// <summary>

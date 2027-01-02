@@ -14,13 +14,12 @@ namespace AiDotNet.Generators;
 /// </remarks>
 internal static class OptionsFidelityBaselines
 {
-    /// <summary>ADNOPT001: options properties nothing in the library reads, 2221 entries, keyed DeclaringType.Property.</summary>
+    /// <summary>ADNOPT001: options properties nothing in the library reads, 2218 entries, keyed DeclaringType.Property.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> UnreadOptions =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
             // Initial gate rollout on PR2294: these options already existed before the gate was merged.
             // Preserve the known debt here; new options must be consumed, and resolved entries must be removed.
-            "AiDotNet.Models.Options.CSDIOptions<T>.FeatureEmbeddingDim",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseObservationGuidance",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseSelfGuidance",
             "AiDotNet.TextToSpeech.CodecBased.FireRedTTSOptions.Vocoder",
@@ -192,12 +191,9 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.DCRNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.DeepStateOptions<T>.BatchSize",
             "AiDotNet.Models.Options.DeepStateOptions<T>.Epochs",
-            "AiDotNet.Models.Options.ETSformerOptions<T>.FeedForwardDimension",
-            "AiDotNet.Models.Options.ETSformerOptions<T>.LevelSmoothing",
             "AiDotNet.Models.Options.ETSformerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.ETSformerOptions<T>.NumFeatures",
             "AiDotNet.Models.Options.ETSformerOptions<T>.SeasonalSmoothing",
-            "AiDotNet.Models.Options.ETSformerOptions<T>.TrendSmoothing",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.Verbose",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.FEDformerOptions<T>.LossFunction",
@@ -770,7 +766,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.DreamerOptions<T>",
             "AiDotNet.Models.Options.DynaQOptions<T>",
             "AiDotNet.Models.Options.DynaQPlusOptions<T>",
-            "AiDotNet.Models.Options.ETSformerOptions<T>",
             "AiDotNet.Models.Options.EpsilonGreedyBanditOptions<T>",
             "AiDotNet.Models.Options.ExpectedSARSAOptions<T>",
             "AiDotNet.Models.Options.FEDformerOptions<T>",
@@ -837,7 +832,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.SymbolicRegressionOptions",
             "AiDotNet.Models.Options.TESTOptions<T>",
             "AiDotNet.Models.Options.TFCOptions<T>",
-            "AiDotNet.Models.Options.TOTEMOptions<T>",
             "AiDotNet.Models.Options.TOTOOptions<T>",
             "AiDotNet.Models.Options.TRPOOptions<T>",
             "AiDotNet.Models.Options.TS2VecOptions<T>",

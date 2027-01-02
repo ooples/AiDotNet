@@ -66,6 +66,12 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         RegisterGeneratedStateCore(state);
     }
 
+    /// <summary>
+    /// Whether a file without this wrapper's own parameters is refused. Such a file holds the wrapped model alone, and
+    /// loading it would leave the parameters of the instance it is loaded into.
+    /// </summary>
+    private protected virtual bool RequiresOwnParameters => false;
+
     /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
     protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
     {
@@ -75,7 +81,10 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
             {
                 _declaredStateRegistered = true;
                 if (Components.Count > 0)
+                {
                     _declaredState.Declare("__WrapperParameters", () => GetParameters(), v => { if (v is not null) SetParameters(v); });
+                    if (RequiresOwnParameters) _declaredState.RequiredInPayload("__WrapperParameters");
+                }
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
                 if (this is IInternalStateRegistrar<T> internalRegistrar)
@@ -361,24 +370,65 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         // layout before SetParameters validates the length, and wrapper-owned state is not overwritten by BaseModel.
         Action? applyWrapperState = null;
         if (DeclaredState.Count > 0)
-            applyWrapperState = AiDotNet.Models.ModelStateEnvelope.DeferOwnedIfRecognized(DeclaredState, data, out data);
+        {
+            byte[] payload = data;
+            applyWrapperState = AiDotNet.Models.ModelStateEnvelope.DeferOwnedIfRecognized(DeclaredState, payload, out data);
+            // Nothing in the file is this wrapper's, so what it requires is missing. Refuse before the wrapped model changes.
+            if (ReferenceEquals(payload, data)) DeclaredState.RequireNothingMissing();
+        }
         BaseModel.Deserialize(data);
         applyWrapperState?.Invoke();
     }
 
     /// <inheritdoc/>
-    public virtual void SaveModel(string filePath) => BaseModel.SaveModel(filePath);
+    /// <remarks>
+    /// A wrapper with state of its own writes its whole payload; forwarding would save the wrapped model alone.
+    /// A wrapper without any forwards, so its files stay the wrapped model's.
+    /// </remarks>
+    public virtual void SaveModel(string filePath)
+    {
+        if (DeclaredState.Count == 0) BaseModel.SaveModel(filePath);
+        else File.WriteAllBytes(filePath, Serialize());
+    }
 
     /// <inheritdoc/>
-    public virtual void LoadModel(string filePath) => BaseModel.LoadModel(filePath);
+    public virtual void LoadModel(string filePath)
+    {
+        if (DeclaredState.Count == 0) BaseModel.LoadModel(filePath);
+        else Deserialize(File.ReadAllBytes(filePath));
+    }
 
     // --- ICheckpointableModel ---
 
     /// <inheritdoc/>
-    public virtual void SaveState(Stream stream) => BaseModel.SaveState(stream);
+    public virtual void SaveState(Stream stream)
+    {
+        if (DeclaredState.Count == 0)
+        {
+            BaseModel.SaveState(stream);
+            return;
+        }
+
+        Guard.NotNull(stream);
+        var data = Serialize();
+        stream.Write(data, 0, data.Length);
+        stream.Flush();
+    }
 
     /// <inheritdoc/>
-    public virtual void LoadState(Stream stream) => BaseModel.LoadState(stream);
+    public virtual void LoadState(Stream stream)
+    {
+        if (DeclaredState.Count == 0)
+        {
+            BaseModel.LoadState(stream);
+            return;
+        }
+
+        Guard.NotNull(stream);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        Deserialize(buffer.ToArray());
+    }
 
     // --- IFeatureAware ---
 
