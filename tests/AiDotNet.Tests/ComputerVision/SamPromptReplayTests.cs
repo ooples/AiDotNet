@@ -72,6 +72,41 @@ public class SamPromptReplayTests : IDisposable
     }
 
     [Fact]
+    public void BoxPromptCoordinatesMatchCompiledReplayExactlyAfterRebinding()
+    {
+        var layers = new List<LayerBase<float>>();
+        try
+        {
+            var network = new SamNetwork<float>(AiDotNetEngine.Current, layers, new SamConfiguration
+            {
+                ImageSize = 128, PatchSize = 16, EncoderDim = 8, EncoderDepth = 1, EncoderHeads = 2,
+                WindowSize = 2, GlobalAttention = new[] { 0 }, OutChannels = 64, MaskInChannels = 4,
+                DecoderDepth = 1, DecoderHeads = 2, DecoderMlp = 16, IouHidden = 8,
+            });
+            network.InitializeLikeReference(new Random(17));
+            var box = new Tensor<float>(new[] { 4.25f, 10.75f, 110.125f, 123.625f }, [1, 4]);
+            Tensor<float> Sparse(Tensor<float> coordinates) => network.EncodePrompts(null, null, coordinates, null).Sparse;
+            var expected = Sparse(box).ToArray();
+            CompiledInferencePlan<float> plan;
+            using (var scope = GraphMode.Enable())
+            {
+                plan = scope.CompileInference(Sparse(box), new[] { box });
+            }
+            using (plan)
+            {
+                Assert.Equal(expected, plan.Execute().ToArray());
+                var next = new Tensor<float>(new[] { 12.3f, 17.7f, 103.6f, 119.9f }, [1, 4]);
+                plan.SetInputs(new[] { next });
+                Assert.Equal(Sparse(next).ToArray(), plan.Execute().ToArray());
+            }
+        }
+        finally
+        {
+            foreach (var layer in layers) layer.Dispose();
+        }
+    }
+
+    [Fact]
     public void ErrorPointPlanRebindsErrorsAndDrawsAndRepresentsAnEmptyRegion()
     {
         var engine = AiDotNetEngine.Current;

@@ -3768,6 +3768,27 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             || ScheduleForRun?.Invoke(int.MaxValue)?.GetType() == loaded.GetType()
             || ScheduleForRun?.Invoke(0)?.GetType() == loaded.GetType());
 
+    void ISavedScheduleReceiver.AdoptRecipeOf(object source)
+    {
+        if (source is not GradientBasedOptimizerBase<T, TInput, TOutput> from || ReferenceEquals(from, this)) return;
+        // The factories are built from the recipe alone, so the two optimizers can share them. Every schedule the
+        // source marks is its own object; the copy marks the same role on the schedule it holds.
+        ILearningRateScheduler? Own(ILearningRateScheduler? theirs)
+            => theirs is null ? null : ReferenceEquals(theirs, from._learningRateScheduler) ? _learningRateScheduler : theirs;
+        _scheduleForRun = from._scheduleForRun;
+        _recipeSchedule = from.ScheduleIsRecipes ? _learningRateScheduler : null;
+        _recipeForBatch = from._recipeForBatch;
+        _batchRecipeConsumed = from._batchRecipeConsumed;
+        _unfittedScheduleForRun = from._unfittedScheduleForRun;
+        _unfittedSchedule = Own(from._unfittedSchedule);
+        _unfittedRate = from._unfittedRate;
+        RecipeReferenceBatch = from.RecipeReferenceBatch;
+        _rateForBatch = from._rateForBatch;
+        _fittedBatch = from._fittedBatch;
+        _fittedSchedule = Own(from._fittedSchedule);
+        _runLength = from._runLength;
+    }
+
     void ISavedScheduleReceiver.ReceiveSavedSchedule(ILearningRateScheduler? saved, Action<Action> onUndo)
     {
         var (replaced, replacedIsRecipes, stepsOnFitness) = (_learningRateScheduler, ScheduleIsRecipes, _adaptiveSchedulerStepsOnFitness);

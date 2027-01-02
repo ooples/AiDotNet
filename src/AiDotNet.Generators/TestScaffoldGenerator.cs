@@ -8094,7 +8094,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputSize: 32, outputSize: 9), " +
                     "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 5e-6 }))";
+                    "NumLabels = 9, MaxSequenceLength = 16, LearningRate = 5e-6 }))";
             }
             else if (model.ClassName == "XLSTMLanguageModel" && model.TypeParameterCount == 1)
             {
@@ -13667,13 +13667,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // GOT-OCR2 (Wei et al. 2024): SAM ViTDet-B (windowed + global blocks, decomposed relative positions,
                 // conv neck) -> two stride-2 convs -> a Qwen decoder whose ChatML prompt holds one <imgpad> slot per
                 // image token. The IDENTICAL architecture at CI-smoke size: a 128 px page, patch 16 (an 8x8 grid, 4x4
-                // windows, every 2nd block global) and 4 image tokens.
+                // windows, every 2nd of 3 blocks global, so that every 3rd is valid too) and 4 image tokens.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 64), " +
                     "new AiDotNet.VisionLanguage.Document.GOTOCR2Options { ImageSize = 128, PatchSize = 16, VisionDim = 16, " +
-                    "NumVisionLayers = 2, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
+                    "NumVisionLayers = 3, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
                     "DecoderDim = 16, NumDecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderFeedForwardDim = 32, " +
                     "VocabSize = 64, MaxSequenceLength = 160, " +
                     "MaxGenerationLength = 4, DropoutRate = 0.0 }) { TrainOnFirstTokenScores = true }";
@@ -13941,6 +13941,28 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 2), " +
                     "options: new AiDotNet.Video.Options.ProPainterOptions { NumFeatures = 32, NumTransformerBlocks = 2, NumHeads = 4 }" + ")";
+            }
+            else if (model.ClassName == "FuseFormer" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Video.Inpainting.", System.StringComparison.Ordinal))
+            {
+                // The paper's transformer holds eight blocks over 512-wide tokens, about 31 million parameters. Keep its 7 x 7
+                // patches and four heads, with two blocks at a quarter of the width.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), " +
+                    "options: new AiDotNet.Video.Options.FuseFormerOptions { NumFeatures = 16, NumTransformerLayers = 2 })";
+            }
+            else if (model.ClassName == "STTN" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Video.Inpainting.", System.StringComparison.Ordinal))
+            {
+                // The paper's transformer holds eight blocks over 256 channels. Keep its four heads of four patch scales, with two
+                // blocks over 32 channels.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), " +
+                    "options: new AiDotNet.Video.Options.STTNOptions { NumFeatures = 16, NumTransformerLayers = 2 })";
             }
             else if (model.ClassName == "BasicVSRPlusPlus" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.Enhancement.", System.StringComparison.Ordinal))
@@ -18570,7 +18592,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // axis is their first convolution's channel count, fixed by the weights, so the variable length
             // is axis 1.
             if (model.ClassName is "ECAPATDNNSpeaker" or "CAMPlusPlus" or "SpeakerEmbeddingExtractor" or "SpeakerVerifier"
-                or "SpeakerDiarizer")
+                or "SpeakerDiarizer" or "AudioMAE" or "BEATs" or "EAT" or "FDYSED" or "HTSAT" or "PANNs")
             {
                 sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
@@ -18718,7 +18740,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
             else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork" or "SAINTNetwork"
-                or "TabRNetwork")
+                or "TabRNetwork" or "MambularNetwork")
             {
                 // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
                 // TabR too: its encoder reads [rows, CalculatedInputSize] and its retrieval compares whole rows.

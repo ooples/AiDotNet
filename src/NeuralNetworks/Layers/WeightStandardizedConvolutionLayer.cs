@@ -26,10 +26,6 @@ internal sealed partial class WeightStandardizedConvolutionLayer<T> : LayerBase<
     private readonly int _inputChannels, _outputChannels, _kernelSize, _stride, _padding;
     private readonly double _epsilon;
     private static readonly int[] StandardizationAxes = new[] { 1, 2, 3 };
-    [Scratch]
-    [KeepsActivation("Caches standardized weights across inference passes keyed by weight version.")]
-    private Tensor<T>? _cachedStandardizedWeight;
-    private long _cachedWeightVersion = -1;
 
     /// <summary>Creates the convolution.</summary>
     /// <param name="inputChannels">Input channels.</param>
@@ -90,26 +86,25 @@ internal sealed partial class WeightStandardizedConvolutionLayer<T> : LayerBase<
         if (input.Rank != 4 || input.Shape[1] != _inputChannels)
             throw new ArgumentException($"Expected [B, {_inputChannels}, H, W], got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
 
-        bool canCache = !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
-        if (canCache && _cachedStandardizedWeight is not null && _cachedWeightVersion == _weight.Version)
-        {
-            return Engine.Conv2D(input, _cachedStandardizedWeight, _stride, _padding, dilation: 1);
-        }
-
-        var shape = _weight.Shape.ToArray();
-        var centered = Engine.TensorSubtract(_weight, Engine.TensorBroadcastTo(Engine.ReduceMean(_weight, StandardizationAxes, keepDims: true), shape));
-        var variance = Engine.ReduceMean(Engine.TensorMultiply(centered, centered), StandardizationAxes, keepDims: true);
-        var scale = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(_epsilon)));
-        var standardized = Engine.TensorDivide(centered, Engine.TensorBroadcastTo(scale, shape));
-
-        if (canCache)
-        {
-            _cachedStandardizedWeight = standardized;
-            _cachedWeightVersion = _weight.Version;
-        }
-
+        // Inference reuses the standardized weights until the weights change. The cache of the layer base builds them outside
+        // the prediction's tensor scope: a hand-kept copy built inside it was returned to the pool when the prediction ended,
+        // so the next prediction convolved with whatever the pool had put there since, and a trained TransUNet answered
+        // differently on every call. The base also notices weights an optimizer or a compiled step writes in place.
+        var standardized = CanUseDerivedParameterCache
+            ? GetOrBuildDerivedParameter("StandardizedWeight",
+                (engine, sources) => AiDotNet.Tensors.Engines.TensorScope.Detach(Standardize(engine, sources[0])), _weight)
+            : Standardize(Engine, _weight);
         return Engine.Conv2D(input, standardized, _stride, _padding, dilation: 1);
+    }
+
+    // Each output filter of [out, in, k, k] to zero mean and unit variance (Qiao et al. 2019; the reference's StdConv2d).
+    private Tensor<T> Standardize(IEngine engine, Tensor<T> weight)
+    {
+        var shape = weight.Shape.ToArray();
+        var centered = engine.TensorSubtract(weight, engine.TensorBroadcastTo(engine.ReduceMean(weight, StandardizationAxes, keepDims: true), shape));
+        var variance = engine.ReduceMean(engine.TensorMultiply(centered, centered), StandardizationAxes, keepDims: true);
+        var scale = engine.TensorSqrt(engine.TensorAddScalar(variance, NumOps.FromDouble(_epsilon)));
+        return engine.TensorDivide(centered, engine.TensorBroadcastTo(scale, shape));
     }
 
     /// <summary>Copies a PyTorch <c>[out, in, k, k]</c> weight from <paramref name="source"/>.</summary>

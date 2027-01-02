@@ -557,9 +557,13 @@ public partial class SwinTransformerBlockLayer<T> : LayerBase<T>, IShapeContract
         // The mask depends only on the grid, so it is computed here and now, outside any graph recording: recorded,
         // its integer ops became nodes of a training trace and the cast to T read their result back on the host
         // inside it, which a closure objective's plan refuses as an unreplayable host read.
+        // It is also cached across calls (_attentionMaskCache), so it must not come from the inference arena: Predict
+        // resets the arena between layers and on the next call, and a cached mask rented from it was overwritten by
+        // later activations, so every Predict after the first one masked attention with garbage.
         Tensor<T> mask;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
             var label = Engine.TensorAdd(
                 new Tensor<int>(rowRegion, [paddedH, 1]),

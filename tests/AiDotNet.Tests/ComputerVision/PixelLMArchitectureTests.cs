@@ -71,6 +71,29 @@ public class PixelLMArchitectureTests
     }
 
     [Fact]
+    public void Reload_UsesTheLiveTrainableTensorsAfterSelectionWasWarmed()
+    {
+        using var model = new PixelLM<double>(Architecture(28), new DeterministicTextEncoder<double>(), options: Tiny());
+        var original = model.CollectModelTrainableTensors();
+        Assert.NotEmpty(original);
+        var roles = model.GetParameterStateChunks().Select(chunk => (chunk.StableId, chunk.Role)).ToArray();
+        Assert.Contains(roles, slot => slot.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable);
+        Assert.Contains(roles, slot => slot.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Frozen);
+        var saved = model.Serialize();
+        model.Deserialize(saved);
+
+        Assert.Equal(roles, model.GetParameterStateChunks().Select(chunk => (chunk.StableId, chunk.Role)).ToArray());
+        var selected = model.CollectModelTrainableTensors();
+        var live = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.Network.TrainableLayers(), -1);
+        Assert.Equal(original.Count, selected.Count);
+        Assert.Equal(live.Count, selected.Count);
+        var expected = new System.Collections.Generic.HashSet<Tensor<double>>(live,
+            AiDotNet.Helpers.TensorReferenceComparer<Tensor<double>>.Instance);
+        Assert.All(selected, tensor => Assert.True(expected.Remove(tensor)));
+        Assert.Empty(expected);
+    }
+
+    [Fact]
     public void Train_UpdatesTheTrainableModules_AndLeavesTheFrozenTowerAlone()
     {
         using var model = new PixelLM<double>(Architecture(28), new DeterministicTextEncoder<double>(), options: Tiny());

@@ -57,7 +57,9 @@ public class RecognitionModelsThroughTheBuilderTests
         using var model = Create();
         var clip = (int[])Member(fixture, "get_InputShape").Invoke(fixture, null)!;
         var random = new Random(5);
-        var x = (Tensor<T>)Member(fixture, "CreateRandomTensor").Invoke(fixture, new object[] { new[] { clips }.Concat(clip[0] == 1 ? clip.Skip(1) : clip).ToArray(), random })!;
+        var xShape = new[] { clips }.Concat(clip[0] == 1 || clip.Length >= 3 ? clip.Skip(1) : clip).ToArray();
+        var xObj = Member(fixture, "CreateRandomTensor").Invoke(fixture, new object[] { xShape, random });
+        var x = Assert.IsAssignableFrom<Tensor<T>>(xObj);
         var untrained = model.Predict(x);
         var y = (Tensor<T>)Member(fixture, "CreateRandomTargetTensor").Invoke(fixture, new object[] { untrained.Shape.ToArray(), random })!;
         var result = await new AiModelBuilder<T, Tensor<T>, Tensor<T>>()

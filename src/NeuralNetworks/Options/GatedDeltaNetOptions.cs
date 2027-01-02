@@ -41,7 +41,7 @@ public class GatedDeltaNetOptions : SequenceModelOptions
     /// <summary>
     /// Gets or sets the peak AdamW learning rate used when the model builds its own optimizer.
     /// </summary>
-    /// <value>Defaults to 3e-4, the rate the Gated DeltaNet paper pretrains with (arXiv:2412.06464).</value>
+    /// <value>Defaults to 4e-4, the rate the Gated DeltaNet paper pretrains with (arXiv:2412.06464).</value>
     /// <remarks>
     /// <para>
     /// The model previously constructed <c>AdamWOptimizer</c> with no options at all, so it trained at

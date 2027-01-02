@@ -41,8 +41,17 @@ public class PreActivationCacheTraceTests
         var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
             new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, UseAdaptiveLearningRate = false });
         var model = new FeedForwardNeuralNetwork<float>(
+            // Tanh, not the default ReLU: DenseLayer folds a ReLU into its FusedLinear on every non-inference forward
+            // (the gradient masks by the output), so a ReLU layer never pushes a pre-activation and the check below
+            // would hold whatever a compiled trace did. A Tanh layer runs ApplyActivation and pushes when eager.
             new NeuralNetworkArchitecture<float>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
-                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2),
+                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2,
+                layers: new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<float>>
+                {
+                    new InputLayer<float>(6),
+                    new DenseLayer<float>(8, activationFunction: new AiDotNet.ActivationFunctions.TanhActivation<float>()),
+                    new DenseLayer<float>(2, activationFunction: new AiDotNet.ActivationFunctions.TanhActivation<float>()),
+                }),
             optimizer, new MeanSquaredErrorLoss<float>());
         var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
         bool saved = options.EnableCompilation;

@@ -225,19 +225,28 @@ internal sealed class AvHubertNetwork<T>
     /// </summary>
     public Tensor<T> AudioFeatureTensor(Tensor<T> waveform)
     {
-        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
-        {
-            var samples = _engine.Reshape(waveform, new[] { waveform.Length });
-            var bank = _filterbank.Forward(samples);
-            int frames = bank.Shape[0] / _c.StackedFrames, width = AudioWidth;
-            var stacked = _engine.Reshape(_engine.TensorSlice(bank, new[] { 0, 0 }, new[] { frames * _c.StackedFrames, _c.FilterbankBins }), new[] { frames, width });
-            var wide = stacked.Contiguous().Cast<double>();
-            var mean = _engine.TensorBroadcastTo(_engine.TensorDivideScalar(_engine.ReduceSum(wide, new[] { 1 }, true), (double)width), new[] { frames, width });
-            var centered = _engine.TensorSubtract(wide, mean);
-            var variance = _engine.TensorBroadcastTo(_engine.TensorDivideScalar(_engine.ReduceSum(_engine.TensorSquare(centered), new[] { 1 }, true), (double)width), new[] { frames, width });
-            var std = _engine.TensorSqrt(_engine.TensorAddScalar(variance, 1e-5));
-            return _engine.TensorDivide(centered, std).Cast<T>();
-        }
+        // Recorded, not suspended: the features depend on the waveform, so a compiled plan must recompute them for each
+        // new input instead of replaying the traced call's features as a constant.
+        var samples = _engine.Reshape(waveform, new[] { waveform.Length });
+        var bank = _filterbank.Forward(samples);
+        int frames = bank.Shape[0] / _c.StackedFrames, width = AudioWidth;
+        var stacked = _engine.Reshape(_engine.TensorSlice(bank, new[] { 0, 0 }, new[] { frames * _c.StackedFrames, _c.FilterbankBins }), new[] { frames, width });
+        // float and double normalize in their own type, which keeps the whole computation in one recorded graph; a
+        // narrower type is widened to double for the statistics.
+        if (typeof(T) == typeof(float) || typeof(T) == typeof(double)) return Standardized(_engine, stacked, frames, width);
+        return Standardized(_engine, stacked.Contiguous().Cast<double>(), frames, width).Cast<T>();
+    }
+
+    // Each frame less its mean, over its standard deviation (with 1e-5 added to the variance).
+    private static Tensor<TX> Standardized<TX>(IEngine engine, Tensor<TX> wide, int frames, int width)
+    {
+        var ops = MathHelper.GetNumericOperations<TX>();
+        var shape = new[] { frames, width };
+        var mean = engine.TensorBroadcastTo(engine.TensorDivideScalar(engine.ReduceSum(wide, new[] { 1 }, true), ops.FromDouble(width)), shape);
+        var centered = engine.TensorSubtract(wide, mean);
+        var variance = engine.TensorBroadcastTo(engine.TensorDivideScalar(engine.ReduceSum(engine.TensorSquare(centered), new[] { 1 }, true), ops.FromDouble(width)), shape);
+        var std = engine.TensorSqrt(engine.TensorAddScalar(variance, ops.FromDouble(1e-5)));
+        return engine.TensorDivide(centered, std);
     }
 
     public int[] SampleVideoCopyIndices(int frames, bool[]? mask, Random random)

@@ -254,7 +254,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.CodecBased.Voicebox<T> && option == "MaximumAudioFrames" ? "voicebox-audio-chunk"
             : network is AiDotNet.TextToSpeech.EndToEnd.VITS2<T>
                 && option is "SpeakerEmbeddingDim" or "LanguageEmbeddingDim" or "SpeakerConditionedEncoderBlock"
-                    or "NumSpeakers" or "AlignmentNoiseDecay" ? "vits2-conditioning-" + option
+                    or "NumSpeakers" or "AlignmentNoiseDecay" or "AlignmentNoiseScale" ? "vits2-conditioning-" + option
             : network is AiDotNet.TextToSpeech.EndToEnd.YourTTS<T>
                 && option is "LanguageEmbeddingDim" or "SpeakerConsistencyLossWeight" ? "yourtts-conditioning-" + option
             : network is AiDotNet.TextToSpeech.EndToEnd.VITS<T> or AiDotNet.TextToSpeech.EndToEnd.Piper<T>
@@ -491,6 +491,28 @@ internal static class OptionSensitivityFixtureSetup
         return waveform;
     }
 
+    /// <summary>One second recorded at 24 kHz, as <paramref name="model"/> receives it from a folder of recordings.</summary>
+    private static Tensor<T> RecordingFromFolder<T>(AiDotNet.NeuralNetworks.NeuralNetworkBase<T> model)
+    {
+        const int recordedRate = 24000;
+        string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "speech-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(folder);
+        try
+        {
+            var recording = Waveform<double>(recordedRate);
+            AiDotNet.Helpers.AudioHelper<double>.SaveWav(Shaped(recording, new[] { 1, 1, recordedRate }),
+                System.IO.Path.Combine(folder, "0.wav"), recordedRate);
+            System.IO.File.WriteAllText(
+                System.IO.Path.Combine(folder, AiDotNet.Data.Audio.SpeechFolder<T>.DefaultTranscripts), "0|a cat");
+            return new AiDotNet.Data.Audio.SpeechFolder<T>(model, folder)[0].Audio
+                ?? throw new InvalidOperationException("The folder returned no recording.");
+        }
+        finally
+        {
+            System.IO.Directory.Delete(folder, recursive: true);
+        }
+    }
+
     private static long ObserveTask<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option,
         Func<INeuralNetworkModel<T>, Tensor<T>, long> observe)
     {
@@ -682,10 +704,15 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Fingerprint(speechEmotion.GetEmotionProbabilities(Waveform<T>(16000)).Values
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.StyleEmotion.StyleTTS<T> styleMel
-            && option is "WindowLength" or "SampleRate" or "HopSize" or "FftSize")
+            && option is "WindowLength" or "HopSize" or "FftSize")
             // The STFT and HTK mel front end (torchaudio MelSpectrogram) acts on waveforms, which the probe's
             // ready-made mel targets bypass.
             return OptionSensitivityHarness.Fingerprint(styleMel.ComputeMel(Waveform<T>(16000))
+                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        if (network is AiDotNet.TextToSpeech.StyleEmotion.StyleTTS<T> styleRate && option == "SampleRate")
+            // The mel bands are laid out by MelFilterSampleRate, as in the release. SampleRate is the rate a recording is
+            // brought to before its mel is taken, which a ready-made waveform or mel bypasses.
+            return OptionSensitivityHarness.Fingerprint(styleRate.ComputeMel(RecordingFromFolder(styleRate))
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.Audio.Classification.GenreClassifier<T> genre && option is "BeatWindow" or "BeatHop" or "TextureWindowFrames")
             // Tzanetakis and Cook's beat histogram reads 65,536-sample windows every 32,768 samples, and the texture
@@ -1621,6 +1648,14 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(new[] { (double)answer.TokenCount, answer.LogProbability }));
         }
+        if (network is AiDotNet.VisionLanguage.Document.GOTOCR2<T> gotOcr && option == "MaxSequenceLength")
+        {
+            // It bounds the prompt and the answer together. Without stop tokens the answer goes on until the context is full.
+            var answer = gotOcr.AnswerAlternatives(new[] { input }, "What is this?", 1,
+                new AiDotNet.NeuralNetworks.Generation.TextGenerationOptions { StopTokenIds = Array.Empty<int>() })[0];
+            return OptionSensitivityHarness.Combine(fingerprint,
+                OptionSensitivityHarness.Fingerprint(new[] { (double)answer.TokenCount, answer.LogProbability }));
+        }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
             uncustomizedFallback = option.Length == 0 || SameObservationInput(network, input, ObservationInput(network, input, option));
@@ -1791,6 +1826,7 @@ internal static class OptionSensitivityFixtureSetup
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
         // The vocabulary then holds a tokenizer, which the fixture's target of first-token scores does not fit.
         : network is AiDotNet.VisionLanguage.VisualChatModelBase<T> && option == "MaxGenerationLength" ? 0
+        : network is AiDotNet.VisionLanguage.Document.GOTOCR2<T> && option is "FormatOutput" or "MaxSequenceLength" ? 0
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Vevo<T> && VevoOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> && option == "IncludePromptAudio" ? 0
@@ -2129,7 +2165,12 @@ internal static class OptionSensitivityFixtureSetup
             flow.Train(input, mel);
             return true;
         }
-        if (network is AiDotNet.TextToSpeech.EndToEnd.VITS2<T> alignment && option == "AlignmentNoiseDecay")
+        if (network is AiDotNet.TextToSpeech.CodecBased.TortoiseTTS<T> contrastive && option == "ClvpBatchSize")
+        {
+            TortoiseOptionFixture.TrainClvp(contrastive);
+            return true;
+        }
+        if (network is AiDotNet.TextToSpeech.EndToEnd.VITS2<T> alignment && option is "AlignmentNoiseDecay" or "AlignmentNoiseScale")
         {
             var settings = (AiDotNet.TextToSpeech.EndToEnd.VITS2Options)alignment.GetOptions();
             var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
@@ -2342,6 +2383,8 @@ internal static class OptionSensitivityFixtureSetup
             spans.LabelNames = Enumerable.Range(0, spans.NumLabels).Select(i => i == 0 ? "O" : "B-" + i).ToArray();
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Reconcile(options, option);
+        if (options is AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions tortoise)
+            TortoiseOptionFixture.Reconcile(tortoise, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2Options naturalSpeech2)
             NaturalSpeech2OptionFixture.Reconcile(naturalSpeech2, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.VevoOptions vevoOptions)
@@ -2985,7 +3028,7 @@ internal static class OptionSensitivityFixtureSetup
             if (option == "LanguageEmbeddingDim") vits2.NumLanguages = 2;
             // At two steps the paper's 0.01-scale noise can leave the discrete MAS path unchanged.
             // Exercise the same native schedule with noise large enough to alter alignment decisions.
-            if (option == "AlignmentNoiseDecay") vits2.AlignmentNoiseScale = 1.0;
+            if (option is "AlignmentNoiseDecay" or "AlignmentNoiseScale") vits2.AlignmentNoiseScale = 1.0;
         }
         if (options is AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions your)
         {
@@ -3168,6 +3211,15 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions tiled && option == "MaxVisualTokens")
             tiled.MaxVisualTokens = 52;
         if (option == "MaxGenerationLength") PrepareVisualAnswer(options);
+        if (options is AiDotNet.VisionLanguage.Document.GOTOCR2Options gotOcrOptions && option is "FormatOutput" or "MaxSequenceLength")
+        {
+            // FormatOutput words the question, which needs a tokenizer. MaxSequenceLength holds a prompt of about 130 tokens
+            // here, and the answer fills the rest.
+            int context = gotOcrOptions.MaxSequenceLength;
+            PrepareVisualAnswer(options);
+            gotOcrOptions.MaxSequenceLength = context;
+            gotOcrOptions.MaxGenerationLength = 1024;
+        }
         // The fixture's image has 1568 pixels: it is only enlarged when more are asked for.
         if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwenPixels && option == "MinPixels")
         {
@@ -3216,6 +3268,9 @@ internal static class OptionSensitivityFixtureSetup
             {
                 stagedIndex.CurrentStage = AiDotNet.TextToSpeech.Latest.IndexTts2Stage.SemanticToMel;
                 stagedIndex.ClassDropout = option == "LatentFusionProbability" ? 0 : 0.5;
+                // The few seeded draws of the probe can all land on one side of two probabilities near the paper's 0.5.
+                // Always fusing against never fusing differs on every draw.
+                if (option == "LatentFusionProbability") stagedIndex.LatentFusionProbability = 1;
             }
             if (option == "SpeakerAdversaryWeight")
             {

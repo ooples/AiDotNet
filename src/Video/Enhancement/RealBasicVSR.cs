@@ -204,6 +204,10 @@ public partial class RealBasicVSR<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc />
     protected override bool SupportsFusedCompiledTraining => false;
 
+    // The paper's cleaning loop decides from each pass's residue whether to run another, so prediction chooses its next
+    // step from computed values and runs uncompiled; a plan traced once would replay the pass count of the traced input.
+    internal override bool ChoosesNextStepWhilePredicting => !_usingCustomLayers;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> BuildPaperOptimizer()
         => _optimizer ??= PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>

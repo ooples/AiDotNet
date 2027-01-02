@@ -96,7 +96,6 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
     private OMGLLaVANetwork<T>? _network;
     private SentencePieceModel? _tokenizer;
     private bool _tokenizerResolved;
-    private HashSet<Tensor<T>>? _trainable;
     private HashSet<ILayer<T>>? _trainableLayers;
 
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode and MaxTextLength (512)
@@ -260,22 +259,7 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
 
     /// <summary>Fine-tuning trains the projectors, the LoRA adapters and the LLM's token table and output head.</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
-    {
-        if (_network is null) return candidates;
-        _trainable ??= new HashSet<Tensor<T>>(
-            AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_network.TrainableLayers().Cast<ILayer<T>>().ToList(), -1),
-            TensorReferenceComparer<Tensor<T>>.Instance);
-        var selected = candidates.Where(_trainable.Contains).ToList();
-        if (selected.Count == 0 && candidates.Count > 0)
-        {
-            // Deserialization / parameter restoration can replace layer weight tensor instances; refresh the reference cache.
-            _trainable = new HashSet<Tensor<T>>(
-                AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_network.TrainableLayers().Cast<ILayer<T>>().ToList(), -1),
-                TensorReferenceComparer<Tensor<T>>.Instance);
-            selected = candidates.Where(_trainable.Contains).ToList();
-        }
-        return selected;
-    }
+        => _network is null ? candidates : SelectModuleParameters(candidates, _network.TrainableLayers());
 
     /// <inheritdoc />
     protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex,

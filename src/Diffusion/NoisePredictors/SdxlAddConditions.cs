@@ -34,16 +34,24 @@ internal static class SdxlAddConditions<T>
     internal static Tensor<T> FourierEmbed(Tensor<T> conditions, int dim)
     {
         var engine = AiDotNetEngine.Current;
+        // float (diffusers' own precision) and double form the phases in their own type, so the features stay one
+        // recorded graph that a compiled plan recomputes from the current conditions; a narrower type goes through double.
+        if (typeof(T) == typeof(float) || typeof(T) == typeof(double)) return Features(engine, conditions, dim);
+        return Features(engine, conditions.Cast<double>(), dim).Cast<T>();
+    }
+
+    private static Tensor<TX> Features<TX>(IEngine engine, Tensor<TX> conditions, int dim)
+    {
         int half = dim / 2;
         int count = conditions.Length;
         var grid = new[] { count, half };
-        var frequencies = engine.TensorExp(engine.TensorArange<double>(0.0, (half - 0.5) * (-Math.Log(10000.0) / half),
-            -Math.Log(10000.0) / half));
+        double step = -Math.Log(10000.0) / half;
+        var frequencies = engine.TensorExp(engine.TensorArange<TX>(0.0, (half - 0.5) * step, step));
         var arguments = engine.TensorMultiply(
-            engine.TensorBroadcastTo(conditions.Cast<double>().Reshape(new[] { count, 1 }), grid),
-            engine.TensorBroadcastTo(frequencies.Reshape(new[] { 1, half }), grid));
+            engine.TensorBroadcastTo(engine.Reshape(conditions, new[] { count, 1 }), grid),
+            engine.TensorBroadcastTo(engine.Reshape(frequencies, new[] { 1, half }), grid));
         var features = engine.TensorConcatenate(new[] { engine.TensorCos(arguments), engine.TensorSin(arguments) }, 1);
-        return features.Reshape(new[] { 1, count * 2 * half }).Cast<T>();
+        return engine.Reshape(features, new[] { 1, count * 2 * half });
     }
 
     /// <summary>

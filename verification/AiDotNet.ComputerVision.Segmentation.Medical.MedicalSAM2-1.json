@@ -19,6 +19,8 @@
       "proven": true,
       "exempt": [
         "DropRate",
+        "EmaDecay",
+        "EvalWithEmaWeights",
         "IgnoreIndex",
         "MaxGradNorm",
         "NumClasses",

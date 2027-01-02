@@ -99,6 +99,10 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         //   compile-once forward-backward plan cannot replay:
         "DeepRitzMethod", "HamiltonianNeuralNetwork", "LagrangianNeuralNetwork", "PhysicsInformedNeuralNetwork",
         "VariationalPINN",
+
+        // - LiquidStateMachine updates spiking reservoir state on host; TabRNetwork performs per-step k-NN retrieval
+        //   over stored training examples:
+        "LiquidStateMachine", "TabRNetwork",
     };
 
     [Fact]

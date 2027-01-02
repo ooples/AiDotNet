@@ -238,9 +238,17 @@ public partial class VGGishAudioEmbedding<T> : LayerBase<T>, IShapeContract
                 nameof(input));
         }
 
+        // One patch is one sample. The convolutions read a rank-3 tensor as an unbatched
+        // [channels, frames, mels] map, and FlattenLayer keeps Shape[0] as the batch, so a patch fed
+        // without a batch axis came out as one "embedding" per final conv channel ([C4, E]) instead of
+        // the single embedding OutputAxesFor declares. Give ranks 2 and 3 an explicit batch of one and
+        // take it off again at the end; a rank-4 [B, C, frames, mels] batch passes through unchanged.
+        bool singlePatch = input.Shape.Length <= 3;
         var current = input.Shape.Length == 2
-            ? input.Reshape(new[] { 1, input.Shape[0], input.Shape[1] })
-            : input;
+            ? input.Reshape(new[] { 1, 1, input.Shape[0], input.Shape[1] })
+            : input.Shape.Length == 3
+                ? input.Reshape(new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] })
+                : input;
 
         current = _conv1.Forward(current);
         current = _pool1.Forward(current);
@@ -255,7 +263,10 @@ public partial class VGGishAudioEmbedding<T> : LayerBase<T>, IShapeContract
         current = _flatten.Forward(current);
         current = _fc1.Forward(current);
         current = _fc2.Forward(current);
-        return _embedding.Forward(current);
+        var embedded = _embedding.Forward(current);
+        return singlePatch
+            ? embedded.Reshape(new[] { embedded.Shape[embedded.Shape.Length - 1] })
+            : embedded;
     }
 
     /// <inheritdoc/>

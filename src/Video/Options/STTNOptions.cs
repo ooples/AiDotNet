@@ -63,14 +63,19 @@ public class STTNOptions : ModelOptions
     public int NumTransformerLayers { get; set; } = 8;
 
     /// <summary>
-    /// Number of attention heads for multi-head spatial-temporal attention.
+    /// Number of attention heads for multi-head spatial-temporal attention. They share the channels of the encoded frames,
+    /// 2 times <see cref="NumFeatures"/> after scaling for <see cref="Variant"/>, so that has to be a multiple of them.
     /// </summary>
+    /// <value>Defaults to 4, the heads of the authors' release (model/sttn.py).</value>
     public int NumHeads { get; set; } = 4;
 
     /// <summary>
-    /// Number of scales for multi-scale patch matching.
+    /// Number of scales for multi-scale patch matching: the patch sizes the heads use, one per head in turn, so at most
+    /// <see cref="NumHeads"/>. Scale 0 is the whole encoded frame and scale s cuts a side into 3 x 2^(s-1) patches.
     /// </summary>
-    public int NumScales { get; set; } = 3;
+    /// <value>Defaults to 4: the release's four heads cut its 108 x 60 encoded frames into 1, 3, 6 and 12 patches along each
+    /// side (Zeng et al. 2020, Sec. 3.2; model/sttn.py).</value>
+    public int NumScales { get; set; } = 4;
 
     /// <summary>
     /// Learning rate for training.

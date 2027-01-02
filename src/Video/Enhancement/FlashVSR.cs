@@ -383,7 +383,8 @@ public partial class FlashVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
         var clips = batched ? frames : Engine.Reshape(frames, new[] { 1 }.Concat(frames._shape).ToArray());
         int b = clips.Shape[0], f = clips.Shape[1], h = clips.Shape[3], w = clips.Shape[4], s = _options.ScaleFactor;
         var lq = Upsample(PadSides(RepeatLast(clips, PaddedLength(f)), LowUnit));
-        var video = Decode(OneStep(lq, random), lq);
+        // Preserve the full attention context and all noise draws. Only the causal decoder can omit the padded tail.
+        var video = ToSigned(Decoder.ForwardPrefix(OneStep(lq, random), lq, f));
         var start = new[] { 0, 0, 0, 0, 0 };
         var size = new[] { b, 3, f, h * s, w * s };
         video = Engine.TensorSlice(video, start, size);

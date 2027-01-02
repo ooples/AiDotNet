@@ -102,7 +102,6 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     // Only VideoLISA's OWN state lives here; the rest comes from ReferringSegmentationBase -> SegmentationModelBase.
     private LisaNetwork<T>? _network;
     private LlmPromptTokenizer? _tokenizer;
-    private HashSet<Tensor<T>>? _trainable;
     private HashSet<ILayer<T>>? _trainableLayers;
     #endregion
 
@@ -341,14 +340,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
 
     /// <summary>Only the modules VideoLISA's training updates (<see cref="LisaNetwork{T}.TrainableLayers"/>).</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
-    {
-        if (_trainable is null || (candidates.Count > 0 && !candidates.Any(_trainable.Contains)))
-        {
-            _trainable = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
-                TensorReferenceComparer<Tensor<T>>.Instance);
-        }
-        return candidates.Where(_trainable.Contains).ToList();
-    }
+        => SelectModuleParameters(candidates, Network.TrainableLayers());
 
     /// <summary>The frozen modules are frozen parameters of the model.</summary>
     protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)

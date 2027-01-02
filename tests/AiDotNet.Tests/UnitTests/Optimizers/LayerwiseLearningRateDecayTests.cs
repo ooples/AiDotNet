@@ -44,7 +44,12 @@ public class LayerwiseLearningRateDecayTests
                 new NeuralNetworkArchitecture<double>(
                     InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification, NetworkComplexity.Simple,
                     inputHeight: 8, inputWidth: 8, inputDepth: 3, outputSize: 8) { RandomSeed = 11 },
-                new DINOv3Options { ImageSize = 8, PatchSize = 4, EmbeddingDim = 8, NumLayers = Blocks, NumHeads = 2, Seed = 11, ImageMean = [0, 0, 0], ImageStd = [1, 1, 1] },
+                new DINOv3Options
+                {
+                    ImageSize = 8, PatchSize = 4, EmbeddingDim = 8, NumLayers = Blocks, NumHeads = 2, Seed = 11,
+                    DropoutRate = 0.0, EmaDecay = 0.0, EvalWithEmaWeights = false,
+                    ImageMean = new[] { 0.0, 0.0, 0.0 }, ImageStd = new[] { 1.0, 1.0, 1.0 },
+                },
                 optimizer)
         {
             SetLossFunction(new MeanSquaredErrorLoss<double>());
@@ -53,8 +58,6 @@ public class LayerwiseLearningRateDecayTests
         public override double MaxGradNormValue => 0.0;
         public bool CanCompile { get; set; } = true;
         protected override bool SupportsFusedCompiledTraining => CanCompile;
-
-        // These tests are about the optimizer, so the model trains on the squared error to the expected output, not on DINOv3's self-distillation.
         protected override IReadOnlyList<TrainingObjective<double>>? DefineTrainingObjectives(Tensor<double> input, Tensor<double> expected) => null;
     }
 
