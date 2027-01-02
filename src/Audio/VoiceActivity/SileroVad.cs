@@ -552,19 +552,7 @@ public partial class SileroVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         // paper-faithful nor desirable. Reshape the waveform to the
         // [batch, channels, samples] layout the 1-D conv frontend expects and
         // leave the sample values intact.
-        var samples = rawAudio.ToVector().ToArray();
-        var result = new Tensor<T>([1, 1, samples.Length]);
-        // Write directly into the tensor's backing storage. Tensor.ToVector()
-        // returns a COPY, so assigning into that copy would leave `result` all
-        // zeros (the bug that made the conv frontend see a zero signal and emit
-        // a constant 0.5 for every input).
-        var resultSpan = result.Data.Span;
-        for (int i = 0; i < samples.Length; i++)
-        {
-            resultSpan[i] = samples[i];
-        }
-
-        return result;
+        return Engine.Reshape(rawAudio, [1, 1, rawAudio.Length]);
     }
 
     /// <inheritdoc/>
