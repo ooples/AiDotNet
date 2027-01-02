@@ -50,6 +50,7 @@ public class NMS<T>
 
         // Pre-extract box coordinates, areas, and negated scores (for ascending Array.Sort -> descending score)
         double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        T[] confT = ArrayPool<T>.Shared.Rent(n);
         int[] indices = ArrayPool<int>.Shared.Rent(n);
         double[] x1 = ArrayPool<double>.Shared.Rent(n);
         double[] y1 = ArrayPool<double>.Shared.Rent(n);
@@ -62,8 +63,14 @@ public class NMS<T>
         {
             for (int i = 0; i < n; i++)
             {
+                confT[i] = detections[i].Confidence;
+            }
+            ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(confT, 0, n), new Span<double>(negScores, 0, n));
+
+            for (int i = 0; i < n; i++)
+            {
                 var det = detections[i];
-                double conf = _numOps.ToDouble(det.Confidence);
+                double conf = negScores[i];
                 negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
                 indices[i] = i;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
@@ -119,6 +126,7 @@ public class NMS<T>
         finally
         {
             ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<T>.Shared.Return(confT);
             ArrayPool<int>.Shared.Return(indices);
             ArrayPool<double>.Shared.Return(x1);
             ArrayPool<double>.Shared.Return(y1);
@@ -148,6 +156,7 @@ public class NMS<T>
 
         // Single-pass sort by confidence descending, then suppress only same-class boxes
         double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        T[] confT = ArrayPool<T>.Shared.Rent(n);
         int[] indices = ArrayPool<int>.Shared.Rent(n);
         int[] classIds = ArrayPool<int>.Shared.Rent(n);
         double[] x1 = ArrayPool<double>.Shared.Rent(n);
@@ -161,8 +170,14 @@ public class NMS<T>
         {
             for (int i = 0; i < n; i++)
             {
+                confT[i] = detections[i].Confidence;
+            }
+            ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(confT, 0, n), new Span<double>(negScores, 0, n));
+
+            for (int i = 0; i < n; i++)
+            {
                 var det = detections[i];
-                double conf = _numOps.ToDouble(det.Confidence);
+                double conf = negScores[i];
                 negScores[i] = double.IsNaN(conf) ? double.PositiveInfinity : -conf;
                 indices[i] = i;
                 classIds[i] = det.ClassId;
@@ -221,6 +236,7 @@ public class NMS<T>
         finally
         {
             ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<T>.Shared.Return(confT);
             ArrayPool<int>.Shared.Return(indices);
             ArrayPool<int>.Shared.Return(classIds);
             ArrayPool<double>.Shared.Return(x1);

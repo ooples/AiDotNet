@@ -171,6 +171,9 @@ public class NeuralArchitectureSearch<T>
         }
 
         int t = 0; // Time step for Adam
+        var engine = AiDotNetEngine.Current;
+        var oneTensor = new Tensor<T>(new[] { _ops.One }, new[] { 1 });
+        var scoreComparer = Comparer<T>.Create(_ops.Compare);
 
         // Alternating optimization loop
         for (int epoch = 0; epoch < _maxEpochs; epoch++)
@@ -220,8 +223,9 @@ public class NeuralArchitectureSearch<T>
             }
 
             // Update best score
-            T currentScore = _ops.Divide(_ops.One, _ops.Add(_ops.One, valLoss)); // Convert loss to score
-            if (_ops.GreaterThan(currentScore, BestScore))
+            var valLossTensor = new Tensor<T>(new[] { valLoss }, new[] { 1 });
+            T currentScore = engine.TensorDivide(oneTensor, engine.TensorAddScalar(valLossTensor, _ops.One)).AsSpan()[0]; // Convert loss to score
+            if (scoreComparer.Compare(currentScore, BestScore) > 0)
             {
                 BestScore = currentScore;
             }

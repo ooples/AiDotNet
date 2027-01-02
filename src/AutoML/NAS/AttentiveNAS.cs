@@ -88,15 +88,22 @@ namespace AiDotNet.AutoML.NAS
 
             // Initialize attention module
             int numArchitectureChoices = _elasticDepths.Count + _elasticWidthMultipliers.Count + _elasticKernelSizes.Count;
-            _attentionWeights = new Tensor<T>([_attentionHiddenSize, numArchitectureChoices]);
             _attentionGradients = new Matrix<T>(_attentionHiddenSize, numArchitectureChoices);
 
-            for (int i = 0; i < _attentionWeights.Shape[0]; i++)
+            if (_attentionHiddenSize > 0 && numArchitectureChoices > 0)
             {
-                for (int j = 0; j < _attentionWeights.Shape[1]; j++)
+                var initData = new double[_attentionHiddenSize * numArchitectureChoices];
+                for (int idx = 0; idx < initData.Length; idx++)
                 {
-                    _attentionWeights[i, j] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
+                    initData[idx] = (_random.NextDouble() - 0.5) * 0.1;
                 }
+
+                _attentionWeights = AiDotNetEngine.Current.TensorCast<double, T>(
+                    new Tensor<double>(initData, new[] { _attentionHiddenSize, numArchitectureChoices }));
+            }
+            else
+            {
+                _attentionWeights = new Tensor<T>([_attentionHiddenSize, numArchitectureChoices]);
             }
 
             _performanceMemory = new Dictionary<string, T>();
@@ -334,33 +341,27 @@ namespace AiDotNet.AutoML.NAS
         /// </summary>
         public Vector<T> CreateContextVector()
         {
-            var context = new Vector<T>(_attentionHiddenSize);
+            if (_attentionHiddenSize == 0)
+            {
+                return new Vector<T>(0);
+            }
+
+            var engine = AiDotNetEngine.Current;
+            var initData = new double[_attentionHiddenSize];
+            int startIndex = _performanceMemory.Count > 0 ? 1 : 0;
+            for (int i = startIndex; i < initData.Length; i++)
+            {
+                initData[i] = (_random.NextDouble() - 0.5) * 0.1;
+            }
+
+            var context = engine.TensorCast<double, T>(
+                new Tensor<double>(initData, new[] { _attentionHiddenSize })).ToVector();
 
             if (_performanceMemory.Count > 0)
             {
                 // Simple context: average performance and recent trends
-                T avgPerformance = _ops.Zero;
-                foreach (var perf in _performanceMemory.Values)
-                {
-                    avgPerformance = _ops.Add(avgPerformance, perf);
-                }
-                avgPerformance = _ops.Divide(avgPerformance, _ops.FromDouble(_performanceMemory.Count));
-
-                context[0] = avgPerformance;
-
-                // Fill rest with random exploration
-                for (int i = 1; i < context.Length; i++)
-                {
-                    context[i] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                }
-            }
-            else
-            {
-                // Initial exploration: random context
-                for (int i = 0; i < context.Length; i++)
-                {
-                    context[i] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.1);
-                }
+                var perfVector = new Vector<T>(_performanceMemory.Values.ToArray());
+                context[0] = _ops.Divide(engine.Sum(perfVector), _ops.FromDouble(_performanceMemory.Count));
             }
 
             return context;

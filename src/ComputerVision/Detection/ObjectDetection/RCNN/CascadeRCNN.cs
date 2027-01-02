@@ -368,27 +368,35 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
             if (outputs[index].Rank == 2 && outputs[index].Shape[0] == numProposals && outputs[index].Shape[1] == numClasses)
                 stageLogits.Add(outputs[index]);
 
-        var candidateDetections = new List<Detection<T>>();
+        var stageLogitsDoubles = new List<double[]>(stageLogits.Count);
+        for (int s = 0; s < stageLogits.Count; s++)
+            stageLogitsDoubles.Add(CvTensorOps<T>.ToDoubles(stageLogits[s]));
+        var proposalDoubles = CvTensorOps<T>.ToDoubles(proposalBoxes);
+        var deltaDoubles = CvTensorOps<T>.ToDoubles(boxDeltas);
+        var (scaleX, scaleY) = InputToImageScale(imageWidth, imageHeight);
+
+        var candidates = new List<(double X1, double Y1, double X2, double Y2, double Score, int ClassId)>();
         // The last stage regressed targets scaled by its box-regression weights; its deltas are divided by them below.
         var lastWeights = _detectionLoss.StageBoxRegressionWeights(_numStages - 1);
 
         for (int i = 0; i < numProposals; i++)
         {
             var probs = new double[numClasses];
-            foreach (var logits in stageLogits)
+            int rowOffset = i * numClasses;
+            foreach (var logits in stageLogitsDoubles)
             {
                 double maxLogit = double.NegativeInfinity;
                 for (int c = 0; c < numClasses; c++)
-                    maxLogit = Math.Max(maxLogit, NumOps.ToDouble(logits[i, c]));
+                    maxLogit = Math.Max(maxLogit, logits[rowOffset + c]);
                 double sumExp = 0;
                 var stageProbs = new double[numClasses];
                 for (int c = 0; c < numClasses; c++)
                 {
-                    stageProbs[c] = Math.Exp(NumOps.ToDouble(logits[i, c]) - maxLogit);
+                    stageProbs[c] = Math.Exp(logits[rowOffset + c] - maxLogit);
                     sumExp += stageProbs[c];
                 }
                 for (int c = 0; c < numClasses; c++)
-                    probs[c] += stageProbs[c] / sumExp / stageLogits.Count;
+                    probs[c] += stageProbs[c] / sumExp / stageLogitsDoubles.Count;
             }
 
             // Find best non-background class
@@ -407,20 +415,21 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
 
             // The boxes have already been refined through the earlier stages; apply the last stage's
             // class-agnostic delta.
-            double px1 = NumOps.ToDouble(proposalBoxes[i, 0]);
-            double py1 = NumOps.ToDouble(proposalBoxes[i, 1]);
-            double px2 = NumOps.ToDouble(proposalBoxes[i, 2]);
-            double py2 = NumOps.ToDouble(proposalBoxes[i, 3]);
+            int bo = i * 4;
+            double px1 = proposalDoubles[bo];
+            double py1 = proposalDoubles[bo + 1];
+            double px2 = proposalDoubles[bo + 2];
+            double py2 = proposalDoubles[bo + 3];
 
             double pw = px2 - px1;
             double ph = py2 - py1;
             double pcx = px1 + pw / 2;
             double pcy = py1 + ph / 2;
 
-            double dx = NumOps.ToDouble(boxDeltas[i, 0]) / lastWeights[0];
-            double dy = NumOps.ToDouble(boxDeltas[i, 1]) / lastWeights[1];
-            double dw = NumOps.ToDouble(boxDeltas[i, 2]) / lastWeights[2];
-            double dh = NumOps.ToDouble(boxDeltas[i, 3]) / lastWeights[3];
+            double dx = deltaDoubles[bo] / lastWeights[0];
+            double dy = deltaDoubles[bo + 1] / lastWeights[1];
+            double dw = deltaDoubles[bo + 2] / lastWeights[2];
+            double dh = deltaDoubles[bo + 3] / lastWeights[3];
 
             double predCx = pcx + dx * pw;
             double predCy = pcy + dy * ph;
@@ -429,7 +438,6 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
 
             // Decoded in network-input coordinates; map to the source image before clipping.
             // (RefineBoxes does NOT do this: it works on proposals in the input frame on purpose.)
-            var (scaleX, scaleY) = InputToImageScale(imageWidth, imageHeight);
             double x1 = Math.Max(0, (predCx - predW / 2) * scaleX);
             double y1 = Math.Max(0, (predCy - predH / 2) * scaleY);
             double x2 = Math.Min(imageWidth, (predCx + predW / 2) * scaleX);
@@ -437,19 +445,35 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
 
             if (x2 <= x1 || y2 <= y1) continue;
 
-            int classId = bestClass - 1;
+            candidates.Add((x1, y1, x2, y2, bestScore, bestClass - 1));
+        }
 
-            var box = new BoundingBox<T>(
-                NumOps.FromDouble(x1),
-                NumOps.FromDouble(y1),
-                NumOps.FromDouble(x2),
-                NumOps.FromDouble(y2));
-
-            candidateDetections.Add(new Detection<T>(
-                box,
-                classId,
-                NumOps.FromDouble(bestScore),
-                classId < ClassNames.Length ? ClassNames[classId] : null));
+        var candidateDetections = new List<Detection<T>>(candidates.Count);
+        if (candidates.Count > 0)
+        {
+            var packed = new double[candidates.Count * 5];
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                int o = i * 5;
+                packed[o] = c.X1;
+                packed[o + 1] = c.Y1;
+                packed[o + 2] = c.X2;
+                packed[o + 3] = c.Y2;
+                packed[o + 4] = c.Score;
+            }
+            var converted = CvTensorOps<T>.FromDoubles(packed, new[] { candidates.Count, 5 }).AsSpan();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                int o = i * 5;
+                int classId = candidates[i].ClassId;
+                var box = new BoundingBox<T>(converted[o], converted[o + 1], converted[o + 2], converted[o + 3]);
+                candidateDetections.Add(new Detection<T>(
+                    box,
+                    classId,
+                    converted[o + 4],
+                    classId < ClassNames.Length ? ClassNames[classId] : null));
+            }
         }
 
         // Apply NMS

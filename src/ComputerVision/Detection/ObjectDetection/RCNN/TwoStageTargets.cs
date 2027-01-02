@@ -25,14 +25,19 @@ internal static class TwoStageTargets
     /// <summary>Appends constant corner boxes to detached proposal boxes [proposals, 4].</summary>
     internal static Tensor<T> AppendBoxes<T>(Tensor<T> proposals, IReadOnlyList<double[]> boxes)
     {
-        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         int existing = proposals.Shape[0];
         var combined = new Tensor<T>(new[] { existing + boxes.Count, 4 });
-        var source = proposals.ToArray();
-        for (int i = 0; i < source.Length; i++) combined[i] = source[i];
-        for (int b = 0; b < boxes.Count; b++)
-            for (int k = 0; k < 4; k++)
-                combined[(existing + b) * 4 + k] = ops.FromDouble(boxes[b][k]);
+        var source = proposals.IsContiguous ? proposals : proposals.Contiguous();
+        var dst = combined.AsWritableSpan();
+        source.AsSpan().CopyTo(dst);
+        if (boxes.Count > 0)
+        {
+            var extra = new double[boxes.Count * 4];
+            for (int b = 0; b < boxes.Count; b++)
+                for (int k = 0; k < 4; k++)
+                    extra[(b * 4) + k] = boxes[b][k];
+            CvTensorOps<T>.FromDoubles(extra, new[] { boxes.Count, 4 }).AsSpan().CopyTo(dst.Slice(existing * 4));
+        }
         return combined;
     }
 }

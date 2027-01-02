@@ -53,12 +53,24 @@ public class DetectionResult<T>
     /// <returns>A new DetectionResult with filtered detections.</returns>
     public DetectionResult<T> FilterByConfidence(double minConfidence)
     {
-        var numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        var threshold = numOps.FromDouble(minConfidence);
+        var filtered = new List<Detection<T>>();
+        if (Detections.Count > 0)
+        {
+            var raw = new T[Detections.Count];
+            for (int i = 0; i < Detections.Count; i++) raw[i] = Detections[i].Confidence;
+            var confidences = CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { Detections.Count }, new Vector<T>(raw)));
+            for (int i = 0; i < Detections.Count; i++)
+            {
+                if (confidences[i] >= minConfidence)
+                {
+                    filtered.Add(Detections[i]);
+                }
+            }
+        }
 
         return new DetectionResult<T>
         {
-            Detections = Detections.Where(d => numOps.GreaterThanOrEquals(d.Confidence, threshold)).ToList(),
+            Detections = filtered,
             InferenceTime = InferenceTime,
             ImageWidth = ImageWidth,
             ImageHeight = ImageHeight,
@@ -90,10 +102,25 @@ public class DetectionResult<T>
     /// <returns>A new DetectionResult with sorted detections.</returns>
     public DetectionResult<T> SortByConfidence()
     {
-        var numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        List<Detection<T>> sorted;
+        if (Detections.Count == 0)
+        {
+            sorted = new List<Detection<T>>();
+        }
+        else
+        {
+            var raw = new T[Detections.Count];
+            for (int i = 0; i < Detections.Count; i++) raw[i] = Detections[i].Confidence;
+            var confidences = CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { Detections.Count }, new Vector<T>(raw)));
+            sorted = Enumerable.Range(0, Detections.Count)
+                .OrderByDescending(i => confidences[i])
+                .Select(i => Detections[i])
+                .ToList();
+        }
+
         return new DetectionResult<T>
         {
-            Detections = Detections.OrderByDescending(d => numOps.ToDouble(d.Confidence)).ToList(),
+            Detections = sorted,
             InferenceTime = InferenceTime,
             ImageWidth = ImageWidth,
             ImageHeight = ImageHeight,
@@ -314,7 +341,6 @@ public class DetectionStatistics<T>
     /// <returns>Statistics about the detections.</returns>
     public static DetectionStatistics<T> FromResult(DetectionResult<T> result)
     {
-        var numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         var stats = new DetectionStatistics<T>
         {
             TotalDetections = result.Count
@@ -322,15 +348,27 @@ public class DetectionStatistics<T>
 
         if (result.Count == 0) return stats;
 
-        // Group by class
-        var grouped = result.Detections.GroupBy(d => d.ClassId);
-        foreach (var group in grouped)
+        var raw = new T[result.Count];
+        for (int i = 0; i < result.Count; i++) raw[i] = result.Detections[i].Confidence;
+        var confidences = CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { result.Count }, new Vector<T>(raw)));
+
+        var sumByClass = new Dictionary<int, double>();
+        double totalConfidence = 0.0;
+        for (int i = 0; i < result.Count; i++)
         {
-            stats.CountByClass[group.Key] = group.Count();
-            stats.AverageConfidenceByClass[group.Key] = group.Average(d => numOps.ToDouble(d.Confidence));
+            int classId = result.Detections[i].ClassId;
+            double conf = confidences[i];
+            totalConfidence += conf;
+            stats.CountByClass[classId] = stats.CountByClass.TryGetValue(classId, out int c) ? c + 1 : 1;
+            sumByClass[classId] = sumByClass.TryGetValue(classId, out double s) ? s + conf : conf;
         }
 
-        stats.AverageConfidence = result.Detections.Average(d => numOps.ToDouble(d.Confidence));
+        foreach (var kvp in stats.CountByClass)
+        {
+            stats.AverageConfidenceByClass[kvp.Key] = sumByClass[kvp.Key] / kvp.Value;
+        }
+
+        stats.AverageConfidence = totalConfidence / result.Count;
 
         return stats;
     }

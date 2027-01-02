@@ -54,21 +54,22 @@ public static class BezierAlign
     /// </remarks>
     public static Tensor<T> ControlPointTensor<T>(CubicBezierCurve<T> topCurve, CubicBezierCurve<T> bottomCurve)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var t = new Tensor<T>(new[] { ControlPointCount, 2 });
+        var values = new double[ControlPointCount * 2];
 
         for (int k = 0; k < CubicBezierCurve<T>.ControlPointCount; k++)
         {
             var (tx, ty) = topCurve.ControlPoint(k);
-            t[(k * 2) + 0] = numOps.FromDouble(tx);
-            t[(k * 2) + 1] = numOps.FromDouble(ty);
+            values[(k * 2) + 0] = tx;
+            values[(k * 2) + 1] = ty;
 
             var (bx, by) = bottomCurve.ControlPoint(k);
             int row = CubicBezierCurve<T>.ControlPointCount + k;
-            t[(row * 2) + 0] = numOps.FromDouble(bx);
-            t[(row * 2) + 1] = numOps.FromDouble(by);
+            values[(row * 2) + 0] = bx;
+            values[(row * 2) + 1] = by;
         }
 
+        var t = new Tensor<T>(new[] { ControlPointCount, 2 });
+        ConversionsHelper.FromDoubles<T>(values, t.AsWritableSpan());
         return t;
     }
 
@@ -89,8 +90,7 @@ public static class BezierAlign
         if (outputWidth <= 0)
             throw new ArgumentOutOfRangeException(nameof(outputWidth), outputWidth, "outputWidth must be positive.");
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var coeff = new Tensor<T>(new[] { outputHeight * outputWidth, ControlPointCount });
+        var values = new double[outputHeight * outputWidth * ControlPointCount];
 
         for (int i = 0; i < outputHeight; i++)
         {
@@ -104,12 +104,14 @@ public static class BezierAlign
                 int off = row * ControlPointCount;
                 for (int k = 0; k < 4; k++)
                 {
-                    coeff[off + k] = numOps.FromDouble((1.0 - s) * basis[k]);
-                    coeff[off + 4 + k] = numOps.FromDouble(s * basis[k]);
+                    values[off + k] = (1.0 - s) * basis[k];
+                    values[off + 4 + k] = s * basis[k];
                 }
             }
         }
 
+        var coeff = new Tensor<T>(new[] { outputHeight * outputWidth, ControlPointCount });
+        ConversionsHelper.FromDoubles<T>(values, coeff.AsWritableSpan());
         return coeff;
     }
 

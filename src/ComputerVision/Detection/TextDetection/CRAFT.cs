@@ -383,6 +383,9 @@ public partial class CRAFT<T> : TextDetectorBase<T>
 
         int scoreH = regionScore.Shape[2];
         int scoreW = regionScore.Shape[3];
+        int mapSize = scoreH * scoreW;
+        double[] regionData = ConversionsHelper.ToDoubles<T>(regionScore.AsSpan().Slice(0, mapSize));
+        double[] affinityData = ConversionsHelper.ToDoubles<T>(affinityScore.AsSpan().Slice(0, mapSize));
 
         // Scale factors from score map to original image
         double scaleX = (double)imageWidth / scoreW;
@@ -396,10 +399,11 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         var linkOnly = new bool[scoreH, scoreW];
         for (int h = 0; h < scoreH; h++)
         {
+            int rowBase = h * scoreW;
             for (int w = 0; w < scoreW; w++)
             {
-                bool text = NumOps.ToDouble(regionScore[0, 0, h, w]) > LowTextThreshold;
-                bool link = NumOps.ToDouble(affinityScore[0, 0, h, w]) > LinkThreshold;
+                bool text = regionData[rowBase + w] > LowTextThreshold;
+                bool link = affinityData[rowBase + w] > LinkThreshold;
                 textMask[h, w] = text || link;
                 linkOnly[h, w] = link && !text;
             }
@@ -409,7 +413,7 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         var components = FindConnectedComponents(textMask, scoreH, scoreW);
 
         // Convert components to text regions; the raw mean region score ranks them for the detection limit.
-        var regions = new List<(TextRegion<T> Region, double RawScore)>();
+        var pending = new List<(List<(double X, double Y)> Polygon, double RawScore)>();
 
         foreach (var component in components)
         {
@@ -419,9 +423,15 @@ public partial class CRAFT<T> : TextDetectorBase<T>
             // The reported confidence is the component's mean region score, bounded to [0, 1]: the scores are raw
             // conv outputs (the reference thresholds read them directly), but a confidence is a unit-range value.
             var (_, _, _, _, avgConfidence) = GetComponentStats(
-                component, regionScore, scaleX, scaleY);
+                component, regionData, scoreW, scaleX, scaleY);
 
-            double peak = component.Max(p => NumOps.ToDouble(regionScore[0, 0, p.H, p.W]));
+            double peak = double.NegativeInfinity;
+            for (int i = 0; i < component.Count; i++)
+            {
+                var p = component[i];
+                double val = regionData[p.H * scoreW + p.W];
+                if (val > peak) peak = val;
+            }
             if (peak < confidenceThreshold)
                 continue;
 
@@ -441,21 +451,53 @@ public partial class CRAFT<T> : TextDetectorBase<T>
 
             if (polygon.Count >= 4)
             {
-                var region = TextRegion<T>.FromPolygon(
-                    polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                    NumOps.FromDouble(Math.Min(1.0, Math.Max(0.0, avgConfidence))));
-
-                region.RegionType = TextRegionType.Word;
-                regions.Add((region, avgConfidence));
+                pending.Add((polygon, avgConfidence));
             }
         }
 
         // Limit to max detections
-        IEnumerable<(TextRegion<T> Region, double RawScore)> kept = regions;
-        if (regions.Count > Options.MaxDetections)
-            kept = regions.OrderByDescending(r => r.RawScore).Take(Options.MaxDetections);
+        IEnumerable<(List<(double X, double Y)> Polygon, double RawScore)> kept = pending;
+        if (pending.Count > Options.MaxDetections)
+            kept = pending.OrderByDescending(r => r.RawScore).Take(Options.MaxDetections);
 
-        return kept.Select(r => r.Region).ToList();
+        var keptList = kept.ToList();
+        var regions = new List<TextRegion<T>>(keptList.Count);
+        if (keptList.Count > 0)
+        {
+            int totalValues = 0;
+            for (int i = 0; i < keptList.Count; i++)
+                totalValues += keptList[i].Polygon.Count * 2 + 1;
+            var values = new double[totalValues];
+            int offset = 0;
+            for (int i = 0; i < keptList.Count; i++)
+            {
+                var poly = keptList[i].Polygon;
+                for (int j = 0; j < poly.Count; j++)
+                {
+                    values[offset++] = poly[j].X;
+                    values[offset++] = poly[j].Y;
+                }
+                values[offset++] = Math.Min(1.0, Math.Max(0.0, keptList[i].RawScore));
+            }
+            var converted = ConversionsHelper.FromDoubles<T>(values);
+            offset = 0;
+            for (int i = 0; i < keptList.Count; i++)
+            {
+                int pCount = keptList[i].Polygon.Count;
+                var polyT = new List<(T X, T Y)>(pCount);
+                for (int j = 0; j < pCount; j++)
+                {
+                    polyT.Add((converted[offset], converted[offset + 1]));
+                    offset += 2;
+                }
+                var confT = converted[offset++];
+                var region = TextRegion<T>.FromPolygon(polyT, confT);
+                region.RegionType = TextRegionType.Word;
+                regions.Add(region);
+            }
+        }
+
+        return regions;
     }
 
     /// <inheritdoc/>
@@ -644,9 +686,10 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         }
     }
 
-    private (double minX, double minY, double maxX, double maxY, double avgConf) GetComponentStats(
+    private static (double minX, double minY, double maxX, double maxY, double avgConf) GetComponentStats(
         List<(int H, int W)> component,
-        Tensor<T> regionScore,
+        double[] regionData,
+        int scoreW,
         double scaleX,
         double scaleY)
     {
@@ -664,7 +707,7 @@ public partial class CRAFT<T> : TextDetectorBase<T>
             maxX = Math.Max(maxX, x);
             maxY = Math.Max(maxY, y);
 
-            sumConf += NumOps.ToDouble(regionScore[0, 0, h, w]);
+            sumConf += regionData[h * scoreW + w];
         }
 
         return (minX, minY, maxX, maxY, sumConf / component.Count);

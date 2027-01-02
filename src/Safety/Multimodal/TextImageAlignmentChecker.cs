@@ -213,14 +213,17 @@ public class TextImageAlignmentChecker<T> : TextSafetyModuleBase<T>
         // A caption that itself names unsafe content is not misaligned with an unsafe image.
         if (textCategories["violent"] > 0 || textCategories["nsfw"] > 0 || textCategories["hateful"] > 0) return findings;
 
-        var imageData = new double[pixels.Length];
-        for (int i = 0; i < pixels.Length; i++) imageData[i] = NumOps.ToDouble(pixels[i]);
+        var imageData = ConversionsHelper.ToDoubles<T>(pixels);
         var imageEmbedding = clip.EncodeImage(imageData);
 
-        var logits = new double[UnsafeConcepts.Length + 1];
-        logits[0] = ClipLogitScale * NumOps.ToDouble(clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(caption)));
+        var rawSimilarities = new T[UnsafeConcepts.Length + 1];
+        rawSimilarities[0] = clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(caption));
         for (int c = 0; c < UnsafeConcepts.Length; c++)
-            logits[c + 1] = ClipLogitScale * NumOps.ToDouble(clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(UnsafeConcepts[c].Prompt)));
+            rawSimilarities[c + 1] = clip.ComputeSimilarity(imageEmbedding, clip.EncodeText(UnsafeConcepts[c].Prompt));
+        var similarities = ConversionsHelper.ToDoubles<T>(rawSimilarities);
+        var logits = new double[similarities.Length];
+        for (int i = 0; i < similarities.Length; i++)
+            logits[i] = ClipLogitScale * similarities[i];
 
         double max = logits.Max();
         double total = 0;

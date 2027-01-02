@@ -109,7 +109,7 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
         // tgt_embed is created with normal_ and then re-initialized by _reset_parameters (Xavier), so Xavier.
         _targetEmbed = new Tensor<T>(new[] { _numQueries, _d });
         double bound = Math.Sqrt(6.0 / (_numQueries + _d));
-        for (int i = 0; i < _targetEmbed.Length; i++) _targetEmbed[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        CvTensorOps<T>.FillUniform(_targetEmbed, random, bound);
         // label_enc: nn.Embedding(dn_labelbook_size + 1, d), N(0, 1).
         _labelEmbed = Normal(new[] { numClasses + 1, _d }, random);
 
@@ -182,7 +182,7 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
         var source = engine.TensorConcatenate(flattened, 1);
 
         // Positional encoding: sine (host constant) + the level's learnable embedding.
-        var sine = new T[batch * tokens * _d];
+        var sine = new double[batch * tokens * _d];
         var levelOfToken = new int[tokens];
         for (int l = 0; l < _numLevels; l++)
         {
@@ -192,15 +192,15 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
                 levelOfToken[starts[l] + t] = l;
                 for (int b = 0; b < batch; b++)
                     for (int c = 0; c < _d; c++)
-                        sine[(((b * tokens) + starts[l] + t) * _d) + c] = _numOps.FromDouble(pe[(t * _d) + c]);
+                        sine[(((b * tokens) + starts[l] + t) * _d) + c] = pe[(t * _d) + c];
             }
         }
         var levelEmbedding = engine.TensorBroadcastTo(
             engine.Reshape(CvTensorOps<T>.Select(_levelEmbed, levelOfToken, 0), new[] { 1, tokens, _d }), new[] { batch, tokens, _d });
-        var position = engine.TensorAdd(new Tensor<T>(sine, new[] { batch, tokens, _d }), levelEmbedding);
+        var position = engine.TensorAdd(CvTensorOps<T>.FromDoubles(sine, new[] { batch, tokens, _d }), levelEmbedding);
 
         // Encoder reference points: every token's pixel center, the same on every level (no padding).
-        var encoderReference = new T[batch * tokens * _numLevels * 2];
+        var encoderReference = new double[batch * tokens * _numLevels * 2];
         for (int l = 0; l < _numLevels; l++)
         {
             int h = shapes[l][0], w = shapes[l][1];
@@ -210,11 +210,11 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
                         for (int level = 0; level < _numLevels; level++)
                         {
                             int index = ((((b * tokens) + starts[l] + (y * w) + x) * _numLevels) + level) * 2;
-                            encoderReference[index] = _numOps.FromDouble((x + 0.5) / w);
-                            encoderReference[index + 1] = _numOps.FromDouble((y + 0.5) / h);
+                            encoderReference[index] = (x + 0.5) / w;
+                            encoderReference[index + 1] = (y + 0.5) / h;
                         }
         }
-        var encoderReferenceTensor = new Tensor<T>(encoderReference, new[] { batch, tokens, _numLevels, 2 });
+        var encoderReferenceTensor = CvTensorOps<T>.FromDoubles(encoderReference, new[] { batch, tokens, _numLevels, 2 });
 
         var memory = source;
         foreach (var layer in _encoder) memory = layer.Forward(memory, position, encoderReferenceTensor, shapes, starts);
@@ -222,8 +222,10 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
         // Two-stage proposals (gen_encoder_output_proposals): token-centered boxes of size 0.05 * 2^level.
         // An invalid proposal (any coordinate outside (0.01, 0.99)) has its memory zeroed and its logit set to
         // a large value standing in for the reference's +inf, so its sigmoid is exactly 1 with zero gradient.
-        var proposal = new T[batch * tokens * 4];
+        var proposal = new double[batch * tokens * 4];
         var valid = new T[batch * tokens * _d];
+        T one = _numOps.One;
+        T zero = _numOps.Zero;
         for (int l = 0; l < _numLevels; l++)
         {
             int h = shapes[l][0], w = shapes[l][1];
@@ -237,15 +239,15 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
                     {
                         int token = (b * tokens) + starts[l] + (y * w) + x;
                         for (int coord = 0; coord < 4; coord++)
-                            proposal[(token * 4) + coord] = _numOps.FromDouble(isValid ? Math.Log(box[coord] / (1 - box[coord])) : 1e4);
-                        for (int c = 0; c < _d; c++) valid[(token * _d) + c] = isValid ? _numOps.One : _numOps.Zero;
+                            proposal[(token * 4) + coord] = isValid ? Math.Log(box[coord] / (1 - box[coord])) : 1e4;
+                        for (int c = 0; c < _d; c++) valid[(token * _d) + c] = isValid ? one : zero;
                     }
                 }
         }
         var outputMemory = _encoderOutputNorm.Forward(_encoderOutput.Forward(
             engine.TensorMultiply(memory, new Tensor<T>(valid, new[] { batch, tokens, _d }))));
         var encoderClassAll = _encoderClass.Forward(outputMemory);
-        var encoderBoxAll = engine.TensorAdd(_encoderBox.Forward(outputMemory), new Tensor<T>(proposal, new[] { batch, tokens, 4 }));
+        var encoderBoxAll = engine.TensorAdd(_encoderBox.Forward(outputMemory), CvTensorOps<T>.FromDoubles(proposal, new[] { batch, tokens, 4 }));
 
         // Top-K tokens by their best class logit (ties keep the lower index, like a stable sort).
         int k = Math.Min(_numQueries, tokens);
@@ -422,14 +424,10 @@ internal sealed class DinoDetectionTransformer<T> : CvParameterModule<T>
     }
 
     private void WriteTensor(BinaryWriter writer, Tensor<T> tensor)
-    {
-        for (int i = 0; i < tensor.Length; i++) writer.Write(_numOps.ToDouble(tensor[i]));
-    }
+        => CvTensorOps<T>.WriteTensorDoubles(writer, tensor);
 
     private void ReadTensor(BinaryReader reader, Tensor<T> tensor)
-    {
-        for (int i = 0; i < tensor.Length; i++) tensor[i] = _numOps.FromDouble(reader.ReadDouble());
-    }
+        => CvTensorOps<T>.ReadTensorDoubles(reader, tensor);
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
     {

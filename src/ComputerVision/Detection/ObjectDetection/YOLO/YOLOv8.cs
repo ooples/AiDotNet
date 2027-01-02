@@ -162,23 +162,48 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         int[] classIds = decoded[0].classIds;
 
         // Build detection list with confidence filtering
-        var candidateDetections = new List<Detection<T>>();
-
+        var keptIndices = new List<int>();
         for (int i = 0; i < scores.Length; i++)
         {
             if (scores[i] >= confidenceThreshold)
             {
+                keptIndices.Add(i);
+            }
+        }
+
+        int keptCount = keptIndices.Count;
+        var candidateDetections = new List<Detection<T>>(keptCount);
+        if (keptCount > 0)
+        {
+            var values = new double[keptCount * 5];
+            for (int k = 0; k < keptCount; k++)
+            {
+                int i = keptIndices[k];
+                int dst = k * 5;
+                int src = i * 4;
+                values[dst] = boxes[src];
+                values[dst + 1] = boxes[src + 1];
+                values[dst + 2] = boxes[src + 2];
+                values[dst + 3] = boxes[src + 3];
+                values[dst + 4] = scores[i];
+            }
+
+            var converted = ConversionsHelper.FromDoubles<T>(values);
+            for (int k = 0; k < keptCount; k++)
+            {
+                int i = keptIndices[k];
+                int src = k * 5;
                 var box = new BoundingBox<T>(
-                    NumOps.FromDouble(boxes[i * 4]),
-                    NumOps.FromDouble(boxes[i * 4 + 1]),
-                    NumOps.FromDouble(boxes[i * 4 + 2]),
-                    NumOps.FromDouble(boxes[i * 4 + 3]));
+                    converted[src],
+                    converted[src + 1],
+                    converted[src + 2],
+                    converted[src + 3]);
 
                 int classId = classIds[i];
                 candidateDetections.Add(new Detection<T>(
                     box,
                     classId,
-                    NumOps.FromDouble(scores[i]),
+                    converted[src + 4],
                     classId < ClassNames.Length ? ClassNames[classId] : null));
             }
         }

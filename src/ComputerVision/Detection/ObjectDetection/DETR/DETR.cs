@@ -227,7 +227,7 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         double inputHeight = transform.ResizedHeight + transform.Bottom;
         double scaleX = (double)imageWidth / transform.ResizedWidth, scaleY = (double)imageHeight / transform.ResizedHeight;
 
-        var found = new List<(double Score, Detection<T> Detection)>();
+        var candidates = new List<(double Score, int ClassId, double X1, double Y1, double X2, double Y2)>();
         for (int q = 0; q < queries; q++)
         {
             int best = 0;
@@ -237,12 +237,33 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
             if (score < confidenceThreshold) continue;
             double centerX = boxes[4 * q] * inputWidth * scaleX, width = boxes[(4 * q) + 2] * inputWidth * scaleX;
             double centerY = boxes[(4 * q) + 1] * inputHeight * scaleY, height = boxes[(4 * q) + 3] * inputHeight * scaleY;
-            var box = new BoundingBox<T>(NumOps.FromDouble(centerX - (width / 2)), NumOps.FromDouble(centerY - (height / 2)),
-                NumOps.FromDouble(centerX + (width / 2)), NumOps.FromDouble(centerY + (height / 2)));
-            found.Add((score, new Detection<T>(box, best, NumOps.FromDouble(score), best < ClassNames.Length ? ClassNames[best] : null)));
+            candidates.Add((score, best, centerX - (width / 2), centerY - (height / 2), centerX + (width / 2), centerY + (height / 2)));
         }
 
-        var detections = found.OrderByDescending(f => f.Score).Select(f => f.Detection).ToList();
+        candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
+        var detections = new List<Detection<T>>(candidates.Count);
+        if (candidates.Count > 0)
+        {
+            var packed = new double[candidates.Count * 5];
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                int o = i * 5;
+                packed[o] = c.X1;
+                packed[o + 1] = c.Y1;
+                packed[o + 2] = c.X2;
+                packed[o + 3] = c.Y2;
+                packed[o + 4] = c.Score;
+            }
+            var converted = CvTensorOps<T>.FromDoubles(packed, new[] { candidates.Count, 5 }).AsSpan();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                int o = i * 5;
+                int cls = candidates[i].ClassId;
+                var box = new BoundingBox<T>(converted[o], converted[o + 1], converted[o + 2], converted[o + 3]);
+                detections.Add(new Detection<T>(box, cls, converted[o + 4], cls < ClassNames.Length ? ClassNames[cls] : null));
+            }
+        }
         if (Options.NmsThreshold is not null) detections = ApplyNms(detections, nmsThreshold);
         return detections.Take(MaxDetections).ToList();
     }

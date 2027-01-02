@@ -342,10 +342,7 @@ public class PANet<T> : NeckBase<T>
         }
 
         // Write data
-        for (int i = 0; i < tensor.Length; i++)
-        {
-            writer.Write(NumOps.ToDouble(tensor[i]));
-        }
+        CvTensorOps<T>.WriteTensorDoubles(writer, tensor);
     }
 
     private void ReadTensor(BinaryReader reader, Tensor<T> tensor)
@@ -367,10 +364,7 @@ public class PANet<T> : NeckBase<T>
         }
 
         // Read data
-        for (int i = 0; i < tensor.Length; i++)
-        {
-            tensor[i] = NumOps.FromDouble(reader.ReadDouble());
-        }
+        CvTensorOps<T>.ReadTensorDoubles(reader, tensor);
     }
 
     private Tensor<T> ResizeToMatch(Tensor<T> source, Tensor<T> target)

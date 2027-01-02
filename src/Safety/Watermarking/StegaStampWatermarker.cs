@@ -467,9 +467,8 @@ public partial class StegaStampWatermarker<T> : NeuralNetworkBase<T>, IImageWate
     {
         var logits = DecodeLogits(Resized(SingleImage(image)));
         int scored = _bch?.CodewordBits ?? _options.SecretBits;
-        var values = new double[scored];
-        for (int i = 0; i < scored; i++) values[i] = NumOps.ToDouble(logits[0, i]);
-        return values;
+        var slice = Engine.TensorSlice(logits, new[] { 0, 0 }, new[] { 1, scored });
+        return ConversionsHelper.ToDoubles<T>(slice.ToArray());
     }
 
     // +1 where the key's codeword holds a 1, -1 where it holds a 0.
@@ -725,28 +724,33 @@ public partial class StegaStampWatermarker<T> : NeuralNetworkBase<T>, IImageWate
 
         var blur = BlurKernel(rng);
 
-        var noise = new Tensor<T>(new[] { b, 3, s, s });
+        var noiseValues = new double[b * 3 * s * s];
+        int noiseIdx = 0;
         for (int n = 0; n < b; n++)
         {
             double sd = rng.NextDouble() * _options.NoiseStdDev * color;
             for (int c = 0; c < 3; c++)
                 for (int y = 0; y < s; y++)
                     for (int x = 0; x < s; x++)
-                        noise[n, c, y, x] = NumOps.FromDouble(sd * Gaussian(rng));
+                        noiseValues[noiseIdx++] = sd * Gaussian(rng);
         }
+        var noise = new Tensor<T>(ConversionsHelper.FromDoubles<T>(noiseValues), new[] { b, 3, s, s });
 
-        var contrast = new Tensor<T>(new[] { b, 1, 1, 1 });
-        var shift = new Tensor<T>(new[] { b, 3, 1, 1 });
-        var saturation = new Tensor<T>(new[] { b, 1, 1, 1 });
+        var contrastValues = new double[b];
+        var shiftValues = new double[b * 3];
+        var saturationValues = new double[b];
         for (int n = 0; n < b; n++)
         {
             double low = 1.0 - (1.0 - _options.ContrastLow) * color, high = 1.0 + (_options.ContrastHigh - 1.0) * color;
-            contrast[n, 0, 0, 0] = NumOps.FromDouble(low + rng.NextDouble() * (high - low));
+            contrastValues[n] = low + rng.NextDouble() * (high - low);
             double brightness = (2 * rng.NextDouble() - 1) * _options.BrightnessShift * color;
             for (int c = 0; c < 3; c++)
-                shift[n, c, 0, 0] = NumOps.FromDouble(brightness + (2 * rng.NextDouble() - 1) * _options.HueShift * color);
-            saturation[n, 0, 0, 0] = NumOps.FromDouble(rng.NextDouble() * _options.SaturationMix * color);
+                shiftValues[n * 3 + c] = brightness + (2 * rng.NextDouble() - 1) * _options.HueShift * color;
+            saturationValues[n] = rng.NextDouble() * _options.SaturationMix * color;
         }
+        var contrast = new Tensor<T>(ConversionsHelper.FromDoubles<T>(contrastValues), new[] { b, 1, 1, 1 });
+        var shift = new Tensor<T>(ConversionsHelper.FromDoubles<T>(shiftValues), new[] { b, 3, 1, 1 });
+        var saturation = new Tensor<T>(ConversionsHelper.FromDoubles<T>(saturationValues), new[] { b, 1, 1, 1 });
 
         double quality = 100.0 - rng.NextDouble() * color * (100.0 - _options.MinimumJpegQuality);
         return new Distortions(grid, blur, noise, contrast, shift, saturation, QuantizationTable(b, s, quality));

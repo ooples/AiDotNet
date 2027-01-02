@@ -181,25 +181,19 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
     private PromptedSegmentationResult<T> Result(Tensor<T> logits, Tensor<T> iou, Tensor<T> low)
     {
         int count = logits.Shape[1], h = logits.Shape[2], w = logits.Shape[3];
-        var masks = new Tensor<T>(new[] { count, h, w });
-        var scores = new double[count];
+        var masks = Engine.Reshape(Engine.TensorGreaterThan(logits, NumOps.Zero), new[] { count, h, w });
+        var scores = iou.Cast<double>().ToArray();
+        var values = logits.Cast<double>().ToArray();
         var stability = new double[count];
-        var values = logits.ToArray();
+        int hw = h * w;
         for (int m = 0; m < count; m++)
         {
-            var plane = new double[h * w];
-            for (int i = 0; i < h * w; i++)
-            {
-                plane[i] = NumOps.ToDouble(values[m * h * w + i]);
-                masks[m * h * w + i] = plane[i] > 0 ? NumOps.One : NumOps.Zero;
-            }
-            scores[m] = NumOps.ToDouble(iou[0, m]);
+            var plane = new double[hw];
+            Array.Copy(values, m * hw, plane, 0, hw);
             stability[m] = StabilityScore(plane, 1.0);
         }
         return new PromptedSegmentationResult<T> { Masks = masks, Scores = scores, StabilityScores = stability, LowResLogits = low };
     }
-
-    private (double X, double Y) Point(Tensor<T> points, int i) => (NumOps.ToDouble(points[i, 0]), NumOps.ToDouble(points[i, 1]));
 
     /// <summary>The three ambiguity-aware masks for points <c>[k, 2]</c> (x, y in the image) with labels <c>[k]</c>
     /// (1 foreground, 0 background), as SAM2ImagePredictor gives them with multimask output.</summary>
@@ -207,8 +201,10 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
     {
         EnsureImageSet();
         int k = points.Shape[0];
-        var prompt = Runtime.PointPrompt(Enumerable.Range(0, k).Select(i => Point(points, i)).ToList(),
-            Enumerable.Range(0, k).Select(i => (int)Math.Round(NumOps.ToDouble(labels[i]))).ToList(), _originalHeight, _originalWidth);
+        var ptsArr = points.Cast<double>().ToArray();
+        var lblArr = labels.Cast<double>().ToArray();
+        var prompt = Runtime.PointPrompt(Enumerable.Range(0, k).Select(i => (ptsArr[i * 2], ptsArr[i * 2 + 1])).ToList(),
+            Enumerable.Range(0, k).Select(i => (int)Math.Round(lblArr[i])).ToList(), _originalHeight, _originalWidth);
         var (logits, iou, low) = Predict(prompt.Points, prompt.Labels, null, multimask: true);
         return Result(logits, iou, low);
     }
@@ -217,7 +213,8 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         EnsureImageSet();
-        var prompt = Runtime.BoxPrompt(Enumerable.Range(0, 4).Select(i => NumOps.ToDouble(box[i])).ToList(), _originalHeight, _originalWidth);
+        var boxArr = box.Cast<double>().ToArray();
+        var prompt = Runtime.BoxPrompt(boxArr.Take(4).ToList(), _originalHeight, _originalWidth);
         var (logits, iou, low) = Predict(prompt.Points, prompt.Labels, null, multimask: false);
         return Result(logits, iou, low);
     }
@@ -266,23 +263,25 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
             labels.AsWritableSpan().Fill(NumOps.One);
             var (logits, iou, low) = Predict(points, labels, null, multimask: true);
             int masks = logits.Shape[1], h = logits.Shape[2], w = logits.Shape[3];
-            var values = logits.ToArray();
+            var values = logits.Cast<double>().ToArray();
+            var iouValues = iou.Cast<double>().ToArray();
+            var allMasks = Engine.TensorGreaterThan(logits, NumOps.Zero);
+            int hw = h * w;
             for (int b = 0; b < n; b++)
                 for (int m = 0; m < masks; m++)
                 {
-                    double predicted = NumOps.ToDouble(iou[b, m]);
+                    double predicted = iouValues[b * masks + m];
                     if (predicted <= iouThreshold) continue;
-                    var plane = new double[h * w];
-                    for (int i = 0; i < h * w; i++) plane[i] = NumOps.ToDouble(values[(b * masks + m) * h * w + i]);
+                    var plane = new double[hw];
+                    Array.Copy(values, (b * masks + m) * hw, plane, 0, hw);
                     double stability = StabilityScore(plane, 1.0);
                     if (stability < stabilityThreshold) continue;
-                    var mask = new Tensor<T>(new[] { 1, h, w });
+                    var mask = Engine.Reshape(Engine.TensorSlice(allMasks, new[] { b, m, 0, 0 }, new[] { 1, 1, h, w }), new[] { 1, h, w });
                     int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
                     for (int y = 0; y < h; y++)
                         for (int x = 0; x < w; x++)
                         {
                             if (plane[y * w + x] <= 0) continue;
-                            mask[0, y, x] = NumOps.One;
                             x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y);
                         }
                     // An empty mask's box is [0, 0, 0, 0], as batched_mask_to_box gives it.

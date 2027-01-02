@@ -28,13 +28,17 @@ internal static class BackboneSerialization
     {
         var p = layer.GetParameters();
         writer.Write(p.Length);
-        var ops = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < p.Length; i++)
-            writer.Write(ops.ToDouble(p[i]));
+        if (p.Length > 0)
+        {
+            CvTensorOps<T>.WriteTensorDoubles(writer, new Tensor<T>(new[] { p.Length }, p));
+        }
+
         var extras = layer is ILayerSerializationExtras<T> e ? e.GetExtraParameters() : new Vector<T>(0);
         writer.Write(extras.Length);
-        for (int i = 0; i < extras.Length; i++)
-            writer.Write(ops.ToDouble(extras[i]));
+        if (extras.Length > 0)
+        {
+            CvTensorOps<T>.WriteTensorDoubles(writer, new Tensor<T>(new[] { extras.Length }, extras));
+        }
     }
 
     public static void ReadLayerParameters<T>(BinaryReader reader, LayerBase<T> layer)
@@ -43,21 +47,22 @@ internal static class BackboneSerialization
         if (len < 0)
             throw new InvalidDataException(
                 $"Negative parameter length ({len}) on the wire — corrupt parameter stream.");
-        var ops = MathHelper.GetNumericOperations<T>();
-        var values = new T[len];
-        for (int i = 0; i < len; i++)
-            values[i] = ops.FromDouble(reader.ReadDouble());
-        if (len > 0) layer.SetParameters(new Vector<T>(values));
+        if (len > 0)
+        {
+            var paramTensor = new Tensor<T>(new[] { len });
+            CvTensorOps<T>.ReadTensorDoubles(reader, paramTensor);
+            layer.SetParameters(new Vector<T>(paramTensor.AsSpan().ToArray()));
+        }
+
         int extraLength = reader.ReadInt32();
         if (extraLength < 0)
             throw new InvalidDataException(
                 $"Negative state length ({extraLength}) on the wire — corrupt parameter stream.");
-        var extras = new T[extraLength];
-        for (int i = 0; i < extraLength; i++)
-            extras[i] = ops.FromDouble(reader.ReadDouble());
         if (extraLength == 0) return;
+        var extraTensor = new Tensor<T>(new[] { extraLength });
+        CvTensorOps<T>.ReadTensorDoubles(reader, extraTensor);
         if (layer is not ILayerSerializationExtras<T> e)
             throw new InvalidDataException($"{layer.GetType().Name} carries no state, but the stream has {extraLength} values.");
-        e.SetExtraParameters(new Vector<T>(extras));
+        e.SetExtraParameters(new Vector<T>(extraTensor.AsSpan().ToArray()));
     }
 }

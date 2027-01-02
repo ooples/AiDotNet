@@ -263,13 +263,19 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         }
 
         // Warp.
-        var output = new Tensor<T>(new[] { batch, channels, dstH, dstW });
+        double[] srcData = ConversionsHelper.ToDoubles<T>(image.AsSpan());
+        double[] dstData = new double[batch * channels * dstH * dstW];
+        int srcPlane = srcH * srcW;
+        int dstPlane = dstH * dstW;
         for (int b = 0; b < batch; b++)
         {
             for (int c = 0; c < channels; c++)
             {
+                int srcBase = (b * channels + c) * srcPlane;
+                int dstBase = (b * channels + c) * dstPlane;
                 for (int y = 0; y < dstH; y++)
                 {
+                    int dstRow = dstBase + y * dstW;
                     for (int x = 0; x < dstW; x++)
                     {
                         // (x, y) in dst → (xs, ys) in src via the projective map.
@@ -277,11 +283,25 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
                         if (Math.Abs(w) < 1e-12) continue;
                         double xs = (h[0] * x + h[1] * y + h[2]) / w;
                         double ys = (h[3] * x + h[4] * y + h[5]) / w;
-                        output[b, c, y, x] = BilinearSample(image, b, c, xs, ys, srcW, srcH);
+                        if (xs < 0 || ys < 0 || xs > srcW - 1 || ys > srcH - 1) continue;
+                        int x0 = (int)Math.Floor(xs);
+                        int y0 = (int)Math.Floor(ys);
+                        int x1 = Math.Min(x0 + 1, srcW - 1);
+                        int y1 = Math.Min(y0 + 1, srcH - 1);
+                        double fx = xs - x0;
+                        double fy = ys - y0;
+                        double v00 = srcData[srcBase + y0 * srcW + x0];
+                        double v10 = srcData[srcBase + y0 * srcW + x1];
+                        double v01 = srcData[srcBase + y1 * srcW + x0];
+                        double v11 = srcData[srcBase + y1 * srcW + x1];
+                        dstData[dstRow + x] = (v00 * (1 - fx) + v10 * fx) * (1 - fy)
+                            + (v01 * (1 - fx) + v11 * fx) * fy;
                     }
                 }
             }
         }
+        var output = new Tensor<T>(new[] { batch, channels, dstH, dstW });
+        ConversionsHelper.FromDoubles<T>(dstData, output.AsWritableSpan());
         return output;
     }
 
@@ -302,13 +322,20 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     {
         if (poly.Count == 4) return poly;
         int n = poly.Count;
+        var coordsT = new T[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            coordsT[i * 2] = poly[i].X;
+            coordsT[i * 2 + 1] = poly[i].Y;
+        }
+        var coords = ConversionsHelper.ToDoubles<T>(coordsT);
         int tlIdx = 0, brIdx = 0, trIdx = 0, blIdx = 0;
         double minSum = double.PositiveInfinity, maxSum = double.NegativeInfinity;
         double maxDiff = double.NegativeInfinity, minDiff = double.PositiveInfinity;
         for (int i = 0; i < n; i++)
         {
-            double x = NumOps.ToDouble(poly[i].X);
-            double y = NumOps.ToDouble(poly[i].Y);
+            double x = coords[i * 2];
+            double y = coords[i * 2 + 1];
             double s = x + y;
             double d = x - y;
             if (s < minSum) { minSum = s; tlIdx = i; }
@@ -367,10 +394,17 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         // Use the base class's protected static NumOps instead of
         // Convert.ToDouble — Convert.ToDouble throws on non-IConvertible
         // generic T types and bypasses the library's numeric abstraction.
+        var coordsT = new T[8];
+        for (int i = 0; i < 4; i++)
+        {
+            coordsT[i * 2] = poly[i].X;
+            coordsT[i * 2 + 1] = poly[i].Y;
+        }
+        var coords = ConversionsHelper.ToDoubles<T>(coordsT);
         var pts = new (double X, double Y)[4];
         for (int i = 0; i < 4; i++)
         {
-            pts[i] = (NumOps.ToDouble(poly[i].X), NumOps.ToDouble(poly[i].Y));
+            pts[i] = (coords[i * 2], coords[i * 2 + 1]);
         }
         // Centroid.
         double cx = (pts[0].X + pts[1].X + pts[2].X + pts[3].X) / 4.0;
@@ -506,30 +540,55 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     private List<RecognizedText<T>> SortByReadingOrder(List<RecognizedText<T>> texts)
     {
-        if (texts.Count <= 1)
+        int n = texts.Count;
+        if (n <= 1)
             return texts;
 
-        // Group into lines based on Y-coordinate overlap
-        var lines = new List<List<RecognizedText<T>>>();
-
-        foreach (var text in texts.OrderBy(t => t.Box != null ? NumOps.ToDouble(t.Box.Y1) : 0))
+        var coordsT = new T[n * 3];
+        for (int i = 0; i < n; i++)
         {
+            var box = texts[i].Box;
+            if (box != null)
+            {
+                coordsT[i * 3] = box.X1;
+                coordsT[i * 3 + 1] = box.Y1;
+                coordsT[i * 3 + 2] = box.Y2;
+            }
+        }
+        var coords = ConversionsHelper.ToDoubles<T>(coordsT);
+        var order = new int[n];
+        var y1Sort = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            order[i] = i;
+            y1Sort[i] = coords[i * 3 + 1];
+        }
+        Array.Sort(y1Sort, order, 0, n);
+
+        // Group into lines based on Y-coordinate overlap
+        var lineIndices = new List<List<int>>();
+        var lineTops = new List<double>();
+        var lineBottoms = new List<double>();
+
+        for (int k = 0; k < n; k++)
+        {
+            int idx = order[k];
+            double textTop = coords[idx * 3 + 1];
+            double textBottom = coords[idx * 3 + 2];
             bool addedToLine = false;
 
-            foreach (var line in lines)
+            for (int l = 0; l < lineIndices.Count; l++)
             {
-                // Check if this text overlaps vertically with the line
-                var lineTop = line.Min(t => t.Box != null ? NumOps.ToDouble(t.Box.Y1) : 0);
-                var lineBottom = line.Max(t => t.Box != null ? NumOps.ToDouble(t.Box.Y2) : 0);
-                var textTop = text.Box != null ? NumOps.ToDouble(text.Box.Y1) : 0;
-                var textBottom = text.Box != null ? NumOps.ToDouble(text.Box.Y2) : 0;
-
+                double lineTop = lineTops[l];
+                double lineBottom = lineBottoms[l];
                 double overlapThreshold = (lineBottom - lineTop) * 0.5;
 
                 if (textTop < lineBottom && textBottom > lineTop &&
                     Math.Min(textBottom, lineBottom) - Math.Max(textTop, lineTop) > overlapThreshold)
                 {
-                    line.Add(text);
+                    lineIndices[l].Add(idx);
+                    if (textTop < lineTops[l]) lineTops[l] = textTop;
+                    if (textBottom > lineBottoms[l]) lineBottoms[l] = textBottom;
                     addedToLine = true;
                     break;
                 }
@@ -537,17 +596,25 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
             if (!addedToLine)
             {
-                lines.Add(new List<RecognizedText<T>> { text });
+                lineIndices.Add(new List<int> { idx });
+                lineTops.Add(textTop);
+                lineBottoms.Add(textBottom);
             }
         }
 
-        // Sort each line left-to-right, then concatenate lines
-        var result = new List<RecognizedText<T>>();
+        // Sort lines by top Y, and each line left-to-right
+        var lineOrder = new int[lineIndices.Count];
+        var lineTopArr = lineTops.ToArray();
+        for (int l = 0; l < lineOrder.Length; l++) lineOrder[l] = l;
+        Array.Sort(lineTopArr, lineOrder, 0, lineOrder.Length);
 
-        foreach (var line in lines.OrderBy(l => l.Min(t => t.Box != null ? NumOps.ToDouble(t.Box.Y1) : 0)))
+        var result = new List<RecognizedText<T>>(n);
+        for (int lo = 0; lo < lineOrder.Length; lo++)
         {
-            var sortedLine = line.OrderBy(t => t.Box != null ? NumOps.ToDouble(t.Box.X1) : 0);
-            result.AddRange(sortedLine);
+            var idxList = lineIndices[lineOrder[lo]];
+            idxList.Sort((a, b) => coords[a * 3].CompareTo(coords[b * 3]));
+            for (int k = 0; k < idxList.Count; k++)
+                result.Add(texts[idxList[k]]);
         }
 
         return result;
@@ -583,20 +650,28 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         if (regions == 0)
             return new Tensor<T>([0, 6]);
 
-        var output = new Tensor<T>([regions, 6]);
+        var lengths = new double[regions];
+        for (int i = 0; i < regions; i++)
+            lengths[i] = result.TextRegions[i].Text.Length;
+        var lengthsT = ConversionsHelper.FromDoubles<T>(lengths);
+
+        var flat = new T[regions * 6];
         for (int i = 0; i < regions; i++)
         {
             var region = result.TextRegions[i];
-            output[i, 0] = region.Confidence;
-            output[i, 1] = NumOps.FromDouble(region.Text.Length);
+            int row = i * 6;
+            flat[row] = region.Confidence;
+            flat[row + 1] = lengthsT[i];
             if (region.Box is not null)
             {
-                output[i, 2] = region.Box.X1;
-                output[i, 3] = region.Box.Y1;
-                output[i, 4] = region.Box.X2;
-                output[i, 5] = region.Box.Y2;
+                flat[row + 2] = region.Box.X1;
+                flat[row + 3] = region.Box.Y1;
+                flat[row + 4] = region.Box.X2;
+                flat[row + 5] = region.Box.Y2;
             }
         }
+        var output = new Tensor<T>([regions, 6]);
+        flat.AsSpan().CopyTo(output.AsWritableSpan());
         return output;
     }
 

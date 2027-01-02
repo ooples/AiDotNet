@@ -180,34 +180,41 @@ internal class YOLOHead<T> : CvParameterModule<T>
             int stride = strides[levelIdx];
 
             int batch = output.Shape[0];
+            int channels = output.Shape[1];
             int featH = output.Shape[2];
             int featW = output.Shape[3];
+            int spatialSize = featH * featW;
+            int batchStride = channels * spatialSize;
+            double[] outData = ConversionsHelper.ToDoubles<T>(output.AsSpan());
             double scaleX = imageWidth / ((double)featW * stride);
             double scaleY = imageHeight / ((double)featH * stride);
 
             for (int b = 0; b < batch; b++)
             {
+                int bBase = b * batchStride;
                 for (int h = 0; h < featH; h++)
                 {
+                    int hwOffset = h * featW;
                     for (int w = 0; w < featW; w++)
                     {
+                        int cellOffset = bBase + hwOffset + w;
                         for (int a = 0; a < _numAnchors; a++)
                         {
                             int offset = a * _outputPerAnchor;
 
                             // Get box predictions
-                            double tx = _numOps.ToDouble(output[b, offset + 0, h, w]);
-                            double ty = _numOps.ToDouble(output[b, offset + 1, h, w]);
-                            double tw = _numOps.ToDouble(output[b, offset + 2, h, w]);
-                            double th = _numOps.ToDouble(output[b, offset + 3, h, w]);
-                            double objScore = Sigmoid(_numOps.ToDouble(output[b, offset + 4, h, w]));
+                            double tx = outData[cellOffset + (offset + 0) * spatialSize];
+                            double ty = outData[cellOffset + (offset + 1) * spatialSize];
+                            double tw = outData[cellOffset + (offset + 2) * spatialSize];
+                            double th = outData[cellOffset + (offset + 3) * spatialSize];
+                            double objScore = Sigmoid(outData[cellOffset + (offset + 4) * spatialSize]);
 
                             // Get class predictions
                             double maxClassScore = 0;
                             int maxClassId = 0;
                             for (int c = 0; c < _numClasses; c++)
                             {
-                                double classScore = Sigmoid(_numOps.ToDouble(output[b, offset + 5 + c, h, w]));
+                                double classScore = Sigmoid(outData[cellOffset + (offset + 5 + c) * spatialSize]);
                                 if (classScore > maxClassScore)
                                 {
                                     maxClassScore = classScore;
@@ -608,23 +615,36 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             int stride = strides[levelIdx];
 
             int batch = clsOutput.Shape[0];
+            int clsChannels = clsOutput.Shape[1];
+            int regChannels = regOutput.Shape[1];
             int featH = clsOutput.Shape[2];
             int featW = clsOutput.Shape[3];
+            int spatialSize = featH * featW;
+            int clsBatchStride = clsChannels * spatialSize;
+            int regBatchStride = regChannels * spatialSize;
+            double[] clsData = ConversionsHelper.ToDoubles<T>(clsOutput.AsSpan());
+            double[] regData = ConversionsHelper.ToDoubles<T>(regOutput.AsSpan());
             double scaleX = imageWidth / ((double)featW * stride);
             double scaleY = imageHeight / ((double)featH * stride);
 
             for (int b = 0; b < batch; b++)
             {
+                int clsBBase = b * clsBatchStride;
+                int regBBase = b * regBatchStride;
                 for (int h = 0; h < featH; h++)
                 {
+                    int hwOffset = h * featW;
                     for (int w = 0; w < featW; w++)
                     {
+                        int clsCell = clsBBase + hwOffset + w;
+                        int regCell = regBBase + hwOffset + w;
+
                         // Get max class score
                         double maxScore = 0;
                         int maxClassId = 0;
                         for (int c = 0; c < _numClasses; c++)
                         {
-                            double score = Sigmoid(_numOps.ToDouble(clsOutput[b, c, h, w]));
+                            double score = Sigmoid(clsData[clsCell + c * spatialSize]);
                             if (score > maxScore)
                             {
                                 maxScore = score;
@@ -634,10 +654,10 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
 
                         // Decode box using DFL (Distribution Focal Loss) approach
                         // Each side of the box has regMax distribution values
-                        double left = DecodeDistribution(regOutput, b, 0, h, w);
-                        double top = DecodeDistribution(regOutput, b, 1, h, w);
-                        double right = DecodeDistribution(regOutput, b, 2, h, w);
-                        double bottom = DecodeDistribution(regOutput, b, 3, h, w);
+                        double left = DecodeDistribution(regData, regCell, 0, spatialSize);
+                        double top = DecodeDistribution(regData, regCell, 1, spatialSize);
+                        double right = DecodeDistribution(regData, regCell, 2, spatialSize);
+                        double bottom = DecodeDistribution(regData, regCell, 3, spatialSize);
 
                         // Convert to xyxy format
                         double cx = (w + 0.5) * stride;
@@ -673,22 +693,23 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
         return results;
     }
 
-    private double DecodeDistribution(Tensor<T> regOutput, int b, int side, int h, int w)
+    private double DecodeDistribution(double[] regData, int regCell, int side, int spatialSize)
     {
         // Apply softmax over regMax values and compute weighted sum
         double[] probs = new double[_regMax];
         double maxVal = double.NegativeInfinity;
+        int sideBase = regCell + side * _regMax * spatialSize;
 
         for (int i = 0; i < _regMax; i++)
         {
-            double val = _numOps.ToDouble(regOutput[b, side * _regMax + i, h, w]);
+            double val = regData[sideBase + i * spatialSize];
             maxVal = Math.Max(maxVal, val);
         }
 
         double sumExp = 0;
         for (int i = 0; i < _regMax; i++)
         {
-            double val = _numOps.ToDouble(regOutput[b, side * _regMax + i, h, w]);
+            double val = regData[sideBase + i * spatialSize];
             probs[i] = Math.Exp(val - maxVal);
             sumExp += probs[i];
         }

@@ -46,6 +46,7 @@ public class DIoUNMS<T>
         if (n == 1) return new List<Detection<T>>(1) { detections[0] };
 
         double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        T[] confT = ArrayPool<T>.Shared.Rent(n);
         int[] indices = ArrayPool<int>.Shared.Rent(n);
         double[] x1 = ArrayPool<double>.Shared.Rent(n);
         double[] y1 = ArrayPool<double>.Shared.Rent(n);
@@ -60,8 +61,14 @@ public class DIoUNMS<T>
         {
             for (int i = 0; i < n; i++)
             {
+                confT[i] = detections[i].Confidence;
+            }
+            ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(confT, 0, n), new Span<double>(negScores, 0, n));
+
+            for (int i = 0; i < n; i++)
+            {
                 var det = detections[i];
-                negScores[i] = -_numOps.ToDouble(det.Confidence);
+                negScores[i] = -negScores[i];
                 indices[i] = i;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
                 x1[i] = bx1;
@@ -132,6 +139,7 @@ public class DIoUNMS<T>
         finally
         {
             ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<T>.Shared.Return(confT);
             ArrayPool<int>.Shared.Return(indices);
             ArrayPool<double>.Shared.Return(x1);
             ArrayPool<double>.Shared.Return(y1);
@@ -167,7 +175,21 @@ public class DIoUNMS<T>
         }
 
         // Sort final result by confidence
-        return result.OrderByDescending(d => _numOps.ToDouble(d.Confidence)).ToList();
+        int m = result.Count;
+        if (m <= 1) return result;
+        var confsT = new T[m];
+        for (int i = 0; i < m; i++) confsT[i] = result[i].Confidence;
+        var confs = ConversionsHelper.ToDoubles<T>(confsT);
+        var order = new int[m];
+        for (int i = 0; i < m; i++)
+        {
+            confs[i] = -confs[i];
+            order[i] = i;
+        }
+        Array.Sort(confs, order, 0, m);
+        var sorted = new List<Detection<T>>(m);
+        for (int i = 0; i < m; i++) sorted.Add(result[order[i]]);
+        return sorted;
     }
 
     /// <summary>
@@ -192,6 +214,7 @@ public class DIoUNMS<T>
         if (n == 1) return new List<Detection<T>>(1) { detections[0] };
 
         double[] negScores = ArrayPool<double>.Shared.Rent(n);
+        T[] confT = ArrayPool<T>.Shared.Rent(n);
         int[] indices = ArrayPool<int>.Shared.Rent(n);
         double[] x1 = ArrayPool<double>.Shared.Rent(n);
         double[] y1 = ArrayPool<double>.Shared.Rent(n);
@@ -207,8 +230,14 @@ public class DIoUNMS<T>
         {
             for (int i = 0; i < n; i++)
             {
+                confT[i] = detections[i].Confidence;
+            }
+            ConversionsHelper.ToDoubles<T>(new ReadOnlySpan<T>(confT, 0, n), new Span<double>(negScores, 0, n));
+
+            for (int i = 0; i < n; i++)
+            {
                 var det = detections[i];
-                negScores[i] = -_numOps.ToDouble(det.Confidence);
+                negScores[i] = -negScores[i];
                 indices[i] = i;
                 var (bx1, by1, bx2, by2) = det.Box.ToXYXY();
                 x1[i] = bx1;
@@ -298,6 +327,7 @@ public class DIoUNMS<T>
         finally
         {
             ArrayPool<double>.Shared.Return(negScores);
+            ArrayPool<T>.Shared.Return(confT);
             ArrayPool<int>.Shared.Return(indices);
             ArrayPool<double>.Shared.Return(x1);
             ArrayPool<double>.Shared.Return(y1);

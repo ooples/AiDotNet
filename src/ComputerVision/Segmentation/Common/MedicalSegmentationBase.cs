@@ -135,9 +135,10 @@ public abstract class MedicalSegmentationBase<T> : SegmentationModelBase<T>, IMe
         int strideH = Math.Max(1, (int)(patchSize.H * (1.0 - overlap)));
         int strideW = Math.Max(1, (int)(patchSize.W * (1.0 - overlap)));
 
-        // Accumulation tensors for weighted averaging in overlap regions
-        var accumOutput = new Tensor<T>([_numClasses, volD, volH, volW]);
-        var accumCount = new double[volD * volH * volW];
+        // Accumulation buffers for weighted averaging in overlap regions
+        int totalVoxels = volD * volH * volW;
+        var accumData = new double[_numClasses * totalVoxels];
+        var accumCount = new double[totalVoxels];
 
         for (int d = 0; d < volD; d += strideD)
         {
@@ -151,51 +152,57 @@ public abstract class MedicalSegmentationBase<T> : SegmentationModelBase<T>, IMe
                     int pD = endD - d, pH = endH - h, pW = endW - w;
 
                     // Extract patch
-                    var patch = new Tensor<T>([channels, pD, pH, pW]);
-                    for (int c = 0; c < channels; c++)
-                        for (int dd = 0; dd < pD; dd++)
-                            for (int hh = 0; hh < pH; hh++)
-                                for (int ww = 0; ww < pW; ww++)
-                                    patch[c, dd, hh, ww] = volume[c, d + dd, h + hh, w + ww];
+                    var patch = Engine.TensorSlice(volume, new[] { 0, d, h, w }, new[] { channels, pD, pH, pW });
 
                     // Segment patch
                     var patchResult = SegmentVolume(patch);
                     if (patchResult.Probabilities == null) continue;
 
+                    var probData = ConversionsHelper.ToDoubles<T>(patchResult.Probabilities.AsSpan());
+                    int probClasses = Math.Min(_numClasses, patchResult.Probabilities.Shape[0]);
+                    int patchVoxels = pD * pH * pW;
+
                     // Accumulate results
-                    for (int cls = 0; cls < _numClasses && cls < patchResult.Probabilities.Shape[0]; cls++)
+                    for (int cls = 0; cls < probClasses; cls++)
+                    {
+                        int dstClsBase = cls * totalVoxels;
+                        int srcClsBase = cls * patchVoxels;
                         for (int dd = 0; dd < pD; dd++)
+                        {
+                            int dstDBase = (d + dd) * volH * volW;
+                            int srcDBase = srcClsBase + dd * pH * pW;
                             for (int hh = 0; hh < pH; hh++)
+                            {
+                                int dstRow = dstDBase + (h + hh) * volW + w;
+                                int srcRow = srcDBase + hh * pW;
                                 for (int ww = 0; ww < pW; ww++)
                                 {
-                                    accumOutput[cls, d + dd, h + hh, w + ww] = NumOps.Add(
-                                        accumOutput[cls, d + dd, h + hh, w + ww],
-                                        patchResult.Probabilities[cls, dd, hh, ww]);
+                                    accumData[dstClsBase + dstRow + ww] += probData[srcRow + ww];
                                     if (cls == 0)
-                                        accumCount[(d + dd) * volH * volW + (h + hh) * volW + (w + ww)] += 1.0;
+                                        accumCount[dstRow + ww] += 1.0;
                                 }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Precompute reciprocals to avoid repeated division per class
-        int totalVoxels = volD * volH * volW;
-        var reciprocals = new double[totalVoxels];
-        for (int i = 0; i < totalVoxels; i++)
-            reciprocals[i] = accumCount[i] > 1.0 ? 1.0 / accumCount[i] : 0.0;
-
         // Average overlapping regions
-        for (int cls = 0; cls < _numClasses; cls++)
-            for (int dd = 0; dd < volD; dd++)
-                for (int hh = 0; hh < volH; hh++)
-                    for (int ww = 0; ww < volW; ww++)
-                    {
-                        int idx = dd * volH * volW + hh * volW + ww;
-                        if (reciprocals[idx] > 0.0)
-                            accumOutput[cls, dd, hh, ww] = NumOps.FromDouble(
-                                NumOps.ToDouble(accumOutput[cls, dd, hh, ww]) * reciprocals[idx]);
-                    }
+        for (int i = 0; i < totalVoxels; i++)
+        {
+            if (accumCount[i] > 1.0)
+            {
+                double inv = 1.0 / accumCount[i];
+                for (int cls = 0; cls < _numClasses; cls++)
+                {
+                    accumData[cls * totalVoxels + i] *= inv;
+                }
+            }
+        }
 
+        var accumOutput = new Tensor<T>([_numClasses, volD, volH, volW]);
+        ConversionsHelper.FromDoubles<T>(accumData, accumOutput.AsWritableSpan());
         return new MedicalSegmentationResult<T> { Probabilities = accumOutput };
     }
 }

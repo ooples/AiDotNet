@@ -89,19 +89,27 @@ namespace AiDotNet.AutoML.NAS
             // Initialize architecture parameters
             _architectureParams = new List<Matrix<T>>();
             _architectureGradients = new List<Matrix<T>>();
+            var engine = AiDotNetEngine.Current;
 
             for (int i = 0; i < _numNodes; i++)
             {
-                var alpha = new Matrix<T>(i + 1, _numOperations);
-                for (int j = 0; j < alpha.Rows; j++)
+                int rows = i + 1;
+                Matrix<T> alpha;
+                if (_numOperations > 0)
                 {
-                    for (int k = 0; k < alpha.Columns; k++)
+                    var raw = new double[rows * _numOperations];
+                    for (int idx = 0; idx < raw.Length; idx++)
                     {
-                        alpha[j, k] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.2);
+                        raw[idx] = (_random.NextDouble() - 0.5) * 0.2;
                     }
+                    alpha = engine.TensorCast<double, T>(new Tensor<double>(raw, new[] { rows, _numOperations })).ToMatrix();
+                }
+                else
+                {
+                    alpha = new Matrix<T>(rows, 0);
                 }
                 _architectureParams.Add(alpha);
-                _architectureGradients.Add(new Matrix<T>(i + 1, _numOperations));
+                _architectureGradients.Add(new Matrix<T>(rows, _numOperations));
             }
         }
 
@@ -114,19 +122,27 @@ namespace AiDotNet.AutoML.NAS
             if (!_useBinarization)
                 return NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
 
-            var result = new Matrix<T>(alpha.Rows, alpha.Columns);
-            var probabilities = NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
+            int rows = alpha.Rows;
+            int cols = alpha.Columns;
+            if (rows == 0 || cols == 0)
+                return new Matrix<T>(rows, cols);
 
-            for (int row = 0; row < alpha.Rows; row++)
+            var engine = AiDotNetEngine.Current;
+            var probabilities = NasSamplingHelper.SoftmaxRowsWithTemperature(alpha, _binarizationTemperature, _ops);
+            var probSpan = engine.TensorCast<T, double>(Tensor<T>.FromMatrix(probabilities)).AsSpan();
+            var binaryData = new double[rows * cols];
+
+            for (int row = 0; row < rows; row++)
             {
                 // Sample one path based on probabilities (binarization)
                 double rand = _random.NextDouble();
                 double cumulative = 0.0;
                 int selectedPath = 0;
+                int rowOffset = row * cols;
 
-                for (int col = 0; col < alpha.Columns; col++)
+                for (int col = 0; col < cols; col++)
                 {
-                    cumulative += _ops.ToDouble(probabilities[row, col]);
+                    cumulative += probSpan[rowOffset + col];
                     if (rand <= cumulative)
                     {
                         selectedPath = col;
@@ -135,13 +151,10 @@ namespace AiDotNet.AutoML.NAS
                 }
 
                 // Binary encoding: only selected path is 1, others are 0
-                for (int col = 0; col < alpha.Columns; col++)
-                {
-                    result[row, col] = col == selectedPath ? _ops.One : _ops.Zero;
-                }
+                binaryData[rowOffset + selectedPath] = 1.0;
             }
 
-            return result;
+            return engine.TensorCast<double, T>(new Tensor<double>(binaryData, new[] { rows, cols })).ToMatrix();
         }
 
         /// <summary>

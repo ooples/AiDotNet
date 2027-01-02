@@ -328,11 +328,9 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
         var resized = ResizeBilinear(crop, targetH, targetW);
 
         // Normalize to [-1, 1]
-        for (int i = 0; i < resized.Length; i++)
-        {
-            double val = NumOps.ToDouble(resized[i]) / 255.0;
-            resized[i] = NumOps.FromDouble(val * 2.0 - 1.0);
-        }
+        resized = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(resized, NumOps.FromDouble(2.0 / 255.0)),
+            NumOps.FromDouble(-1.0));
 
         // A recognizer's CNN halves the width several times, so a crop narrower than about a quarter of its height
         // cannot pass through it. Pad narrow crops on the right to a square (RecognitionHeight wide), replicating the
@@ -370,6 +368,7 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
     {
         int seqLen = logits.Shape[1];
         int numClasses = logits.Shape[2];
+        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, seqLen * numClasses));
 
         var result = new List<char>();
         int prevIndex = 0;
@@ -381,10 +380,11 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
             // Find argmax
             int maxIdx = 0;
             double maxVal = double.NegativeInfinity;
+            int rowBase = t * numClasses;
 
             for (int c = 0; c < numClasses; c++)
             {
-                double val = NumOps.ToDouble(logits[0, t, c]);
+                double val = data[rowBase + c];
                 if (val > maxVal)
                 {
                     maxVal = val;
@@ -414,6 +414,7 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
     {
         int seqLen = logits.Shape[1];
         int numClasses = logits.Shape[2];
+        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, seqLen * numClasses));
 
         var result = new List<char>();
 
@@ -421,10 +422,11 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
         {
             int maxIdx = 0;
             double maxVal = double.NegativeInfinity;
+            int rowBase = t * numClasses;
 
             for (int c = 0; c < numClasses; c++)
             {
-                double val = NumOps.ToDouble(logits[0, t, c]);
+                double val = data[rowBase + c];
                 if (val > maxVal)
                 {
                     maxVal = val;
@@ -454,41 +456,36 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
 
         int seqLen = logits.Shape[1];
         int numClasses = logits.Shape[2];
+        double[] data = ConversionsHelper.ToDoubles<T>(logits.AsSpan().Slice(0, seqLen * numClasses));
 
         double totalConf = 0;
         int count = 0;
 
         for (int t = 0; t < seqLen && count < decodedText.Length; t++)
         {
+            int rowBase = t * numClasses;
             // Apply softmax and get max probability
             double maxLogit = double.NegativeInfinity;
+            int maxIdx = 0;
             for (int c = 0; c < numClasses; c++)
             {
-                maxLogit = Math.Max(maxLogit, NumOps.ToDouble(logits[0, t, c]));
+                double val = data[rowBase + c];
+                if (val > maxLogit)
+                {
+                    maxLogit = val;
+                    maxIdx = c;
+                }
             }
 
             double sumExp = 0;
             for (int c = 0; c < numClasses; c++)
             {
-                sumExp += Math.Exp(NumOps.ToDouble(logits[0, t, c]) - maxLogit);
-            }
-
-            // Get probability of predicted character
-            int maxIdx = 0;
-            double maxVal = double.NegativeInfinity;
-            for (int c = 0; c < numClasses; c++)
-            {
-                double val = NumOps.ToDouble(logits[0, t, c]);
-                if (val > maxVal)
-                {
-                    maxVal = val;
-                    maxIdx = c;
-                }
+                sumExp += Math.Exp(data[rowBase + c] - maxLogit);
             }
 
             if (maxIdx != 0) // Not blank
             {
-                double prob = Math.Exp(maxVal - maxLogit) / sumExp;
+                double prob = 1.0 / sumExp;
                 totalConf += prob;
                 count++;
             }
@@ -507,41 +504,49 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
         int srcH = input.Shape[2];
         int srcW = input.Shape[3];
 
-        var output = new Tensor<T>(new[] { batch, channels, targetH, targetW });
+        double[] srcData = ConversionsHelper.ToDoubles<T>(input.AsSpan());
+        double[] dstData = new double[batch * channels * targetH * targetW];
+        int srcPlane = srcH * srcW;
+        int dstPlane = targetH * targetW;
 
         for (int b = 0; b < batch; b++)
         {
             for (int c = 0; c < channels; c++)
             {
+                int srcBase = (b * channels + c) * srcPlane;
+                int dstBase = (b * channels + c) * dstPlane;
                 for (int h = 0; h < targetH; h++)
                 {
+                    double srcY = (double)h / targetH * srcH;
+                    int y0 = (int)Math.Floor(srcY);
+                    int y1 = Math.Min(y0 + 1, srcH - 1);
+                    double wy1 = srcY - y0;
+                    double wy0 = 1.0 - wy1;
+                    int row0 = srcBase + y0 * srcW;
+                    int row1 = srcBase + y1 * srcW;
+                    int dstRow = dstBase + h * targetW;
+
                     for (int w = 0; w < targetW; w++)
                     {
-                        double srcY = (double)h / targetH * srcH;
                         double srcX = (double)w / targetW * srcW;
-
-                        int y0 = (int)Math.Floor(srcY);
                         int x0 = (int)Math.Floor(srcX);
-                        int y1 = Math.Min(y0 + 1, srcH - 1);
                         int x1 = Math.Min(x0 + 1, srcW - 1);
-
-                        double wy1 = srcY - y0;
-                        double wy0 = 1.0 - wy1;
                         double wx1 = srcX - x0;
                         double wx0 = 1.0 - wx1;
 
-                        double v00 = NumOps.ToDouble(input[b, c, y0, x0]);
-                        double v01 = NumOps.ToDouble(input[b, c, y0, x1]);
-                        double v10 = NumOps.ToDouble(input[b, c, y1, x0]);
-                        double v11 = NumOps.ToDouble(input[b, c, y1, x1]);
+                        double v00 = srcData[row0 + x0];
+                        double v01 = srcData[row0 + x1];
+                        double v10 = srcData[row1 + x0];
+                        double v11 = srcData[row1 + x1];
 
-                        double val = wy0 * (wx0 * v00 + wx1 * v01) + wy1 * (wx0 * v10 + wx1 * v11);
-                        output[b, c, h, w] = NumOps.FromDouble(val);
+                        dstData[dstRow + w] = wy0 * (wx0 * v00 + wx1 * v01) + wy1 * (wx0 * v10 + wx1 * v11);
                     }
                 }
             }
         }
 
+        var output = new Tensor<T>(new[] { batch, channels, targetH, targetW });
+        ConversionsHelper.FromDoubles<T>(dstData, output.AsWritableSpan());
         return output;
     }
 
@@ -612,15 +617,17 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
     {
         if (transcriptions is null) throw new ArgumentNullException(nameof(transcriptions));
         int width = Math.Max(1, transcriptions.Max(text => (text ?? throw new ArgumentException("Transcriptions cannot be null.", nameof(transcriptions))).Length));
-        var labels = new Tensor<T>(new[] { transcriptions.Count, width });
+        var flat = new double[transcriptions.Count * width];
         for (int b = 0; b < transcriptions.Count; b++)
             for (int i = 0; i < transcriptions[b].Length; i++)
             {
                 char ch = transcriptions[b][i];
                 if (!CharToIndex.TryGetValue(ch, out int id))
                     throw new ArgumentException($"Character '{ch}' of transcription {b} is not in the character set.", nameof(transcriptions));
-                labels[b, i] = NumOps.FromDouble(id);
+                flat[b * width + i] = id;
             }
+        var labels = new Tensor<T>(new[] { transcriptions.Count, width });
+        ConversionsHelper.FromDoubles<T>(flat, labels.AsWritableSpan());
         return labels;
     }
     /// <inheritdoc />

@@ -75,10 +75,26 @@ public sealed class TwoStageDetectionLoss<T>
             throw new ArgumentException("Deltas must be [anchors, 4].", nameof(deltas));
         if (anchorsPerLocation < 1) throw new ArgumentOutOfRangeException(nameof(anchorsPerLocation));
 
-        var anchorBoxes = anchors.Select(anchor => new[]
+        var anchorBoxes = new double[count][];
+        if (count > 0)
         {
-            NumOps.ToDouble(anchor.X1), NumOps.ToDouble(anchor.Y1), NumOps.ToDouble(anchor.X2), NumOps.ToDouble(anchor.Y2)
-        }).ToArray();
+            var anchorRaw = new T[count * 4];
+            for (int a = 0; a < count; a++)
+            {
+                var anchor = anchors[a];
+                int o = a * 4;
+                anchorRaw[o] = anchor.X1;
+                anchorRaw[o + 1] = anchor.Y1;
+                anchorRaw[o + 2] = anchor.X2;
+                anchorRaw[o + 3] = anchor.Y2;
+            }
+            var anchorDoubles = CvTensorOps<T>.ToDoubles(new Tensor<T>(new[] { count, 4 }, new Vector<T>(anchorRaw)));
+            for (int a = 0; a < count; a++)
+            {
+                int o = a * 4;
+                anchorBoxes[a] = new[] { anchorDoubles[o], anchorDoubles[o + 1], anchorDoubles[o + 2], anchorDoubles[o + 3] };
+            }
+        }
         var labels = new int[count]; // -1 ignored, 0 background, 1 object
         var match = new int[count];
         for (int a = 0; a < count; a++) labels[a] = -1;
@@ -135,11 +151,11 @@ public sealed class TwoStageDetectionLoss<T>
         if (positives.Count == 0)
             return engine.TensorAdd(classification, ZeroConnected(deltas));
 
-        var targets = new T[positives.Count * 4];
+        var targets = new double[positives.Count * 4];
         for (int i = 0; i < positives.Count; i++)
             WriteDeltas(targets, i * 4, anchorBoxes[positives[i]], gold[match[positives[i]]]);
         var predicted = CvTensorOps<T>.Select(deltas, positives.ToArray(), 0);
-        var target = new Tensor<T>(targets, new[] { positives.Count, 4 });
+        var target = CvTensorOps<T>.FromDoubles(targets, new[] { positives.Count, 4 });
         if (detectron2)
             return engine.TensorAdd(classification, engine.TensorMultiplyScalar(
                 engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(predicted, target)), null),
@@ -199,7 +215,7 @@ public sealed class TwoStageDetectionLoss<T>
                 throw new ArgumentException("Every object class must be a foreground class of the detector.", nameof(goldClasses));
 
         var engine = AiDotNetEngine.Current;
-        var proposalValues = proposals.ToArray();
+        var proposalValues = CvTensorOps<T>.ToDoubles(proposals);
         var boxes = new double[count][];
         var bestIoU = new double[count];
         var match = new int[count];
@@ -207,8 +223,8 @@ public sealed class TwoStageDetectionLoss<T>
         {
             boxes[r] = new[]
             {
-                NumOps.ToDouble(proposalValues[r * 4]), NumOps.ToDouble(proposalValues[r * 4 + 1]),
-                NumOps.ToDouble(proposalValues[r * 4 + 2]), NumOps.ToDouble(proposalValues[r * 4 + 3])
+                proposalValues[r * 4], proposalValues[r * 4 + 1],
+                proposalValues[r * 4 + 2], proposalValues[r * 4 + 3]
             };
             for (int g = 0; g < gold.Count; g++)
             {
@@ -238,7 +254,7 @@ public sealed class TwoStageDetectionLoss<T>
         if (foregroundRows.Count > 0)
         {
             var deltaIndices = new int[foregroundRows.Count * 4];
-            var targets = new T[foregroundRows.Count * 4];
+            var targets = new double[foregroundRows.Count * 4];
             var regressionWeights = _options.BoxRegressionWeights(stage);
             for (int i = 0; i < foregroundRows.Count; i++)
             {
@@ -246,12 +262,12 @@ public sealed class TwoStageDetectionLoss<T>
                 int column = classAgnostic ? 0 : (goldClasses[match[r]] + 1) * 4;
                 for (int k = 0; k < 4; k++) deltaIndices[i * 4 + k] = r * deltaWidth + column + k;
                 var delta = EncodeDeltas(boxes[r], gold[match[r]]);
-                for (int k = 0; k < 4; k++) targets[i * 4 + k] = NumOps.FromDouble(delta[k] * regressionWeights[k]);
+                for (int k = 0; k < 4; k++) targets[i * 4 + k] = delta[k] * regressionWeights[k];
             }
             var flat = engine.Reshape(boxDeltas, new[] { boxDeltas.Length });
             var predicted = engine.Reshape(CvTensorOps<T>.Select(flat, deltaIndices, 0), new[] { foregroundRows.Count, 4 });
             var regression = engine.TensorMultiplyScalar(
-                SmoothL1Sum(predicted, new Tensor<T>(targets, new[] { foregroundRows.Count, 4 })),
+                SmoothL1Sum(predicted, CvTensorOps<T>.FromDoubles(targets, new[] { foregroundRows.Count, 4 })),
                 NumOps.FromDouble(_options.RoiRegressionWeight / sampled));
             loss = engine.TensorAdd(loss, regression);
         }
@@ -286,10 +302,10 @@ public sealed class TwoStageDetectionLoss<T>
         };
     }
 
-    private static void WriteDeltas(T[] destination, int offset, double[] reference, double[] gold)
+    private static void WriteDeltas(double[] destination, int offset, double[] reference, double[] gold)
     {
         var delta = EncodeDeltas(reference, gold);
-        for (int k = 0; k < 4; k++) destination[offset + k] = NumOps.FromDouble(delta[k]);
+        for (int k = 0; k < 4; k++) destination[offset + k] = delta[k];
     }
 
     /// <summary>Sum over selected rows of -log softmax(logits)[class], gathered to avoid 0 * -inf.</summary>
@@ -348,14 +364,14 @@ public sealed class TwoStageDetectionLoss<T>
             throw new ArgumentException("Proposals must be [proposals, 4].", nameof(proposals));
 
         int count = proposals.Shape[0];
-        var values = proposals.ToArray();
+        var values = CvTensorOps<T>.ToDoubles(proposals);
         var bestIoU = new double[count];
         for (int r = 0; r < count; r++)
         {
             var box = new[]
             {
-                NumOps.ToDouble(values[r * 4]), NumOps.ToDouble(values[r * 4 + 1]),
-                NumOps.ToDouble(values[r * 4 + 2]), NumOps.ToDouble(values[r * 4 + 3])
+                values[r * 4], values[r * 4 + 1],
+                values[r * 4 + 2], values[r * 4 + 3]
             };
             for (int g = 0; g < gold.Count; g++) bestIoU[r] = Math.Max(bestIoU[r], IoU(box, gold[g]));
         }

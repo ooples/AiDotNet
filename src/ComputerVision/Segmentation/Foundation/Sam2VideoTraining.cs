@@ -157,15 +157,17 @@ internal sealed class Sam2VideoTraining<T>
 
     private static Sam2Prompt<T> Points(IReadOnlyList<(double X, double Y, int Label)> points)
     {
-        var coordinates = new Tensor<T>(new[] { 1, points.Count, 2 });
-        var labels = new Tensor<T>(new[] { 1, points.Count });
+        var coordinates = new Tensor<double>(new[] { 1, points.Count, 2 });
+        var labels = new Tensor<double>(new[] { 1, points.Count });
+        var coordSpan = coordinates.AsWritableSpan();
+        var labelSpan = labels.AsWritableSpan();
         for (int i = 0; i < points.Count; i++)
         {
-            coordinates[0, i, 0] = NumOps.FromDouble(points[i].X);
-            coordinates[0, i, 1] = NumOps.FromDouble(points[i].Y);
-            labels[0, i] = NumOps.FromDouble(points[i].Label);
+            coordSpan[i * 2] = points[i].X;
+            coordSpan[i * 2 + 1] = points[i].Y;
+            labelSpan[i] = points[i].Label;
         }
-        return new Sam2Prompt<T>(coordinates, labels, null);
+        return new Sam2Prompt<T>(coordinates.Cast<T>(), labels.Cast<T>(), null);
     }
 
     /// <summary>The official <c>sample_box_points</c>: the mask's box (its pixel extent; an empty mask gives (W, H, −1, −1))
