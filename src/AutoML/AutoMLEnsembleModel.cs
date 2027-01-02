@@ -494,16 +494,27 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
     private Vector<T> Vote(IReadOnlyList<Vector<T>> predictions)
     {
         int length = predictions[0].Length;
-        var output = new Vector<T>(length);
-        var weightVector = GetSafeNormalizedWeights(predictions.Count);
+        if (length == 0)
+        {
+            return new Vector<T>(0);
+        }
 
+        var engine = AiDotNetEngine.Current;
+        var weightVector = GetSafeNormalizedWeights(predictions.Count);
+        var predDoubles = new double[predictions.Count][];
+        for (int m = 0; m < predictions.Count; m++)
+        {
+            predDoubles[m] = engine.TensorCast<T, double>(predictions[m].AsTensor()).ToArray();
+        }
+
+        var bestLabels = new double[length];
         for (int i = 0; i < length; i++)
         {
             var counts = new Dictionary<int, double>();
 
             for (int m = 0; m < predictions.Count; m++)
             {
-                int label = NumOps.ToInt32(predictions[m][i]);
+                int label = Convert.ToInt32(predDoubles[m][i]);
                 double weight = weightVector[m];
 
                 counts[label] = counts.TryGetValue(label, out var existing)
@@ -511,11 +522,10 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
                     : weight;
             }
 
-            int bestLabel = counts.OrderByDescending(kvp => kvp.Value).ThenBy(kvp => kvp.Key).First().Key;
-            output[i] = NumOps.FromDouble(bestLabel);
+            bestLabels[i] = counts.OrderByDescending(kvp => kvp.Value).ThenBy(kvp => kvp.Key).First().Key;
         }
 
-        return output;
+        return engine.TensorCast<double, T>(new Tensor<double>(bestLabels, new[] { length })).ToVector();
     }
 
     private double[] GetSafeNormalizedWeights(int expectedCount)

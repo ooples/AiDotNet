@@ -81,19 +81,27 @@ namespace AiDotNet.AutoML.NAS
             // Initialize architecture parameters
             _architectureParams = new List<Matrix<T>>();
             _architectureGradients = new List<Matrix<T>>();
+            var engine = AiDotNetEngine.Current;
 
             for (int i = 0; i < _numNodes; i++)
             {
-                var alpha = new Matrix<T>(i + 1, _numOperations);
-                for (int j = 0; j < alpha.Rows; j++)
+                int rows = i + 1;
+                Matrix<T> alpha;
+                if (_numOperations > 0)
                 {
-                    for (int k = 0; k < alpha.Columns; k++)
+                    var raw = new double[rows * _numOperations];
+                    for (int idx = 0; idx < raw.Length; idx++)
                     {
-                        alpha[j, k] = _ops.FromDouble((_random.NextDouble() - 0.5) * 0.2);
+                        raw[idx] = (_random.NextDouble() - 0.5) * 0.2;
                     }
+                    alpha = engine.TensorCast<double, T>(new Tensor<double>(raw, new[] { rows, _numOperations })).ToMatrix();
+                }
+                else
+                {
+                    alpha = new Matrix<T>(rows, 0);
                 }
                 _architectureParams.Add(alpha);
-                _architectureGradients.Add(new Matrix<T>(i + 1, _numOperations));
+                _architectureGradients.Add(new Matrix<T>(rows, _numOperations));
             }
         }
 
